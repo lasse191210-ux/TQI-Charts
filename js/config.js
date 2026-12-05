@@ -1,4 +1,5 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
+import { ATAS_INFO } from './exchanges.js';
 export const APP = { name: 'TQI Charts', version: '1.6.0', key: 'tqi-charts:v1' };
 
 export const COINS = [
@@ -9,10 +10,28 @@ export const COINS = [
   ['UNI', 'Uniswap'], ['INJ', 'Injective'], ['TIA', 'Celestia'], ['SEI', 'Sei'], ['FET', 'Fetch.ai'], ['ETC', 'Ethereum Classic'],
   ['FIL', 'Filecoin'], ['ATOM', 'Cosmos'], ['XLM', 'Stellar'], ['HBAR', 'Hedera'], ['ONDO', 'Ondo'], ['TAO', 'Bittensor'],
 ];
+if (ATAS_INFO) {
+  const fut = { NQ: 'E-mini Nasdaq-100', MNQ: 'Micro E-mini Nasdaq-100', ES: 'E-mini S&P 500', MES: 'Micro E-mini S&P 500', YM: 'E-mini Dow', RTY: 'E-mini Russell 2000', CL: 'Crude Oil', GC: 'Gold' };
+  COINS.unshift([ATAS_INFO.symbol, (fut[ATAS_INFO.symbol] || ATAS_INFO.symbol) + ' · CME (ATAS)']);
+}
 export const COIN_NAME = Object.fromEntries(COINS);
 
 /** Vorlagen: welche Indikatoren mit welchen Abweichungen von den Standardwerten. */
 export const TEMPLATES = {
+  nq: {
+    name: 'NQ – das Wichtigste (übersichtlich)', theme: 'dark', look: { candles: 'sw', grid: false },
+    desc: 'Nur das Wichtigste für NQ aus ATAS: Options-Level (Call Resistance, Put Support, HVL, Tagesspanne, 0DTE), Gamma-Heatmap mit 3 Gamma-Knoten, VWAP-Tagesbänder, Rolling VWAP, Vortag/Vorwoche und nPOC, RTH Initial Balance, Big Trades. Dunkel, ohne Gitter.',
+    list: [
+      { type: 'options', s: { cr: true, ps: true, hvl: true, maxPain: false, em1d: true, em1w: false, walls: false, gex: false, gexN: 3, odte: true, major: false } },
+      { type: 'gexheat', s: { opacity: 0.4, range: 3, nodes: true, nodesN: 3, axis: false } },
+      { type: 'vwap', s: { period: 'day', b3: false, b4: false, outer: false, labels: false, axis: false } },
+      { type: 'rvwap', s: { axis: false, feed: '' } },
+      { type: 'keylevels', s: { tails: false, singles: false, pq: false, py: false, w52l: false, w52h: false, dates: false } },
+      { type: 'naked', s: { singles: false } },
+      { type: 'ib' },
+      { type: 'bigtrades' },
+    ],
+  },
   bild: {
     name: 'Standard (meine Key Levels)',
     desc: 'TPO, Key Levels, VWAP-Bänder, RVWAP 365/90/7 (Bitstamp), High Volume Bars, Naked POC/UFA/Tails, Institutionelle Level, SFP, Volumen-Kerzen, Big Trades',
@@ -48,6 +67,46 @@ export const TEMPLATES = {
       { type: 'vwap', s: { period: 'day' } }, { type: 'keylevels' }, { type: 'sfp' },
       { type: 'bigtrades' }, { type: 'liq' },
       { type: 'volume' }, { type: 'cvd' }, { type: 'oi' },
+    ],
+  },
+  ofheat: {
+    name: 'Orderflow · Heatmap (wie Bookmap / DeepDOM)', theme: 'dark', chart: 'line', look: { candles: 'sw', grid: false, line: '#f2f2f2' },
+    desc: 'Nur der Orderflow, aufgeräumt: Orderbuch-Heatmap aus ATAS (Asks lila, Bids grün), große Market-Orders als Blasen (Kauf türkis, Verkauf magenta), rechts das DOM, Kurs als Linie, deine Ausführungen als Pfeile, Volumen unten. Dazu nur die 3 wichtigsten Options-Level (Call Resistance, Put Support, HVL) in Orange – verbunden mit dem Options-Terminal.',
+    list: [
+      { type: 'liqheat' },
+      { type: 'options', s: { cr: true, ps: true, hvl: true, maxPain: false, em1d: false, em1w: false, walls: false, gex: false, odte: false, major: false, lines: 'full', crColor: '#f59e0b', psColor: '#f59e0b', hvlColor: '#fbbf24' } },
+      { type: 'mytrades' }, { type: 'volume' },
+    ],
+  },
+  offoot: {
+    name: 'Orderflow · Footprint (Bid × Ask)', theme: 'dark', look: { candles: 'sw', grid: false },
+    desc: 'Footprint wie ATAS-Cluster: Bid × Ask je Preis mit Volumen-Balken (Kauf grün, Verkauf lila), POC-Rahmen, Delta und Volumen unter der Kerze, deine Ausführungen. Mit ATAS die volle Historie.',
+    list: [
+      { type: 'footprint', s: { mode: 'profile', bidCol: '#a855f7', askCol: '#22c55e', pocCol: '#facc15', hours: 6 } },
+      { type: 'mytrades' },
+    ],
+  },
+  atasfp: {
+    name: 'Orderflow · ATAS-Stil (Footprint + Delta)', theme: 'dark', look: { candles: 'sw', grid: false },
+    desc: 'Wie ein ATAS-Chart: Footprint Bid × Ask mit Delta je Preisstufe (Verkauf rot, Kauf grün, Überhang eingefärbt), POC-Rahmen, Imbalances, unten die Cluster-Statistik (Delta, Delta %, Volumen, kumuliertes Delta). Big Trades als Kreise (Krypto: aus den Börsen-Trades, NQ: aus dem ATAS Smart Tape), Speed of Tape markiert Kerzen mit schnellem Tape (gelb), darunter Delta je Kerze und Volumen.',
+    list: [
+      { type: 'footprint', s: { mode: 'bidaskDelta', fill: 'dominance', statsPos: 'bottom', sDelta: true, sDeltaPct: true, sDeltaChg: false, sCum: true, sVol: true, imbStyle: 'text', pocStyle: 'box', va: false, hideZero: true, deltaHi: 40, bidCol: '#f23645', askCol: '#089981', posCol: '#089981', negCol: '#f23645', imbBuyCol: '#00e676', imbSellCol: '#ff5252', hours: 6 } },
+      { type: 'bigtrades', s: { buy: '#08998173', sell: '#f2364573', bBuy: '#089981f2', bSell: '#f23645f2', text: true } },
+      { type: 'speedmark', s: { bull: '#facc15', bear: '#facc15', fill: 0.08 } },
+      { type: 'cvd', s: { style: 'hist', pos: '#089981', neg: '#f23645' } },
+      { type: 'volume' },
+    ],
+  },
+  deepfp: {
+    name: 'Orderflow · DeepCharts-Stil (wie Aleks)', theme: 'dark', look: { candles: 'sw', grid: false },
+    desc: 'Aufbau wie bei Aleks Rosme in DeepCharts: Footprint Bid × Ask + Delta (Kauf türkis, Verkauf pink, Überhang eingefärbt) mit Statistik unten, Deep Effort Zones mit EMA 21 (grün = Weg des geringsten Widerstands nach oben, lila = nach unten), Big Trades, Speed of Tape als Histogramm und als Markierung, dazu die Options-Level (Call Resistance, Put Support, HVL, Tagesspanne, 0DTE – bei BTC/ETH von Deribit).',
+    list: [
+      { type: 'footprint', s: { mode: 'bidaskDelta', fill: 'dominance', statsPos: 'bottom', sDelta: true, sDeltaPct: true, sDeltaChg: true, sCum: true, sVol: true, imbStyle: 'both', pocStyle: 'box', va: true, hideZero: true, deltaHi: 40, bidCol: '#ec407a', askCol: '#26c6da', posCol: '#26c6da', negCol: '#ec407a', imbBuyCol: '#26c6da', imbSellCol: '#ec407a', hours: 6 } },
+      { type: 'effort' },
+      { type: 'bigtrades', s: { buy: '#26c6da73', sell: '#ec407a73', bBuy: '#26c6daf2', bSell: '#ec407af2' } },
+      { type: 'speedmark', s: { fill: 0.1 } },
+      { type: 'options', s: { cr: true, ps: true, hvl: true, maxPain: false, em1d: true, em1w: false, walls: false, gex: false, odte: true, major: false } },
+      { type: 'speedtape' },
     ],
   },
   leer: { name: 'Nur Kerzen', desc: 'Keine Indikatoren', list: [] },
@@ -93,6 +152,16 @@ export const DEFAULT_STATE = {
   trader: { env: 'demo', risk: 50, lev: 0, type: 'limit', fees: true, slip: 0.05, keepLines: false, lines: true },
   levelAlerts: null, toolPick: {},
 };
+
+// Lokal mit ATAS (127.0.0.1): NQ als Standard, übersichtliche Vorlage, CME-Session
+if (ATAS_INFO) {
+  Object.assign(DEFAULT_STATE, {
+    market: 'atas-cme', base: ATAS_INFO.symbol, tf: '5m', template: 'nq', theme: 'dark', candles: 'sw',
+    session: { ...DEFAULT_STATE.session, mode: 'cme' },
+    watchlist: [ATAS_INFO.symbol],
+    chartCol: { ...DEFAULT_STATE.chartCol, gridV: false, gridH: false },
+  });
+}
 
 export const THEMES = {
   dark: {

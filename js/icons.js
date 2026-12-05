@@ -76,6 +76,8 @@ export const ICON = {
   fvp: s('<path d="M5 4v20M23 4v20" stroke-width="1.1"/><path d="M5 8h7M5 11h11M5 14h15M5 17h9M5 20h5" stroke-width="2.2"/>'),
   avwap: s('<path d="M4 21c4-1 6-7 10-8s6 2 10-4" stroke-width="1.8"/><path d="M4 16c4-1 6-6 10-7s6 1 10-4M4 25c4-1 6-7 10-8s6 3 10-3" stroke-width="1" stroke-dasharray="2 2"/><circle cx="4.5" cy="21" r="2.2" fill="currentColor"/>'),
   footprint: s('<rect x="4" y="4" width="9" height="20" rx="1"/><rect x="15" y="7" width="9" height="15" rx="1"/><path d="M6.5 8.5h4M6.5 12h4M6.5 15.5h4M6.5 19h4M17.5 11h4M17.5 14.5h4M17.5 18h4" stroke-width="1.3"/>'),
+  news: s('<rect x="4" y="6" width="17" height="16" rx="1.5"/><path d="M21 10h3v10a2 2 0 0 1-2 2H6"/><path d="M7.5 10h10M7.5 14h10M7.5 18h6"/>'),
+  wallet: s('<rect x="4" y="7" width="20" height="15" rx="2"/><path d="M4 11h20"/><path d="M8 7l9-3 2 3"/><circle cx="19.5" cy="16" r="1.4" fill="currentColor"/>'),
   heatmap: s('<rect x="4" y="4" width="20" height="20" rx="2" stroke-width="1.2"/><path d="M4 9h20M4 14h20M4 19h20" stroke-width="1"/><rect x="9" y="9" width="10" height="5" fill="currentColor" fill-opacity=".85" stroke="none"/><rect x="5" y="14" width="18" height="5" fill="currentColor" fill-opacity=".35" stroke="none"/><rect x="14" y="19" width="9" height="4" fill="currentColor" fill-opacity=".6" stroke="none"/>'),
 };
 export const TOOL_ICON = { cursor: 'cursor', trend: 'trend', ray: 'ray', hline: 'hline', hray: 'hray', vline: 'vline', rect: 'rect', fib: 'fib', measure: 'measure', channel: 'channel', arrow: 'arrow', note: 'note', prange: 'prange', drange: 'drange', text: 'text', long: 'long', short: 'short', fvp: 'fvp', ftpo: 'ftpo', avwap: 'avwap', alert: 'alert' };

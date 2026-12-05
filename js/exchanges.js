@@ -632,6 +632,76 @@ const bitstampSpot = {
   },
 };
 
+// ---------------------------------------------------------------- ATAS: CME-Futures über den TQI-Options-Flow-Indikator (nur auf dem eigenen PC)
+// Der Indikator stellt unter http://127.0.0.1:47800 Kerzen, Trades und die Optionskette aus ATAS bereit.
+// CME-Daten verlassen den PC nicht: die Seite läuft nur lokal und holt nichts davon ins Netz.
+export const ATAS_LOCAL = typeof location !== 'undefined' && /^(127\.0\.0\.1|localhost)$/.test(location.hostname);
+export const ATAS_INFO = (() => {
+  if (!ATAS_LOCAL) return null;
+  const KEY = 'tqi-charts:atas-sym';
+  let last = 'NQ';
+  try { last = localStorage.getItem(KEY) || 'NQ'; } catch { /* egal */ }
+  const def = { symbol: last, instrument: '', mult: 20, ok: false, atas: false, offline: true };
+  try {
+    const x = new XMLHttpRequest();
+    x.open('GET', '/api/status', false);
+    x.send();
+    const j = JSON.parse(x.responseText);
+    if (!j) return def;
+    // TQI Hub ohne ATAS (ATAS zu): Seite läuft, NQ-Daten kommen erst, wenn ATAS mit dem Indikator läuft
+    const atas = j.atas !== false;
+    const sym = atas ? (j.symbol || 'NQ') : last;
+    if (atas) { try { localStorage.setItem(KEY, sym); } catch { /* egal */ } }
+    return { ...def, ...j, symbol: sym, atas, offline: !atas };
+  } catch { return def; }
+})();
+/** ATAS an/aus beobachten (TQI Hub ↔ ATAS-Indikator): bei Wechsel neu laden, damit NQ-Daten bzw. der Hinweis stimmen. */
+export function watchAtas(onChange) {
+  if (!ATAS_INFO) return;
+  setInterval(async () => {
+    try {
+      const r = await fetch('/api/status', { cache: 'no-store' });
+      const j = await r.json();
+      const atas = j.atas !== false;
+      if (atas !== !ATAS_INFO.offline) onChange(atas);
+    } catch { /* Server wechselt gerade */ }
+  }, 15000);
+}
+const ATAS_IV = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '6h': '360', '12h': '720', '1D': '1D' };
+const atasCme = {
+  intervals: ATAS_IV,
+  maxLimit: 5000,
+  minFullPage: 1,
+  async fetchPage(sym, tf, { endTime, limit }) {
+    if (ATAS_INFO.offline) { const e = new Error(`ATAS ist zu – ${ATAS_INFO.symbol} kommt automatisch, sobald ATAS mit dem TQI-Indikator läuft (bis dahin z. B. BTC wählen)`); e.status = 503; throw e; }
+    if (sym !== ATAS_INFO.symbol) { const e = new Error(`ATAS liefert nur ${ATAS_INFO.symbol}`); e.status = 400; throw e; }
+    const j = await getJson(`${location.origin}/api/bars?${qs({ res: this.intervals[tf], to: endTime ?? Date.now(), limit })}`, { timeout: 30000 });
+    return (Array.isArray(j) ? j : []).map(x => ({ t: +x.t, o: +x.o, h: +x.h, l: +x.l, c: +x.c, v: +x.v, bv: Number.isFinite(+x.bv) ? +x.bv : NaN }));
+  },
+  tradeSocket(sym, onTrade, onStatus) {
+    return new LiveSocket({
+      url: `ws://${location.host}/ws/api/v2`, name: 'trades', onStatus,
+      onOpen: (s) => s.send({ jsonrpc: '2.0', id: 1, method: 'public/subscribe', params: { channels: [`trades.${sym}-PERPETUAL.raw`] } }),
+      onMessage: (m) => {
+        const p = m && m.params;
+        if (!p || !Array.isArray(p.data) || !String(p.channel || '').includes('-PERPETUAL')) return;
+        for (const x of p.data) onTrade({ t: +x.timestamp, p: +x.price, q: +(x.contracts ?? 0), buy: x.direction === 'buy' });
+      },
+    }).start();
+  },
+  /** Trades seit dem Start des Indikators (für Footprint, Big Trades, Delta). */
+  async *tradeHistory() {
+    const j = await getJson(`${location.origin}/api/ticks`, { timeout: 30000 });
+    if (Array.isArray(j) && j.length) yield { trades: j.map(x => ({ t: +x.t, p: +x.p, q: +x.q, buy: x.b > 0 })), pace: 0 };
+  },
+  async fetchTicker(sym) {
+    if (ATAS_INFO.offline) throw new Error('ATAS ist zu');
+    if (sym !== ATAS_INFO.symbol) throw new Error(`ATAS liefert nur ${ATAS_INFO.symbol}`);
+    const j = await getJson(`${location.origin}/api/status`, { retries: 0 });
+    return { last: +j.price, chg: NaN, vol: NaN };
+  },
+};
+
 // ---------------------------------------------------------------- Märkte
 const K1000 = new Set(['PEPE', 'BONK', 'FLOKI']);
 export const MARKETS = {
@@ -673,6 +743,14 @@ export const MARKETS = {
     inst: (b) => b.toLowerCase() + 'usd', ticker: (b) => b + 'USD', quote: 'USD', desc: 'Spot (TradingView-Standard für BTCUSD)',
   },
 };
+
+if (ATAS_LOCAL) {
+  MARKETS['atas-cme'] = {
+    id: 'atas-cme', exchange: 'ATAS', type: 'Futures', label: 'ATAS (CME)', badge: 'CME', local: true,
+    ad: atasCme, delta: true, oi: false, funding: false, liq: false, dom: false,
+    inst: (b) => b, ticker: (b) => b + '1!', quote: 'USD', desc: 'CME-Future live aus deinem ATAS',
+  };
+}
 
 /** Kerzen laden (aufsteigend). */
 export function fetchBars(marketId, base, tf, opts) {

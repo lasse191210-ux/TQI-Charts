@@ -4,14 +4,16 @@
 // Gleiche Rechnung wie im TQI Terminal: Black-76 mit r = 0, Dealer-Konvention (Dealer long Calls, short Puts),
 // GEX je Option = Vorzeichen × Gamma × Open Interest × Kurs² × 0,01.
 import { Emitter } from './util.js';
+import { ATAS_INFO } from './exchanges.js';
 
 const DAY = 864e5, YEAR = 365 * DAY;
 const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
-function parseExp(code) { const m = /^(\d{1,2})([A-Z]{3})(\d{2})$/.exec(code || ''); return m ? Date.UTC(2000 + +m[3], MON[m[2]], +m[1], 8) : null; }
+// Deribit verfällt um 08:00 UTC; CME-Optionen aus ATAS laufen bis Tagesende (wie die IV im Indikator)
+function parseExp(code, h = 8) { const m = /^(\d{1,2})([A-Z]{3})(\d{2})$/.exec(code || ''); return m ? Date.UTC(2000 + +m[3], MON[m[2]], +m[1], h) : null; }
 function parseInst(name) {
   const p = String(name).split('-');
   if (p.length < 4) return null;
-  const ts = parseExp(p[1]);
+  const ts = parseExp(p[1], ATAS_INFO && p[0] === ATAS_INFO.symbol ? 23 : 8);
   return ts ? { exp: p[1], expTs: ts, strike: +p[2], cp: p[3] } : null;
 }
 
@@ -148,10 +150,10 @@ export function optionsModel(book, S0, now = Date.now()) {
 
 // ---------------------------------------------------------------- Deribit JSON-RPC über WebSocket (verbindet bei Bedarf, schließt nach Ruhe)
 class DeribitRpc {
-  constructor() { this.ws = null; this.id = 1; this.pending = new Map(); this.queue = []; this.idle = 0; }
+  constructor(url = 'wss://www.deribit.com/ws/api/v2') { this.url = url; this.ws = null; this.id = 1; this.pending = new Map(); this.queue = []; this.idle = 0; }
   _open() {
     if (this.ws && this.ws.readyState <= 1) return;
-    const ws = new WebSocket('wss://www.deribit.com/ws/api/v2');
+    const ws = new WebSocket(this.url);
     this.ws = ws;
     ws.onopen = () => { const q = this.queue; this.queue = []; for (const m of q) ws.send(m); };
     ws.onmessage = (e) => {
@@ -178,9 +180,46 @@ class DeribitRpc {
   }
 }
 
+/** GEX je Strike über die Zeit vom ATAS-Indikator (jede Minute, auch bei geschlossener Seite): Heatmap und Gamma-Knoten. */
+export class GexMapData extends Emitter {
+  constructor() { super(); this.d = new Map(); this.busy = new Set(); }
+  get(sym, fromMs) {
+    const x = this.d.get(sym);
+    const want = Math.max(fromMs || 0, Date.now() - 4 * 864e5);
+    if ((!x || Date.now() - x.at > 60000 || want < x.from - 60000) && document.visibilityState === 'visible') this.load(sym, want);
+    return x || null;
+  }
+  async load(sym, want) {
+    if (this.busy.has(sym)) return;
+    this.busy.add(sym);
+    try {
+      let x = this.d.get(sym);
+      const full = !x || want < x.from - 60000;
+      const r = await fetch(`/api/gexmap?sym=${encodeURIComponent(sym)}&from=${full ? want : x.last + 1}`, { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const a = await r.json();
+      if (full) x = { rows: [], from: want, last: 0, at: 0, err: null };
+      for (const row of a) { if (!row || row.t <= x.last) continue; x.rows.push(row); x.last = row.t; }
+      x.at = Date.now(); x.err = null;
+      this.d.set(sym, x);
+    } catch (e) {
+      const x = this.d.get(sym) || { rows: [], from: Date.now(), last: 0 };
+      x.at = Date.now() - 30000; x.err = e.message || String(e);
+      this.d.set(sym, x);
+    } finally {
+      this.busy.delete(sym);
+      this.emit('change', sym);
+    }
+  }
+}
+
 /** Hält die Level je Währung (BTC, ETH), lädt bei Bedarf neu. */
 export class OptionsData extends Emitter {
-  constructor() { super(); this.rpc = new DeribitRpc(); this.cache = new Map(); this.busy = new Set(); }
+  constructor() {
+    super(); this.rpc = new DeribitRpc(); this.cache = new Map(); this.busy = new Set();
+    // NQ & Co. kommen vom ATAS-Indikator auf diesem PC (gleiche Schnittstelle wie Deribit)
+    this.local = ATAS_INFO ? new DeribitRpc(`ws://${location.host}/ws/api/v2`) : null;
+  }
   get(cur, maxAgeMs = 60000) {
     const c = this.cache.get(cur);
     if ((!c || Date.now() - c.at > maxAgeMs) && document.visibilityState === 'visible') this.load(cur);
@@ -190,9 +229,10 @@ export class OptionsData extends Emitter {
     if (this.busy.has(cur)) return;
     this.busy.add(cur);
     try {
+      const rpc = this.local && cur === ATAS_INFO.symbol ? this.local : this.rpc;
       const [book, idx] = await Promise.all([
-        this.rpc.call('public/get_book_summary_by_currency', { currency: cur, kind: 'option' }),
-        this.rpc.call('public/get_index_price', { index_name: cur.toLowerCase() + '_usd' }),
+        rpc.call('public/get_book_summary_by_currency', { currency: cur, kind: 'option' }),
+        rpc.call('public/get_index_price', { index_name: cur.toLowerCase() + '_usd' }),
       ]);
       const m = optionsModel(book || [], idx?.index_price);
       this.cache.set(cur, { at: Date.now(), m, err: m ? null : 'keine Optionsdaten' });

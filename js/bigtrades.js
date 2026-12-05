@@ -15,6 +15,7 @@ export class FootprintData {
   constructor(rb) {
     this.rb = rb;
     this.min = new Map(); // Minute → { ver, rows: Map(Stufe → [bid, ask]) }
+    this.sec = new Map(); // Sekunde → [Verkauf, Kauf, Trades] (Speed of Tape, Effort)
     this.cache = new Map();
     this.version = 0;
   }
@@ -27,6 +28,10 @@ export class FootprintData {
     if (!c) { c = [0, 0]; m.rows.set(r, c); }
     c[buy ? 1 : 0] += q;
     m.ver++; this.version++;
+    const st = Math.floor(t / 1000);
+    let x = this.sec.get(st);
+    if (!x) { x = [0, 0, 0]; this.sec.set(st, x); }
+    x[buy ? 1 : 0] += q; x[2]++;
   }
   /** Zellen einer Kerze [t0, t1): Map(Stufe → [bid, ask]) – fertige Kerzen werden zwischengespeichert. */
   bar(t0, t1) {
@@ -46,7 +51,7 @@ export class FootprintData {
     return cells;
   }
   /** Alte Minuten verwerfen (Speicher). */
-  prune(before) { for (const mt of this.min.keys()) if (mt < before) this.min.delete(mt); }
+  prune(before) { for (const mt of this.min.keys()) if (mt < before) this.min.delete(mt); const sb = Math.floor(before / 1000); for (const k of this.sec.keys()) if (k < sb) this.sec.delete(k); }
 }
 /** Grund-Stufe für Footprint-Zellen: etwa 1/20000 des Preises, glatte Zahl (BTC ≈ 5, ETH ≈ 0,2). */
 export function footprintStep(px) { return px > 0 ? niceStep(px / 20000) : 1; }

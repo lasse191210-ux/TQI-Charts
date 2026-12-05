@@ -2,7 +2,7 @@
 // Hauptchart-Indikatoren zeichnen in die Scene (overlay.js), Panel-Indikatoren liefern Plots für eigene Panels.
 import { DAY, MIN, periodStart, periodPrev, nf, fmtDayLabel, minutesToTf, rgba, mixHex, tfMs, niceStep, lowerBound, splitColor, weekStart, floorTf, INK, INK2, POC, Sessions, zonedTime, fmtTime, fmtPrice } from './util.js';
 import { ECON_EVENTS } from './config.js';
-import { MARKETS } from './exchanges.js';
+import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { sessionProfiles } from './calc/vprofile.js';
 import { buildTpoSessions } from './render/tpo.js';
 import { anchoredVwap, rollingVwap, sessionAlignedRolling, autoResolution, projectToChart, periodSummary } from './calc/vwap.js';
@@ -929,11 +929,11 @@ const keylevels = {
 
 // ============================================================================ Orderflow: Options-Level (Deribit)
 const optionsInd = {
-  type: 'options', name: 'Options-Level (Deribit)', cat: 'of', pane: 'main',
-  desc: 'Level aus dem Options-Open-Interest von Deribit, gleiche Rechnung wie im TQI Terminal: Call Resistance, Put Support, HVL (Gamma-Flip), Max Pain, erwartete Spanne, Call/Put Wall, GEX 1–10, 0DTE und Major Wall. Nur BTC und ETH.',
+  type: 'options', name: 'Options-Level (Deribit / ATAS)', cat: 'of', pane: 'main',
+  desc: 'Level aus dem Options-Open-Interest, gleiche Rechnung wie im TQI Terminal: Call Resistance, Put Support, HVL (Gamma-Flip), Max Pain, erwartete Spanne, Call/Put Wall, GEX 1–10, 0DTE und Major Wall. BTC und ETH über Deribit, NQ & Co. über die Optionskette aus ATAS (nur auf diesem PC).',
   defaults: {
     cr: true, ps: true, hvl: true, maxPain: true, em1d: true, em1w: false, walls: false, gex: false, gexN: 5, odte: false, major: false,
-    offset: 'auto', lines: 'short', names: true, axis: true, width: 1, refresh: 60,
+    offset: 'auto', lines: 'short', names: true, axis: true, edge: true, width: 1, refresh: 60,
     crColor: INK, psColor: INK, hvlColor: INK, mpColor: INK2, emColor: INK2, wallColor: INK, gexColor: INK2, odteColor: INK2, majorColor: INK,
   },
   schema: [
@@ -957,22 +957,25 @@ const optionsInd = {
     { k: 'width', label: 'Linienbreite', t: 'width' },
     { k: 'names', label: 'Namen an den Linien', t: 'bool' },
     { k: 'axis', label: 'Preis-Labels auf der Preisskala', t: 'bool' },
+    { k: 'edge', label: 'Call Resistance, Put Support, HVL außerhalb des Bildes am Rand zeigen', t: 'bool' },
   ],
   title(s) { return 'Options-Level ' + [['cr', 'CR'], ['ps', 'PS'], ['hvl', 'HVL'], ['maxPain', 'MaxPain'], ['em1d', '1D'], ['walls', 'Walls'], ['gex', 'GEX'], ['odte', '0DTE']].filter(([k]) => s[k]).map(([, l]) => l).join(' '); },
   needs() { return []; },
   compute(s, c) {
-    const cur = ['BTC', 'ETH'].includes(c.base) ? c.base : null;
-    if (!cur) return { lv: [], note: 'nur BTC und ETH (Deribit)' };
-    const e = c.options(cur, s.refresh * 1000);
+    const atas = !!(ATAS_INFO && c.base === ATAS_INFO.symbol);
+    const cur = ['BTC', 'ETH'].includes(c.base) || atas ? c.base : null;
+    if (!cur) return { lv: [], note: ATAS_INFO ? 'nur BTC, ETH (Deribit) und ' + ATAS_INFO.symbol + ' (ATAS)' : 'nur BTC und ETH (Deribit)' };
+    const src = atas ? 'ATAS' : 'Deribit';
+    const e = c.options(cur, (atas ? Math.min(s.refresh, 15) : s.refresh) * 1000);
     const m = e?.m;
-    if (!m) return { lv: [], note: e?.err ? 'Deribit: ' + e.err : 'lädt Deribit-Optionen …' };
+    if (!m) return { lv: [], note: e?.err ? src + ': ' + e.err : 'lädt ' + src + '-Optionen …' };
     const last = c.bars[c.bars.length - 1];
     const off = s.offset === 'auto' && last ? last.c - m.S0 : 0;
     const lv = [];
-    const add = (on, p, name, color, dash, w) => { if (on && Number.isFinite(p)) lv.push({ p: p + off, name, color, dash, w }); };
-    add(s.cr, m.cr, 'Call Resistance', s.crColor, null, 2);
-    add(s.ps, m.ps, 'Put Support', s.psColor, null, 2);
-    add(s.hvl, m.hvl, 'HVL', s.hvlColor, 'dashed', 1);
+    const add = (on, p, name, color, dash, w, edge) => { if (on && Number.isFinite(p)) lv.push({ p: p + off, name, color, dash, w, edge: !!edge }); };
+    add(s.cr, m.cr, 'Call Resistance', s.crColor, null, 2, true);
+    add(s.ps, m.ps, 'Put Support', s.psColor, null, 2, true);
+    add(s.hvl, m.hvl, 'HVL', s.hvlColor, 'dashed', 1, true);
     add(s.maxPain, m.maxPain, 'Max Pain', s.mpColor, 'dashed', 1);
     add(s.em1d, m.dMax, '1D Max', s.emColor, 'dotted', 1); add(s.em1d, m.dMin, '1D Min', s.emColor, 'dotted', 1);
     add(s.em1w, m.wMax, '1W Max', s.emColor, 'dotted', 1); add(s.em1w, m.wMin, '1W Min', s.emColor, 'dotted', 1);
@@ -981,12 +984,248 @@ const optionsInd = {
     if (s.odte) { add(true, m.cr0, '0DTE Decke', s.odteColor, 'dashed', 1); add(true, m.ps0, '0DTE Boden', s.odteColor, 'dashed', 1); add(true, m.hvl0, '0DTE Flip', s.odteColor, 'dotted', 1); add(true, m.gw0, '0DTE Gamma Wall', s.odteColor, null, 1); }
     if (s.gex) for (const g of m.gex.slice(0, s.gexN)) add(true, g.k, `GEX ${g.n}${g.net >= 0 ? ' ▼' : ' ▲'}`, s.gexColor, 'sparse', 1);
     const age = Math.round((Date.now() - m.t) / 1000);
-    return { lv, note: `Deribit · ${age < 90 ? age + ' s' : Math.round(age / 60) + ' Min.'} alt` };
+    return { lv, note: `${src} · ${age < 90 ? age + ' s' : Math.round(age / 60) + ' Min.'} alt` };
   },
   draw(s, d, sc, c) {
     for (const x of d.lv) {
-      drawLevel(sc, c, s, { p: x.p, from: null, color: x.color, dash: x.dash, width: Math.max(1, s.width + (x.w - 1)), label: s.names ? x.name : null, lc: x.color });
+      drawLevel(sc, c, s, { p: x.p, from: null, color: x.color, dash: x.dash, width: Math.max(1, s.width + (x.w - 1)), label: s.names ? x.name : null, lc: x.color, edge: s.edge !== false && x.edge ? x.name : null });
       if (s.axis && x.w >= 2) sc.axisLabel(x.p, null, x.color, '#fff');
+    }
+  },
+};
+
+// ============================================================================ Orderflow: Gamma-Heatmap (GEX je Strike über die Zeit, vom ATAS-Indikator)
+const gexHeatInd = {
+  type: 'gexheat', name: 'Gamma-Heatmap & Gamma-Knoten (ATAS)', cat: 'of', pane: 'main',
+  desc: 'Netto-GEX je Strike über die Zeit hinter den Kerzen: kräftige Farbe = viel Gamma. Positiv (Händler long Gamma) bremst Bewegungen, negativ beschleunigt sie. Gamma-Knoten = die stärksten Strikes jetzt. Der ATAS-Indikator zeichnet jede Minute auf, auch wenn die Seite zu ist.',
+  defaults: { opacity: 0.5, range: 3, posColor: '#26a69a', negColor: '#ef5350', nodes: true, nodesN: 3, names: true, axis: true, lines: 'full' },
+  schema: [
+    { sec: 'Heatmap' },
+    { k: 'opacity', label: 'Deckkraft', t: 'num', min: 0.1, max: 1, step: 0.05 },
+    { k: 'range', label: 'Strikes um den Kurs (± %)', t: 'num', min: 0.5, max: 10, step: 0.5 },
+    { k: 'posColor', label: 'Positives Gamma (bremst)', t: 'color' },
+    { k: 'negColor', label: 'Negatives Gamma (beschleunigt)', t: 'color' },
+    { sec: 'Gamma-Knoten' },
+    { k: 'nodes', label: 'Gamma-Knoten (stärkste Strikes jetzt)', t: 'bool' },
+    { k: 'nodesN', label: 'Anzahl', t: 'int', min: 1, max: 10 },
+    { k: 'lines', label: 'Linien', t: 'select', opts: [['full', 'über den ganzen Chart'], ['short', 'kurz rechts']] },
+    { k: 'names', label: 'Namen an den Linien', t: 'bool' },
+    { k: 'axis', label: 'Preis-Labels auf der Preisskala', t: 'bool' },
+  ],
+  title() { return 'Gamma-Heatmap'; },
+  needs() { return []; },
+  compute(s, c) {
+    const atas = !!(ATAS_INFO && c.base === ATAS_INFO.symbol);
+    if (!atas) return { note: ATAS_INFO ? 'nur ' + ATAS_INFO.symbol + ' (ATAS)' : 'nur in der lokalen Version mit ATAS' };
+    if (!c.bars.length) return {};
+    const e = c.gexmap(c.base, c.bars[0].t);
+    if (!e || !e.rows.length) return { note: e?.err ? 'ATAS: ' + e.err : 'lädt Gamma-Verlauf …' };
+    const step = Math.max(60000, c.tfMs || 60000);
+    const lastRow = e.rows[e.rows.length - 1];
+    const px = c.bars[c.bars.length - 1].c, lo = px * (1 - s.range / 100), hi = px * (1 + s.range / 100);
+    const ks = lastRow.g.map(x => x[0]).filter(k => k >= lo && k <= hi).sort((a, b) => a - b);
+    let gap = Infinity;
+    for (let i = 1; i < ks.length; i++) gap = Math.min(gap, ks[i] - ks[i - 1]);
+    if (!Number.isFinite(gap)) gap = px * 0.001;
+    // je Kerze der letzte Stand darin; Lücken (Indikator aus) bleiben leer
+    const cols = [], abs = [];
+    let bucket = null;
+    for (const r of e.rows) {
+      const b = Math.floor(r.t / step);
+      if (bucket !== null && b === bucket) cols[cols.length - 1].r = r;
+      else { cols.push({ b, r }); bucket = b; }
+    }
+    const out = [];
+    for (const { b, r } of cols) {
+      if (!r.g) continue;
+      const cells = [];
+      for (const [k, g] of r.g) { if (k < lo || k > hi) continue; cells.push([k - gap / 2, k + gap / 2, g]); abs.push(Math.abs(g)); }
+      out.push({ t: b * step, t1: b * step + step, cells });
+    }
+    abs.sort((a, b) => a - b);
+    const vmax = abs.length ? (abs[Math.min(abs.length - 1, Math.floor(abs.length * 0.97))] || abs[abs.length - 1]) : 1;
+    const nodes = s.nodes ? lastRow.g.filter(([k]) => k >= lo && k <= hi).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, s.nodesN).map(([k, g]) => ({ k, g })) : [];
+    const age = Math.max(0, Math.round((Date.now() - lastRow.t) / 60000));
+    return { cols: out, vmax, nodes, note: `ATAS · ${e.rows.length} Min. Verlauf · Stand ${age < 2 ? 'aktuell' : 'vor ' + age + ' Min.'}` };
+  },
+  draw(s, d, sc, c) {
+    if (d.cols && d.cols.length) sc.heat({ cols: d.cols, vmax: d.vmax, pos: s.posColor, neg: s.negColor, alpha: s.opacity });
+    for (const n of d.nodes || []) {
+      const col = n.g >= 0 ? s.posColor : s.negColor;
+      const v = Math.abs(n.g), txt = (n.g >= 0 ? '+' : '−') + (v >= 1e9 ? (v / 1e9).toFixed(1) + ' B' : (v / 1e6).toFixed(0) + ' M');
+      drawLevel(sc, c, s, { p: n.k, from: null, color: col, width: 1, label: s.names ? 'γ ' + txt : null, lc: col });
+      if (s.axis) sc.axisLabel(n.k, null, col, '#fff');
+    }
+  },
+};
+
+// ============================================================================ Orderflow: Orderbuch-Heatmap & DOM (ATAS)
+const atasBook = (c) => !!(ATAS_INFO && ATAS_INFO.book && c.atas && c.base === ATAS_INFO.book.sym);
+const liqHeatInd = {
+  type: 'liqheat', name: 'Orderbuch-Heatmap & DOM (ATAS)', cat: 'of', pane: 'main',
+  desc: 'Wie die Heatmap in ATAS: Limit-Orders (Liquidität) je Preis über die Zeit hinter den Kerzen – je heller, desto mehr Kontrakte. Rechts das aktuelle Orderbuch als Balken (Asks rot, Bids grün). Kommt jede Sekunde aus deinem ATAS-Orderbuch (Rithmic), nur auf diesem PC. Auf Wunsch große Orders aus dem Smart Tape als Blasen.',
+  defaults: { palette: 'deepdom', auto: true, contrast: 1, maxSize: 300, minSize: 0, gamma: 0.75, opacity: 0.95, dark: true, bg: '#050309', bgAlpha: 0.94, dom: true, domW: 110, domAlpha: 0.8, bidCol: '#2bd17e', askCol: '#b05cff', domLabels: true, bubbles: true, bubMin: 0, bubBuy: '#22d3ee', bubSell: '#e040fb', hint: true },
+  schema: [
+    { sec: 'Heatmap' },
+    { k: 'palette', label: 'Farben', t: 'select', opts: [['deepdom', 'DeepDOM (Asks lila, Bids grün)'], ['bookmap', 'Bookmap (Lila → Gelb)'], ['atas', 'ATAS (Blau → Gelb → Rot)'], ['feuer', 'Feuer'], ['grau', 'Grau']] },
+    { k: 'auto', label: 'Skala automatisch (größte 0,5 % = volle Farbe)', t: 'bool' },
+    { k: 'contrast', label: 'Kontrast (höher = kleinere Orders heller)', t: 'num', min: 0.3, max: 5, step: 0.1 },
+    { k: 'maxSize', label: 'Volle Farbe ab Kontrakten (wenn nicht automatisch)', t: 'num', min: 1, max: 100000, step: 1 },
+    { k: 'minSize', label: 'Kleiner als … Kontrakte ausblenden', t: 'num', min: 0, max: 10000, step: 1 },
+    { k: 'gamma', label: 'Verlauf (klein = mehr Mittelfarben)', t: 'num', min: 0.2, max: 1.5, step: 0.05 },
+    { k: 'opacity', label: 'Deckkraft', t: 'num', min: 0.1, max: 1, step: 0.05 },
+    { k: 'dark', label: 'Dunkler Hintergrund wie ATAS', t: 'bool', color: 'bg' },
+    { k: 'bgAlpha', label: 'Hintergrund Deckkraft', t: 'num', min: 0, max: 1, step: 0.05 },
+    { sec: 'Orderbuch rechts (DOM)' },
+    { k: 'dom', label: 'Aktuelles Orderbuch als Balken am rechten Rand', t: 'bool' },
+    { k: 'domW', label: 'Breite (Pixel)', t: 'int', min: 40, max: 400 },
+    { k: 'domAlpha', label: 'Deckkraft', t: 'num', min: 0.1, max: 1, step: 0.05 },
+    { k: 'askCol', label: 'Asks (Verkaufsorders)', t: 'color' },
+    { k: 'bidCol', label: 'Bids (Kauforders)', t: 'color' },
+    { k: 'domLabels', label: 'Größe an großen Balken', t: 'bool' },
+    { sec: 'Smart Tape als Blasen' },
+    { k: 'bubbles', label: 'Große Market-Orders (ATAS Smart Tape) als Blasen', t: 'bool' },
+    { k: 'bubMin', label: 'ab Kontrakten (0 = automatisch: größte 4 %)', t: 'int', min: 0, max: 5000 },
+    { k: 'bubBuy', label: 'Käufe', t: 'color' },
+    { k: 'bubSell', label: 'Verkäufe', t: 'color' },
+  ],
+  title() { return 'Orderbuch-Heatmap'; },
+  needs() { return []; },
+  compute(s, c) {
+    if (!ATAS_INFO) return { note: 'nur in der lokalen Version mit ATAS (127.0.0.1:47800/charts)' };
+    if (!ATAS_INFO.book) return { note: 'ATAS: im TQI-Indikator „Orderbuch, Heatmap & Smart Tape senden“ einschalten, dann Seite neu laden' };
+    if (!atasBook(c)) return { note: 'nur ' + ATAS_INFO.book.sym + ' (Orderbuch aus ATAS)' };
+    const h = c.atas.heat;
+    const err = c.atas.err?.heat;
+    const res = h.res ? (h.res >= 60 ? h.res / 60 + ' Min.' : h.res + ' Sek.') : '';
+    let bubbles = null;
+    if (s.bubbles) {
+      c.atas.need('tape');
+      const t0 = c.bars[0]?.t ?? 0, tp = c.atas.tape;
+      let min = +s.bubMin || 0;
+      if (!(min > 0) && tp.length) { const v = tp.map(x => x.v).sort((a, b) => a - b); min = Math.max(2, v[Math.floor(v.length * 0.96)] || 2); }
+      bubbles = tp.filter(x => x.v >= min && x.t >= t0);
+    }
+    return { on: true, bubbles, note: err ? 'Heatmap: ' + err : `ATAS-Orderbuch · ${res ? 'je ' + res : 'lädt …'}${h.g > 1 ? ' · ' + h.g + ' Ticks je Zeile' : ''}` };
+  },
+  draw(s, d, sc, c) {
+    if (!d.on) return;
+    sc.liq({ src: c.atas, s, tick: ATAS_INFO.book.tick });
+    if (s.dom) sc.domBars({ src: c.atas, s });
+    if (d.bubbles && d.bubbles.length) {
+      const max = Math.max(...d.bubbles.map(x => x.v));
+      for (const x of d.bubbles) {
+        const r = 2 + 8 * Math.sqrt(x.v / Math.max(1, max));
+        const col = x.s > 0 ? s.bubBuy : x.s < 0 ? s.bubSell : '#9e9e9e';
+        sc.bubble({ t: x.t, p: x.p1 || x.p0, r, fill: rgba(col, 0.45), stroke: rgba(col, 0.95), lw: 1, text: r >= 9.5 ? String(Math.round(x.v)) : null, tc: '#fff' });
+      }
+    }
+  },
+};
+
+// ============================================================================ Konto: Ausführungen, Position, Orders (ATAS, nur anzeigen)
+const MONTHS = 'FGHJKMNQUVXZ';
+/** Gehört der Kontrakt zum Chart? NQZ6, NQZ6@CME, MNQZ6 (Micro, gleicher Kurs) → NQ. */
+function secMatches(sec, root, micro) {
+  const x = String(sec || '').toUpperCase().replace(/^[@/]/, '');
+  const re = new RegExp(`^(${micro ? 'M?' : ''})${root}[${MONTHS}]\\d{1,2}(?![A-Z])`);
+  return re.exec(x);
+}
+/** Ein- und Ausstiege paaren (FIFO): Runden mit Einstieg, Ausstieg, Menge und Punkten. */
+export function roundTrips(execs) {
+  const lots = [], trips = [];
+  for (const e of execs) {
+    let q = e.vol;
+    while (q > 1e-9 && lots.length && lots[0].side !== e.side) {
+      const l = lots[0], m = Math.min(q, l.q);
+      trips.push({ t0: l.t, p0: l.p, t1: e.t, p1: e.price, q: m, long: l.side > 0, pts: (e.price - l.p) * l.side, pv: e.pv });
+      l.q -= m; q -= m;
+      if (l.q <= 1e-9) lots.shift();
+    }
+    if (q > 1e-9) lots.push({ t: e.t, p: e.price, q, side: e.side });
+  }
+  return { trips, open: lots };
+}
+const money = (x) => (x > 0 ? '+' : x < 0 ? '−' : '') + new Intl.NumberFormat('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Math.abs(x)) + ' $';
+const myTradesInd = {
+  type: 'mytrades', name: 'Meine Trades (ATAS-Konto)', cat: 'of', pane: 'main',
+  desc: 'Dein Konto aus ATAS (z. B. Lucid über Rithmic) wie bei TradingView: Pfeile an jeder Ausführung (Kauf blau, Verkauf rot, Spitze genau am Preis), Linie vom Ein- zum Ausstieg (grün/rot nach Ergebnis), Positionslinie mit offenem Gewinn und deine offenen Orders (TP/SL). Nur anzeigen – hier wird nicht gehandelt.',
+  defaults: { arrows: true, text: 'qty', links: true, pos: true, orders: true, micro: true, buyCol: '#2962ff', sellCol: '#f23645', winCol: '#089981', lossCol: '#f23645', days: 30 },
+  schema: [
+    { sec: 'Ausführungen' },
+    { k: 'arrows', label: 'Pfeile an den Ausführungen', t: 'bool' },
+    { k: 'text', label: 'Text am Pfeil', t: 'select', opts: [['none', 'keiner'], ['qty', 'Menge'], ['qtyPx', 'Menge @ Preis'], ['side', 'Kauf / Verkauf + Menge']] },
+    { k: 'buyCol', label: 'Kauf', t: 'color' },
+    { k: 'sellCol', label: 'Verkauf', t: 'color' },
+    { k: 'links', label: 'Einstieg → Ausstieg verbinden', t: 'bool' },
+    { k: 'winCol', label: 'Gewinn-Trade', t: 'color' },
+    { k: 'lossCol', label: 'Verlust-Trade', t: 'color' },
+    { k: 'micro', label: 'Micro-Kontrakte mitzeigen (MNQ im NQ-Chart)', t: 'bool' },
+    { k: 'days', label: 'Tage zurück', t: 'int', min: 1, max: 30 },
+    { sec: 'Position & Orders' },
+    { k: 'pos', label: 'Positionslinie mit offenem Gewinn', t: 'bool' },
+    { k: 'orders', label: 'Offene Orders (TP, SL, Limit, Stop)', t: 'bool' },
+  ],
+  title() { return 'Meine Trades'; },
+  needs() { return []; },
+  compute(s, c) {
+    if (!ATAS_INFO) return { note: 'nur in der lokalen Version mit ATAS (127.0.0.1:47800/charts)' };
+    if (!c.atas) return { note: '' };
+    const a = c.atas.account();
+    if (!a) return { note: 'lädt Konto …' };
+    if (a.off) return { note: 'ATAS: im TQI-Indikator „Konto … (nur anzeigen)“ einschalten' };
+    const root = String(c.base || '').toUpperCase().replace(/^M(?=NQ|ES|YM|2K|GC|CL)/, '');
+    const pv0 = +a.pv || 20;
+    const since = c.now - s.days * DAY;
+    const all = (a.execs || []).filter(e => e.t >= since);
+    let execs = all.map(e => {
+      const m = secMatches(e.sec, root, s.micro);
+      if (!m) return null;
+      const micro = m[1] === 'M' && !/^M/.test(String(a.code || '').toUpperCase());
+      return { ...e, pv: micro ? pv0 / 10 : pv0 };
+    }).filter(Boolean);
+    // unbekanntes Kontrakt-Format (anderer Anbieter): dann alle Ausführungen zeigen
+    const anyMatch = (a.execs || []).some(e => secMatches(e.sec, root, true));
+    if (!execs.length && all.length && !anyMatch) execs = all.map(e => ({ ...e, pv: pv0 }));
+    execs.sort((x, y) => x.t - y.t);
+    const rt = roundTrips(execs);
+    const pos = a.pos && Math.abs(+a.pos.vol) > 0 && (secMatches(a.pos.sec || a.code, root, true) || !anyMatch) ? a.pos : null;
+    const today = c.sessStart ? c.sessStart(c.now) : c.now - (c.now % DAY);
+    const todayTrips = rt.trips.filter(t => t.t1 >= today);
+    const pnlToday = todayTrips.reduce((x, t) => x + t.pts * t.q * t.pv, 0);
+    const parts = [`${todayTrips.length} Trades heute ${money(pnlToday)}`];
+    if (pos) parts.push(`${pos.vol > 0 ? 'Long' : 'Short'} ${Math.abs(pos.vol)} @ ${fmtPrice(pos.avg)} · offen ${money(+pos.pnl || 0)}`);
+    return { execs, trips: rt.trips, pos, orders: (a.orders || []).filter(o => secMatches(o.sec || a.code, root, true) || !o.sec), pv: pv0, note: (a.account ? 'Konto ' + a.account + ' · ' : '') + parts.join(' · ') };
+  },
+  draw(s, d, sc, c) {
+    if (!d.execs) return;
+    const t0 = c.bars[0]?.t ?? 0;
+    if (s.links) for (const t of d.trips) {
+      if (t.t1 < t0) continue;
+      sc.link({ t0: t.t0, p0: t.p0, t1: t.t1, p1: t.p1, color: t.pts >= 0 ? s.winCol : s.lossCol, alpha: 0.85 });
+    }
+    if (s.arrows) for (const e of d.execs) {
+      if (e.t < t0) continue;
+      const q = Number.isInteger(e.vol) ? e.vol : +e.vol.toFixed(2);
+      const text = s.text === 'none' ? null : s.text === 'qtyPx' ? `${e.side > 0 ? '+' : '−'}${q} @ ${fmtPrice(e.price)}` : s.text === 'side' ? `${e.side > 0 ? 'Kauf' : 'Verkauf'} ${q}` : `${e.side > 0 ? '+' : '−'}${q}`;
+      sc.exec({ t: e.t, p: e.price, buy: e.side > 0, text, color: e.side > 0 ? s.buyCol : s.sellCol });
+    }
+    const pos = d.pos;
+    if (s.pos && pos) {
+      const long = pos.vol > 0, pnl = +pos.pnl || 0;
+      sc.posLine({ p: +pos.avg, color: long ? s.buyCol : s.sellCol, dash: 'dashed', tag: `${long ? 'LONG' : 'SHORT'} ${Math.abs(pos.vol)}`, text: money(pnl), textBg: pnl >= 0 ? s.winCol : s.lossCol, right: 70 });
+      sc.axisLabel(+pos.avg, null, long ? s.buyCol : s.sellCol, '#fff');
+    }
+    if (s.orders) for (const o of d.orders) {
+      const px = o.type === 'Stop' || o.type === 'StopLimit' ? (+o.trigger || +o.price) : +o.price;
+      if (!(px > 0)) continue;
+      const closing = pos && Math.sign(pos.vol) === -o.side;
+      const name = closing ? (o.type === 'Limit' ? 'TP' : o.type.startsWith('Stop') ? 'SL' : 'Order') : (o.type === 'Limit' ? 'LMT' : o.type === 'Stop' ? 'STP' : o.type === 'StopLimit' ? 'STP LMT' : 'Order');
+      const col = closing ? (name === 'TP' ? s.winCol : s.lossCol) : (o.side > 0 ? s.buyCol : s.sellCol);
+      const q = +o.left || +o.qty;
+      const proj = closing ? (px - pos.avg) * Math.sign(pos.vol) * Math.min(q, Math.abs(pos.vol)) * d.pv : null;
+      sc.posLine({ p: px, color: col, dash: 'dotted', tag: `${name} ${q}`, text: proj != null ? money(proj) : fmtPrice(px), textBg: 'rgba(19,23,34,.92)', textColor: '#fff', right: 70 });
+      sc.axisLabel(px, null, col, '#fff');
     }
   },
 };
@@ -1101,11 +1340,13 @@ const volume = {
 const cvdInd = {
   type: 'cvd', name: 'CVD (Cumulative Volume Delta)', cat: 'of', pane: 'own',
   desc: 'Laufende Summe aus Taker-Käufen minus Taker-Verkäufen. Historie nur bei Binance, sonst ab Seitenstart live.',
-  defaults: { reset: 'none', style: 'line', color: INK },
+  defaults: { reset: 'none', style: 'line', color: INK, pos: INK2, neg: INK },
   schema: [
     { k: 'reset', label: 'Zurücksetzen', t: 'select', opts: [['none', 'nie'], ['day', 'jeden Tag'], ['week', 'jede Woche']] },
     { k: 'style', label: 'Darstellung', t: 'select', opts: [['line', 'Linie'], ['hist', 'Delta je Kerze']] },
-    { k: 'color', label: 'Farbe', t: 'color' },
+    { k: 'color', label: 'Farbe (Linie)', t: 'color' },
+    { k: 'pos', label: 'Delta positiv (Balken)', t: 'color' },
+    { k: 'neg', label: 'Delta negativ (Balken)', t: 'color' },
   ],
   plots: [{ key: 'cvd', kind: 'line', title: 'CVD', width: 2 }, { key: 'd', kind: 'hist', title: 'Δ' }],
   title(s) { return `CVD${s.reset !== 'none' ? ' (' + (s.reset === 'day' ? 'Tag' : 'Woche') + ')' : ''}`; },
@@ -1114,7 +1355,7 @@ const cvdInd = {
     const r = cvd(c.bars, { reset: s.reset, offset: c.offset });
     const plots = {};
     if (s.style === 'line') plots.cvd = { values: r.cum, color: s.color };
-    else plots.d = { values: r.delta, colors: Array.from(r.delta, x => x >= 0 ? rgba(INK2, 0.75) : rgba(INK, 0.75)) };
+    else plots.d = { values: r.delta, colors: Array.from(r.delta, x => x >= 0 ? rgba(s.pos || INK2, 0.75) : rgba(s.neg || INK, 0.75)) };
     const note = c.market.delta ? null : 'Delta-Historie nur bei Binance';
     return { plots, note };
   },
@@ -1204,6 +1445,41 @@ export function btLocOk(loc, p, b) {
     default: return true;
   }
 }
+// Big Trades aus dem ATAS Smart Tape. Auto-Filter über die Verteilung der Ordergrößen (wie ATAS „Auto Filter“):
+// stark = größte 0,5 %, mittel = 1 %, schwach = 2 % – mindestens 5 Kontrakte.
+const BT_TAPE_Q = { strong: 0.995, medium: 0.99, weak: 0.98 };
+function bigFromTape(s, c, tp, px) {
+  let thr;
+  if (s.auto) {
+    const vs = [];
+    for (const x of tp) if (x.v > 0) vs.push(x.v);
+    vs.sort((a, b) => a - b);
+    const q = BT_TAPE_Q[s.intensity] ?? BT_TAPE_Q.strong;
+    thr = vs.length >= 200 ? Math.max(5, vs[Math.min(vs.length - 1, Math.floor(vs.length * q))]) : 25;
+  } else thr = Math.max(1, +s.minVol || 0);
+  const maxV = +s.maxVol > 0 ? +s.maxVol : Infinity;
+  const mult = c.market?.mult || ATAS_INFO?.mult || 20;
+  let list = [];
+  for (const x of tp) {
+    if (!(x.v >= thr && x.v <= maxV)) continue;
+    const p = Number.isFinite(x.p1) ? (Number.isFinite(x.p0) ? (x.p0 + x.p1) / 2 : x.p1) : x.p0;
+    if (!Number.isFinite(p)) continue;
+    list.push({ t: x.t, p, q: x.v, usd: x.v * p * mult, buy: x.s > 0 });
+  }
+  if (s.loc && s.loc !== 'any') list = list.filter(x => { const i = c.idx(x.t); return btLocOk(s.loc, x.p, i == null ? null : c.bars[i]); });
+  if (s.group === 'bar') {
+    const map = new Map();
+    for (const x of list) {
+      const bt = floorTf(x.t, c.tf), k = bt + (x.buy ? 'b' : 's');
+      const g = map.get(k);
+      if (g) { g.usd += x.usd; g.q += x.q; g.pq += x.p * x.q; g.n++; } else map.set(k, { t: bt, buy: x.buy, usd: x.usd, q: x.q, pq: x.p * x.q, n: 1 });
+    }
+    list = [...map.values()].map(g => ({ t: g.t, buy: g.buy, usd: g.usd, q: g.q, p: g.pq / g.q, n: g.n })).sort((a, b) => a.t - b.t);
+  }
+  const from = tp.length ? tp[0].t : null;
+  return { list: list.slice(-s.maxBubbles), thr, note: `≥ ${fmtShort(thr)} Kontrakte · ATAS Smart Tape` + (from ? ` ab ${fmtTime(from, c.tz || 'UTC')}` : ' (wartet auf ATAS …)') };
+}
+
 const bigtrades = {
   type: 'bigtrades', name: 'Big Trades', cat: 'of', pane: 'main',
   desc: 'Große Marktorders als Kreise wie ATAS Big Trades (Cumulative Trades: alle Trades mit gleicher Zeit und Seite = eine Order). Auto-Filter Stark/Mittel/Schwach oder feste Mindestgröße in Coins. Live und rückwärts nachgeladen.',
@@ -1239,6 +1515,9 @@ const bigtrades = {
   needs() { return []; },
   compute(s, c) {
     const px = c.bars[c.bars.length - 1]?.c || 0;
+    // NQ über ATAS: Big Trades direkt aus dem ATAS Smart Tape (eine Zeile = eine zusammengefasste Market-Order)
+    const tp = c.atasTape ? c.atasTape() : null;
+    if (tp) return bigFromTape(s, c, tp, px);
     const amv = c.avgMinVol();
     // Mindestgröße in Coins: Auto = Faktor × Durchschnittsvolumen pro Minute, sonst fest
     let thr = s.auto ? (BT_AUTO[s.intensity] ?? BT_AUTO.strong) * (amv || 0) : +s.minVol || 0;
@@ -1520,7 +1799,7 @@ const ibInd = {
 const eventsInd = {
   type: 'events', name: 'Termine: CPI, FOMC, NFP, PPI', cat: 'tqi', pane: 'main',
   desc: 'Senkrechte Linien zu den US-Terminen (Uhrzeit New York, automatisch in deine Zeit umgerechnet). Kommender Termin mit Countdown.',
-  defaults: { fomc: true, fomcCol: '#f23645', cpi: true, cpiCol: '#2962ff', nfp: true, nfpCol: '#ff9800', ppi: false, ppiCol: '#7c4dff', next: true, dash: 'dashed' },
+  defaults: { fomc: true, fomcCol: '#f23645', cpi: true, cpiCol: '#2962ff', nfp: true, nfpCol: '#ff9800', ppi: false, ppiCol: '#7c4dff', next: true, dash: 'dashed', atas: true, atasCol: '#ab47bc', atasImp: 3 },
   schema: [
     { k: 'fomc', label: 'FOMC Zinsentscheid (20:00 dt. Zeit)', t: 'bool', color: 'fomcCol' },
     { k: 'cpi', label: 'CPI Inflation (14:30)', t: 'bool', color: 'cpiCol' },
@@ -1528,6 +1807,9 @@ const eventsInd = {
     { k: 'ppi', label: 'PPI Erzeugerpreise (14:30)', t: 'bool', color: 'ppiCol' },
     { k: 'next', label: 'Nächsten Termin mit Countdown zeigen', t: 'bool' },
     { k: 'dash', label: 'Linienart', t: 'select', opts: [['dashed', 'gestrichelt'], ['dotted', 'gepunktet'], ['solid', 'durchgezogen']] },
+    { sec: 'Wirtschaftskalender aus ATAS (lokale Version)' },
+    { k: 'atas', label: 'Weitere US-Termine aus ATAS (Market News)', t: 'bool', color: 'atasCol' },
+    { k: 'atasImp', label: 'ab Wichtigkeit', t: 'select', opts: [[3, 'hoch'], [2, 'mittel und hoch'], [1, 'alle']] },
   ],
   title(s) {
     const now = Date.now();
@@ -1546,6 +1828,21 @@ const eventsInd = {
       for (const d of ev.days) {
         const [y, m, dd] = d.split('-').map(Number);
         list.push({ k, name: ev.name, t: zonedTime('America/New_York', y, m, dd, ev.at[0], ev.at[1]) });
+      }
+    }
+    // Termine aus dem ATAS-Kalender (nur lokal): doppelte (gleiche Minute wie oben) weglassen
+    if (s.atas !== false && c.atas && c.atas.local) {
+      const n = c.atas.newsData();
+      const have = new Set(list.map(x => Math.round(x.t / MIN)));
+      const seen = new Set();
+      for (const e of n?.events || []) {
+        if (!(e.imp >= +s.atasImp) || !/^(US|USA|United States)$/i.test(e.country || '')) continue;
+        const m = Math.round(e.t / MIN);
+        if (have.has(m) || seen.has(m)) continue;
+        seen.add(m);
+        const name = String(e.type || 'Termin').replace(/\s*\(.*?\)\s*/g, ' ').trim();
+        const val = e.act != null ? ` ${nf(Math.abs(e.act) >= 100 ? 0 : 1).format(e.act)}${e.est != null ? ' / Prog. ' + nf(Math.abs(e.est) >= 100 ? 0 : 1).format(e.est) : ''}` : '';
+        list.push({ k: 'atas', name: (name.length > 26 ? name.slice(0, 25) + '…' : name) + val, t: e.t });
       }
     }
     list.sort((a, b) => a.t - b.t);
@@ -1606,27 +1903,58 @@ const compareInd = {
 
 // ============================================================================ Orderflow: Footprint
 const footprintInd = {
-  type: 'footprint', name: 'Footprint (Bid × Ask)', cat: 'of', pane: 'main',
-  desc: 'Verkauf (Bid) × Kauf (Ask) der aggressiven Orders je Preisstufe in jeder Kerze – aus den Trades der Börse (live ab dem Öffnen und geladene Historie). Imbalances diagonal wie ATAS, POC je Kerze, Delta und Volumen darunter. Zum Lesen hineinzoomen.',
-  defaults: { mode: 'bidask', row: 0, ratio: 250, minImb: 0, poc: true, pocCol: POC, stacked: true, stats: true, hours: 2, maxTf: '1h', bidCol: '#f23645', askCol: '#089981', numSpacing: 60 },
+  type: 'footprint', name: 'Footprint (Bid × Ask, Delta)', cat: 'of', pane: 'main',
+  desc: 'Verkauf (Bid) × Kauf (Ask) der aggressiven Orders je Preisstufe in jeder Kerze – aus den Trades der Börse bzw. den ATAS-Kerzen. Komplett einstellbar: Bid × Ask, Delta je Stufe, Delta-Profil, Volumen; Zellfarben nach Delta oder Volumen; Imbalances, POC, Value Area; Statistik-Tabelle mit Delta, Delta %, Delta-Änderung, Cum Delta, Volumen (unter der Kerze oder unten wie ATAS). Zum Lesen hineinzoomen.',
+  defaults: {
+    mode: 'bidask', fill: 'auto', row: 0, width: 94, candle: true, fontSize: 0, numSpacing: 60, hideZero: false, outline: false,
+    deltaHi: 0, statsPos: 'candle', stats: true, sDelta: true, sVol: true, sDeltaPct: false, sDeltaChg: false, sCum: false, sBuy: false, sSell: false,
+    ratio: 250, minImb: 0, imbStyle: 'text', stacked: true, stackN: 3,
+    poc: true, pocCol: POC, pocStyle: 'box', va: false, vaCol: '#787b86', vaPct: 70,
+    hours: 2, maxTf: '1h',
+    bidCol: '#f23645', askCol: '#089981', posCol: '#089981', negCol: '#f23645', imbBuyCol: '#00c853', imbSellCol: '#ff1744', txtOwn: false, txtCol: '#d1d4dc',
+  },
   schema: [
     { sec: '1 · Darstellung' },
-    { k: 'mode', label: 'Anzeige', t: 'select', opts: [['bidask', 'Bid × Ask (wie ATAS BidAsk)'], ['delta', 'Delta je Preisstufe'], ['volume', 'Volumen je Preisstufe']] },
+    { k: 'mode', label: 'Anzeige', t: 'select', opts: [['bidask', 'Bid × Ask (wie ATAS BidAsk)'], ['bidaskDelta', 'Bid × Ask + Delta je Stufe'], ['profile', 'Bid × Ask mit Volumen-Balken (wie ATAS Cluster)'], ['delta', 'Delta je Preisstufe'], ['deltaProfile', 'Delta-Profil (Balken links − / rechts +)'], ['volume', 'Volumen je Preisstufe']] },
+    { k: 'fill', label: 'Zellen einfärben nach', t: 'select', opts: [['auto', 'automatisch (passend zur Anzeige)'], ['delta', 'Delta der Stufe'], ['dominance', 'Kauf/Verkauf-Überhang in %'], ['volume', 'Volumen (grau)'], ['volumeBar', 'Volumen als Balken (grau)'], ['profile', 'Volumen-Balken, Farbe nach Überhang'], ['none', 'gar nicht']] },
     { k: 'row', label: 'Preisstufe (0 = automatisch nach Zoom)', t: 'num', min: 0, max: 100000, step: 0.01 },
-    { k: 'poc', label: 'POC je Kerze', t: 'bool', color: 'pocCol' },
-    { k: 'stats', label: 'Delta und Volumen unter der Kerze', t: 'bool' },
+    { k: 'width', label: 'Breite der Kerze (% des Abstands)', t: 'int', min: 40, max: 100 },
+    { k: 'candle', label: 'Schmale Kerze links (Docht + Körper)', t: 'bool' },
+    { k: 'outline', label: 'Rahmen um die Kerze in Delta-Farbe', t: 'bool' },
+    { k: 'fontSize', label: 'Schriftgröße (0 = automatisch)', t: 'int', min: 0, max: 18 },
     { k: 'numSpacing', label: 'Zahlen ab Kerzenbreite (Pixel)', t: 'int', min: 30, max: 200 },
-    { sec: '2 · Imbalances (diagonal)' },
+    { k: 'hideZero', label: 'Nullen ausblenden', t: 'bool' },
+    { sec: '2 · Delta & Statistik' },
+    { k: 'deltaHi', label: 'Delta fett/farbig ab (0 = aus)', t: 'num', min: 0, max: 1e9, step: 1 },
+    { k: 'statsPos', label: 'Statistik', t: 'select', opts: [['candle', 'unter jeder Kerze'], ['bottom', 'Tabelle unten im Chart (wie ATAS Cluster Statistic)'], ['off', 'aus']] },
+    { k: 'sDelta', label: 'Delta', t: 'bool' },
+    { k: 'sDeltaPct', label: 'Delta % (Delta / Volumen)', t: 'bool' },
+    { k: 'sDeltaChg', label: 'Delta-Änderung zur Vorkerze', t: 'bool' },
+    { k: 'sCum', label: 'Cum Delta (ab erster geladener Kerze)', t: 'bool' },
+    { k: 'sVol', label: 'Volumen', t: 'bool' },
+    { k: 'sBuy', label: 'Kaufvolumen (Ask)', t: 'bool' },
+    { k: 'sSell', label: 'Verkaufsvolumen (Bid)', t: 'bool' },
+    { sec: '3 · Imbalances (diagonal)' },
     { k: 'ratio', label: 'Imbalance ab (%)', t: 'int', min: 110, max: 2000 },
-    { k: 'minImb', label: 'Mindestvolumen (Coins), 0 = aus', t: 'num', min: 0, max: 1e9, step: 0.001 },
-    { k: 'stacked', label: 'Gestapelte Imbalances (≥ 3) als Balken', t: 'bool' },
-    { sec: '3 · Daten' },
+    { k: 'minImb', label: 'Mindestvolumen, 0 = aus', t: 'num', min: 0, max: 1e9, step: 0.001 },
+    { k: 'imbStyle', label: 'Imbalance zeigen als', t: 'select', opts: [['text', 'farbige, fette Zahl'], ['cell', 'farbige Zelle'], ['both', 'beides']] },
+    { k: 'stacked', label: 'Gestapelte Imbalances als Balken am Rand', t: 'bool' },
+    { k: 'stackN', label: 'Gestapelt ab (Stufen)', t: 'int', min: 2, max: 10 },
+    { sec: '4 · POC & Value Area je Kerze' },
+    { k: 'poc', label: 'POC je Kerze', t: 'bool', color: 'pocCol' },
+    { k: 'pocStyle', label: 'POC als', t: 'select', opts: [['box', 'Rahmen'], ['fill', 'gefüllte Zelle'], ['line', 'Linie']] },
+    { k: 'va', label: 'Value Area als Strich rechts', t: 'bool', color: 'vaCol' },
+    { k: 'vaPct', label: 'Value Area (%)', t: 'int', min: 10, max: 100 },
+    { sec: '5 · Daten' },
     { k: 'hours', label: 'Historie laden (Stunden)', t: 'int', min: 0, max: 24 },
     { k: 'maxTf', label: 'Nur zeigen bis Zeiteinheit', t: 'select', opts: [['5m', '5 Min.'], ['15m', '15 Min.'], ['1h', '1 Std.'], ['4h', '4 Std.']] },
     { sec: 'Farben', tab: 'style' },
     { k: 'bidCol', label: 'Verkauf (Bid)', t: 'color' }, { k: 'askCol', label: 'Kauf (Ask)', t: 'color' },
+    { k: 'posCol', label: 'Delta positiv', t: 'color' }, { k: 'negCol', label: 'Delta negativ', t: 'color' },
+    { k: 'imbBuyCol', label: 'Imbalance Kauf', t: 'color' }, { k: 'imbSellCol', label: 'Imbalance Verkauf', t: 'color' },
+    { k: 'txtOwn', label: 'Eigene Textfarbe', t: 'bool', color: 'txtCol' },
   ],
-  title(s) { return 'Footprint ' + ({ bidask: 'Bid × Ask', delta: 'Delta', volume: 'Volumen' }[s.mode] || '') + ' ' + s.ratio + ' %'; },
+  title(s) { return 'Footprint ' + ({ profile: 'Bid × Ask', bidask: 'Bid × Ask', bidaskDelta: 'Bid × Ask + Δ', delta: 'Delta', deltaProfile: 'Delta-Profil', volume: 'Volumen' }[s.mode] || '') + ' ' + s.ratio + ' %'; },
   needs() { return []; },
   compute(s, c) {
     const fp = c.fp();
@@ -1640,9 +1968,250 @@ const footprintInd = {
       if (!cells.size) continue;
       out.push({ i, t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, cells, partial: b.t < fp.from });
     }
-    return { bars: out.reverse(), rb: fp.rb, note: c.btInfo() };
+    return { bars: out.reverse(), rb: fp.rb, note: fp.src === 'atas' ? 'aus den ATAS-Kerzen (volle Historie)' : c.btInfo() };
   },
   draw(s, d, sc) { if (d.bars.length) sc.footprint({ bars: d.bars, rb: d.rb, o: s }); },
+};
+
+// ============================================================================ Orderflow: Speed of Tape & Deep Effort Zones
+// Speed of Tape wie DeepCharts: Volumen (oder Anzahl Orders/Trades) in einem gleitenden Fenster von N Sekunden.
+// Je Kerze das schnellste Fenster („Spitze“) mit dessen Delta (Farbe) bzw. der Durchschnitt aller Fenster.
+// Filter wie DeepCharts: Filter Min / Filter Max und Standardabweichung (über die letzten Kerzen).
+// Quelle: ATAS Smart Tape (NQ, lokal) bzw. alle Trades der Börse (Krypto).
+function tapeSpeed(c, secs, input) {
+  const memo = c._speed || (c._speed = new Map());
+  const key = secs + '|' + input;
+  if (memo.has(key)) return memo.get(key);
+  const n = c.bars.length;
+  const r = { peak: new Float64Array(n).fill(NaN), pdel: new Float64Array(n).fill(NaN), avg: new Float64Array(n).fill(NaN), part: new Uint8Array(n), live: NaN, liveD: NaN, src: null, from: Infinity };
+  memo.set(key, r);
+  const ts = c.tapeSec ? c.tapeSec() : null;
+  if (!ts || !ts.sec || !ts.sec.size || !n) return r;
+  r.src = ts; r.from = ts.from;
+  const sec = ts.sec, W = Math.max(1, Math.round(secs) || 10), tf = c.tfMs, now = Math.min(c.now ?? Date.now(), Date.now());
+  let i0 = n - 1; while (i0 > 0 && c.bars[i0 - 1].t + tf > ts.from) i0--;
+  const ring = new Float64Array(W), ringD = new Float64Array(W);
+  for (let i = i0; i < n; i++) {
+    const b = c.bars[i];
+    if (b.t + tf <= ts.from) continue;
+    const s0 = Math.floor(b.t / 1000), s1 = Math.floor(Math.min(b.t + tf, now) / 1000) + 1;
+    ring.fill(0); ringD.fill(0);
+    let wv = 0, wd = 0, k = 0, best = -1, bestD = 0, sum = 0, cnt = 0;
+    for (let st = s0 - W + 1; st < s1; st++) {
+      const a = sec.get(st);
+      const v = a ? (input === 'orders' ? a[2] : a[0] + a[1]) : 0, dv = a ? a[1] - a[0] : 0;
+      wv += v - ring[k]; wd += dv - ringD[k]; ring[k] = v; ringD[k] = dv; k = (k + 1) % W;
+      if (st >= s0) { if (wv > best) { best = wv; bestD = wd; } sum += wv; cnt++; }
+    }
+    r.peak[i] = Math.max(0, best); r.pdel[i] = bestD; r.avg[i] = cnt ? sum / cnt : 0; r.part[i] = b.t < ts.from ? 1 : 0;
+    if (i === n - 1) { r.live = wv; r.liveD = wd; }
+  }
+  return r;
+}
+/** Schwelle je Kerze: Filter Min und/oder Mittelwert + k·Standardabweichung der letzten L Werte. */
+function speedThreshold(vals, s, L = 100) {
+  const n = vals.length, thr = new Float64Array(n).fill(NaN), k = +s.sd || 0, fmin = +s.fmin || 0;
+  let sum = 0, sq = 0, m = 0;
+  const q = [];
+  for (let i = 0; i < n; i++) {
+    let t = fmin > 0 ? fmin : 0;
+    if (k > 0 && m >= 10) { const mean = sum / m, sd = Math.sqrt(Math.max(0, sq / m - mean * mean)); t = Math.max(t, mean + k * sd); }
+    thr[i] = t > 0 ? t : NaN;
+    const v = vals[i];
+    if (Number.isFinite(v)) { q.push(v); sum += v; sq += v * v; m++; if (q.length > L) { const o = q.shift(); sum -= o; sq -= o * o; m--; } }
+  }
+  return thr;
+}
+const SPEED_SCHEMA = [
+  { sec: '1 · Berechnung (wie DeepCharts)' },
+  { k: 'input', label: 'Input Data', t: 'select', opts: [['volume', 'Volumen'], ['orders', 'Orders / Trades (Anzahl)']] },
+  { k: 'secs', label: 'Number Seconds (Fenster in Sekunden)', t: 'int', min: 1, max: 600 },
+  { k: 'value', label: 'Wert je Kerze', t: 'select', opts: [['peak', 'schnellstes Fenster der Kerze (Spitze)'], ['avg', 'Durchschnitt der Fenster']] },
+  { k: 'fmin', label: 'Filter Min (0 = aus)', t: 'num', min: 0, max: 1e9, step: 1 },
+  { k: 'fmax', label: 'Filter Max (0 = aus)', t: 'num', min: 0, max: 1e9, step: 1 },
+  { k: 'sd', label: 'Std Dev Filter (× Standardabweichung, 0 = aus)', t: 'num', min: 0, max: 10, step: 0.1 },
+  { sec: 'Farben', tab: 'style' },
+  { k: 'bull', label: 'Bull (Delta positiv)', t: 'color' }, { k: 'bear', label: 'Bear (Delta negativ)', t: 'color' },
+];
+const SPEED_DEF = { input: 'volume', secs: 10, value: 'peak', fmin: 0, fmax: 0, sd: 2, bull: '#26c6da', bear: '#ec407a', hours: 2 };
+function speedCompute(s, c) {
+  const r = tapeSpeed(c, +s.secs || 10, s.input);
+  const vals = s.value === 'avg' ? r.avg : r.peak;
+  const thr = speedThreshold(vals, s);
+  const fmax = +s.fmax || 0;
+  const ok = new Uint8Array(vals.length);
+  for (let i = 0; i < vals.length; i++) { const v = vals[i]; ok[i] = Number.isFinite(v) && v > 0 && (!Number.isFinite(thr[i]) || v >= thr[i]) && (!(fmax > 0) || v <= fmax) && Number.isFinite(thr[i]) ? 1 : 0; }
+  const unit = s.input === 'orders' ? (r.src?.what || 'Orders') : 'Volumen';
+  const note = !r.src ? (c.market?.local ? 'wartet auf das Smart Tape aus ATAS …' : 'sammelt Trades … (Historie lädt)')
+    : `${unit} je ${s.secs} Sek. · Daten ab ${fmtTime(r.from, c.tz || 'UTC')}` + (Number.isFinite(r.live) ? ` · jetzt ${nf(0).format(Math.round(r.live))}` : '');
+  return { vals, thr, ok, pdel: r.pdel, part: r.part, note };
+}
+
+const speedTapeInd = {
+  type: 'speedtape', name: 'Speed of Tape (Histogramm)', cat: 'of', pane: 'own',
+  desc: 'Wie schnell das Tape läuft – wie DeepCharts „Speed of Tape (Instant)“: Volumen (oder Anzahl Orders) im gleitenden Fenster von N Sekunden (Standard 10). Je Kerze das schnellste Fenster, Farbe nach Delta (Kauf türkis, Verkauf pink). Hell = über dem Filter (Mittelwert + k × Standardabweichung bzw. Filter Min/Max). Hohe Balken bestätigen Ausbrüche, immer kürzere Balken nach einem langen Move deuten auf Erschöpfung. NQ: aus dem ATAS Smart Tape.',
+  defaults: { ...SPEED_DEF },
+  schema: SPEED_SCHEMA,
+  plots: [{ key: 'sp', kind: 'hist', title: 'Speed' }, { key: 'thr', kind: 'line', title: 'Filter', width: 1 }],
+  title(s) { return `Speed of Tape ${s.secs} s · ${s.input === 'orders' ? 'Orders' : 'Volumen'}`; },
+  needs() { return []; },
+  compute(s, c) {
+    const d = speedCompute(s, c);
+    const colors = new Array(d.vals.length);
+    for (let i = 0; i < d.vals.length; i++) {
+      const col = (d.pdel[i] ?? 0) >= 0 ? s.bull : s.bear;
+      colors[i] = rgba(col, d.ok[i] ? 0.95 : d.part[i] ? 0.2 : 0.38);
+    }
+    return { plots: { sp: { values: d.vals, colors }, thr: { values: d.thr, color: c.theme.dark ? 'rgba(209,212,220,.55)' : 'rgba(19,23,34,.5)' } }, note: d.note };
+  },
+};
+
+const speedMarkInd = {
+  type: 'speedmark', name: 'Speed of Tape (Kerzen markieren)', cat: 'of', pane: 'main',
+  desc: 'Wie DeepCharts „Speed of Tape“: markiert Kerzen, in denen das Tape über dem Filter lief (schnellstes N-Sekunden-Fenster ≥ Mittelwert + k × Standardabweichung bzw. Filter Min, ≤ Filter Max). Rahmen und Füllung nach Delta: Bull = Käufer beschleunigen, Bear = Verkäufer beschleunigen.',
+  defaults: { ...SPEED_DEF, fill: 0.18 },
+  schema: [...SPEED_SCHEMA, { k: 'fill', label: 'Füllung (Deckkraft)', t: 'num', min: 0, max: 1, step: 0.02 }],
+  title(s) { return `Speed of Tape ${s.secs} s ≥ ${s.sd > 0 ? n2(s.sd) + 'σ' : s.fmin}`; },
+  needs() { return []; },
+  compute(s, c) { const d = speedCompute(s, c); return { ok: d.ok, pdel: d.pdel, note: d.note }; },
+  draw(s, d, sc, c) {
+    for (let i = 0; i < d.ok.length; i++) {
+      if (!d.ok[i]) continue;
+      const b = c.bars[i], col = (d.pdel[i] ?? 0) >= 0 ? s.bull : s.bear;
+      sc.barBox({ i, top: b.h, bottom: b.l, fill: rgba(col, +s.fill || 0), stroke: rgba(col, 0.95), wf: 1.35 });
+    }
+  },
+};
+
+// Deep Effort Zones – nachgebaut nach DeepCharts „Deep-M Effort (NQ)“ (Formel nicht veröffentlicht; beschrieben sind:
+// Zonen für den Weg des geringsten Widerstands, grün = aufwärts, lila = abwärts, eingebauter gleitender Durchschnitt).
+// Hier: Kerzen mit ungewöhnlich viel Effort (Volumen, Tape-Tempo, Delta als z-Werte über die letzten Kerzen) werden zur Zone.
+// Richtung = Ergebnis der Kerze (Schluss oben/unten). Lief das Delta gegen das Ergebnis, sind die Aggressoren gefangen
+// (Effort ohne Ergebnis, Wyckoff) – die Zone zeigt dann ebenfalls den Weg des geringsten Widerstands. Zone = Kern der Kerze
+// (50 % des Volumens um den POC aus dem Footprint, sonst der Kerzenkörper), läuft bis ein Schlusskurs sie durchbricht.
+const effortInd = {
+  type: 'effort', name: 'Deep Effort Zones (wie DeepCharts)', cat: 'of', pane: 'main',
+  desc: 'Nachbau von DeepCharts „Deep-M Effort“: Zonen, an denen außergewöhnlich viel Aufwand (Volumen, Tempo des Tapes, Delta) gehandelt wurde. Grün = Weg des geringsten Widerstands nach oben, lila = nach unten. „gefangen“ = Delta lief gegen das Ergebnis (Effort ohne Ergebnis). Die Zone bleibt, bis ein Schlusskurs sie durchbricht – Stopps lassen sich hinter Effort-Zonen nachziehen. Dazu der gleitende Durchschnitt mit Farbwechsel. DeepCharts nutzt dafür 40-Range-Kerzen; hier auf Zeitkerzen (z. B. 1 Min.).',
+  defaults: { thr: 1.8, look: 100, useSpeed: true, secs: 10, minDelta: 1, zone: 'core', maxZones: 12, broken: false, maxBars: 400, labels: true, bull: '#00e676', bear: '#b05cff', opacity: 0.16, ma: true, maKind: 'ema', maLen: 21, maColor: 'slope', maWidth: 2, hours: 2 },
+  schema: [
+    { sec: '1 · Effort' },
+    { k: 'thr', label: 'Effort ab (z-Wert, höher = seltener)', t: 'num', min: 0.5, max: 6, step: 0.1 },
+    { k: 'look', label: 'Vergleich mit den letzten Kerzen', t: 'int', min: 20, max: 1000 },
+    { k: 'useSpeed', label: 'Tempo des Tapes einrechnen (Speed of Tape)', t: 'bool' },
+    { k: 'secs', label: 'Tempo-Fenster (Sekunden)', t: 'int', min: 1, max: 600 },
+    { k: 'minDelta', label: '|Delta| mind. × Durchschnitt', t: 'num', min: 0, max: 10, step: 0.1 },
+    { sec: '2 · Zonen' },
+    { k: 'zone', label: 'Zone', t: 'select', opts: [['core', 'Kern der Kerze (50 % Volumen um den POC)'], ['body', 'Kerzenkörper'], ['wick', 'ganze Kerze (Hoch–Tief)']] },
+    { k: 'maxZones', label: 'Max. offene Zonen', t: 'int', min: 1, max: 100 },
+    { k: 'maxBars', label: 'Zone höchstens (Kerzen)', t: 'int', min: 10, max: 5000 },
+    { k: 'broken', label: 'Durchbrochene Zonen weiter zeigen', t: 'bool' },
+    { k: 'labels', label: 'Beschriftung (E / gefangen)', t: 'bool' },
+    { sec: '3 · Gleitender Durchschnitt' },
+    { k: 'ma', label: 'Gleitender Durchschnitt', t: 'bool' },
+    { k: 'maKind', label: 'Typ', t: 'select', opts: [['ema', 'EMA'], ['sma', 'SMA']] },
+    { k: 'maLen', label: 'Länge', t: 'int', min: 2, max: 500 },
+    { k: 'maColor', label: 'Auto Color', t: 'select', opts: [['slope', 'Slope (steigend grün, fallend lila)'], ['price', 'Kurs über/unter der Linie'], ['none', 'eine Farbe']] },
+    { k: 'maWidth', label: 'Linienbreite', t: 'int', min: 1, max: 5 },
+    { sec: 'Farben', tab: 'style' },
+    { k: 'bull', label: 'Ask Color (Weg nach oben)', t: 'color' }, { k: 'bear', label: 'Bid Color (Weg nach unten)', t: 'color' },
+    { k: 'opacity', label: 'Opacity', t: 'num', min: 0, max: 1, step: 0.02 },
+  ],
+  title(s) { return `Deep Effort Zones ${n2(s.thr)}σ${s.ma ? ' · ' + s.maKind.toUpperCase() + ' ' + s.maLen : ''}`; },
+  needs() { return []; },
+  compute(s, c) {
+    const bars = c.bars, n = bars.length, L = Math.max(20, +s.look || 100);
+    const fp = c.fp ? c.fp() : null;
+    const delta = new Float64Array(n).fill(NaN);
+    for (let i = 0; i < n; i++) {
+      const b = bars[i];
+      if (Number.isFinite(b.bv) && b.v > 0) { delta[i] = 2 * b.bv - b.v; continue; }
+      if (fp && b.t + c.tfMs > fp.from) { const cells = fp.bar(b.t, b.t + c.tfMs); if (cells && cells.size) { let d = 0; for (const x of cells.values()) d += x[1] - x[0]; delta[i] = d; } }
+    }
+    const sp = s.useSpeed ? tapeSpeed(c, +s.secs || 10, 'volume').peak : null;
+    // gleitende Statistik (Mittel, Standardabweichung) über die letzten L Kerzen
+    const roll = (get) => {
+      const mu = new Float64Array(n).fill(NaN), sd = new Float64Array(n).fill(NaN);
+      let sum = 0, sq = 0, m = 0; const q = [];
+      for (let i = 0; i < n; i++) {
+        if (m >= Math.min(20, L)) { const me = sum / m; mu[i] = me; sd[i] = Math.sqrt(Math.max(1e-12, sq / m - me * me)); }
+        const v = get(i);
+        if (Number.isFinite(v)) { q.push(v); sum += v; sq += v * v; m++; if (q.length > L) { const o = q.shift(); sum -= o; sq -= o * o; m--; } }
+      }
+      return { mu, sd };
+    };
+    const rv = roll(i => bars[i].v), rd = roll(i => Math.abs(delta[i])), rs = sp ? roll(i => sp[i]) : null;
+    const zones = [];
+    const rb = fp?.rb || c.market?.tick || 0;
+    for (let i = 1; i < n; i++) {
+      const b = bars[i];
+      if (!Number.isFinite(rv.mu[i]) || !(b.v > 0)) continue;
+      const zs = [(b.v - rv.mu[i]) / rv.sd[i]];
+      const ad = Math.abs(delta[i]);
+      if (Number.isFinite(ad) && Number.isFinite(rd.mu[i])) zs.push((ad - rd.mu[i]) / rd.sd[i]);
+      if (rs && Number.isFinite(sp[i]) && Number.isFinite(rs.mu[i])) zs.push((sp[i] - rs.mu[i]) / rs.sd[i]);
+      const E = zs.reduce((a, x) => a + x, 0) / zs.length;
+      if (E < (+s.thr || 1.8)) continue;
+      if (Number.isFinite(ad) && Number.isFinite(rd.mu[i]) && ad < (+s.minDelta || 0) * rd.mu[i]) continue;
+      const rng = b.h - b.l, clv = rng > 0 ? (b.c - b.l) / rng : 0.5;
+      const dir = clv >= 0.5 ? 1 : -1;
+      const dl = delta[i];
+      const trapped = Number.isFinite(dl) && dl !== 0 && Math.sign(dl) !== dir;
+      // Zone: Kern (50 % Volumen um den POC) aus dem Footprint, sonst Körper bzw. ganze Kerze
+      let top = Math.max(b.o, b.c), bot = Math.min(b.o, b.c);
+      if (s.zone === 'wick') { top = b.h; bot = b.l; }
+      else if (s.zone === 'core' && fp) {
+        const cells = fp.bar(b.t, b.t + c.tfMs);
+        if (cells && cells.size) {
+          const lv = [...cells.entries()].map(([k, x]) => [k, x[0] + x[1]]).sort((a, z) => a[0] - z[0]);
+          let tot = 0, pi = 0; lv.forEach(([, v], j) => { tot += v; if (v > lv[pi][1]) pi = j; });
+          let lo = pi, hi = pi, acc = lv[pi][1];
+          while (acc < tot * 0.5 && (lo > 0 || hi < lv.length - 1)) { const dn = lo > 0 ? lv[lo - 1][1] : -1, up = hi < lv.length - 1 ? lv[hi + 1][1] : -1; if (up >= dn) { hi++; acc += up; } else { lo--; acc += dn; } }
+          bot = lv[lo][0] * fp.rb; top = (lv[hi][0] + 1) * fp.rb;
+        }
+      }
+      if (top - bot < (rb || rng * 0.1)) { const m = (top + bot) / 2, h = Math.max(rb || 0, rng * 0.1) / 2; top = m + h; bot = m - h; }
+      zones.push({ i, t: b.t, top, bot, dir, trapped, E, end: null, endT: null });
+    }
+    // Lebensdauer: bis ein Schlusskurs die Zone gegen die Richtung durchbricht (grün: Schluss darunter, lila: Schluss darüber)
+    const maxBars = Math.max(10, +s.maxBars || 400);
+    for (const z of zones) {
+      for (let j = z.i + 1; j < n && j <= z.i + maxBars; j++) {
+        const cl = bars[j].c;
+        if ((z.dir > 0 && cl < z.bot) || (z.dir < 0 && cl > z.top)) { z.end = j; z.endT = bars[j].t; break; }
+      }
+      if (z.end == null && z.i + maxBars < n - 1) { z.end = z.i + maxBars; z.endT = bars[z.end].t; z.expired = true; }
+    }
+    const open = zones.filter(z => z.end == null).slice(-Math.max(1, +s.maxZones || 12));
+    const shown = s.broken ? zones.filter(z => z.end != null && !z.expired).slice(-Math.max(1, +s.maxZones || 12)).concat(open) : open;
+    // gleitender Durchschnitt mit Farbwechsel
+    let ma = null, up = null, dn = null;
+    if (s.ma) {
+      ma = maLine(bars, { length: +s.maLen || 21, type: s.maKind || 'ema', source: 'close' });
+      up = new Float64Array(n).fill(NaN); dn = new Float64Array(n).fill(NaN);
+      for (let i = 1; i < n; i++) {
+        if (!Number.isFinite(ma[i])) continue;
+        const isUp = s.maColor === 'price' ? bars[i].c >= ma[i] : s.maColor === 'none' ? true : ma[i] >= ma[i - 1];
+        (isUp ? up : dn)[i] = ma[i];
+        // Übergänge verbinden
+        if (Number.isFinite(ma[i - 1])) { const prevUp = Number.isFinite(up[i - 1]); if (prevUp !== isUp) (isUp ? up : dn)[i - 1] = ma[i - 1]; }
+      }
+    }
+    // Bias: jüngste offene Zone + Steigung des Durchschnitts
+    const lastZ = open[open.length - 1];
+    const slope = ma && n > 2 && Number.isFinite(ma[n - 1]) && Number.isFinite(ma[n - 2]) ? Math.sign(ma[n - 1] - ma[n - 2]) : 0;
+    const bias = lastZ ? lastZ.dir : slope;
+    const note = `Bias ${bias > 0 ? '↑ (grün)' : bias < 0 ? '↓ (lila)' : '–'} · ${open.length} offene Zone${open.length === 1 ? '' : 'n'}` + (s.useSpeed && !(c.tapeSec && c.tapeSec()) ? ' · ohne Tape-Tempo (noch keine Daten)' : '');
+    return { zones: shown, up, dn, note };
+  },
+  draw(s, d, sc, c) {
+    for (const z of d.zones) {
+      const col = z.dir > 0 ? s.bull : s.bear, broken = z.end != null;
+      sc.box({ from: z.t, to: z.endT, top: z.top, bottom: z.bot, fill: rgba(col, (+s.opacity || 0.16) * (broken ? 0.45 : 1)), stroke: rgba(col, broken ? 0.4 : 0.85),
+        label: s.labels ? (z.trapped ? 'gefangen' : 'E') : null, lc: col, labelPos: 'top' });
+    }
+    if (d.up) sc.line(d.up, { color: s.maColor === 'none' ? s.bull : s.bull, width: s.maWidth });
+    if (d.dn) sc.line(d.dn, { color: s.bear, width: s.maWidth });
+  },
 };
 
 // ============================================================================ Orderflow: Absorption
@@ -1737,6 +2306,6 @@ const absorptionInd = {
   },
 };
 
-export const REGISTRY = [vwap, rvwap, hvb, tpoInd, keylevels, optionsInd, htfvwap, va, vpInd, naked, sfpInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
+export const REGISTRY = [vwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
 export const TYPES = Object.fromEntries(REGISTRY.map(t => [t.type, t]));
 export const CATEGORIES = [['tqi', 'Meine Indikatoren (TQI)'], ['of', 'Orderflow'], ['std', 'Standard']];

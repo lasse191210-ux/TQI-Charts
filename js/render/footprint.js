@@ -1,5 +1,7 @@
 // Footprint-Kerzen wie ATAS / TradingView: je Preisstufe Verkauf (Bid, links) × Kauf (Ask, rechts) der aggressiven
-// Orders, POC der Kerze, Imbalances (diagonal: Ask gegen Bid eine Stufe tiefer) und Delta / Volumen unter der Kerze.
+// Orders, POC und Value Area der Kerze, Imbalances (diagonal: Ask gegen Bid eine Stufe tiefer), Delta je Stufe
+// und eine Statistik-Tabelle (Delta, Volumen, Delta %, Cum Delta …) unter der Kerze oder unten im Chart wie ATAS.
+// Alles über die Einstellungen des Indikators „Footprint“ einstellbar.
 
 const fmtV = (x, dec) => {
   if (!(x > 0)) return '0';
@@ -7,7 +9,15 @@ const fmtV = (x, dec) => {
   if (x >= 1e4) return (x / 1e3).toFixed(x >= 1e5 ? 0 : 1).replace('.', ',') + 'K';
   return x.toFixed(dec).replace('.', ',');
 };
+const fmtS = (x, dec) => (x > 0 ? '+' : x < 0 ? '−' : '') + fmtV(Math.abs(x), dec);
 const niceMult = (m) => { const steps = [1, 2, 4, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000]; for (const s of steps) if (s >= m) return s; return Math.ceil(m / 1000) * 1000; };
+const FONT = '-apple-system, "Segoe UI", Roboto, sans-serif';
+
+/** Statistik-Zeilen (Reihenfolge wie in der Tabelle). */
+export const FP_STATS = [
+  ['sDelta', 'Delta'], ['sDeltaPct', 'Delta %'], ['sDeltaChg', 'Delta-Änderung'], ['sCum', 'Cum Delta'],
+  ['sVol', 'Volumen'], ['sBuy', 'Kauf (Ask)'], ['sSell', 'Verkauf (Bid)'],
+];
 
 /**
  * fp: { bars: [{ i, t, o, h, l, c, cells: Map(Stufe → [bid, ask]) }], rb, o (Einstellungen) }
@@ -20,6 +30,7 @@ export function drawFootprint(ctx, fp, g) {
   if (sp < (o.minSpacing || 34)) return false;
   const vis = fp.bars.filter(b => b.i >= g.i0 && b.i <= g.i1);
   if (!vis.length) return true;
+  const mode = o.mode || 'bidask';
   // Zeilenhöhe: feste Stufe oder automatisch ≥ 13 px je Zeile
   const ref = vis[vis.length - 1].c;
   const y1 = g.yOf(ref), y2 = g.yOf(ref + 100 * rb);
@@ -28,11 +39,28 @@ export function drawFootprint(ctx, fp, g) {
   const mult = o.row > 0 ? Math.max(1, Math.round(o.row / rb)) : niceMult(Math.max(1, 13 / Math.max(1e-9, pxPerRb)));
   const row = mult * rb;
   const rowPx = pxPerRb * mult;
-  const colW = sp * 0.94 * g.hr;
-  const fs = Math.max(8, Math.min(12, rowPx * 0.72, sp / 7.5));
-  const showNum = rowPx >= 9 && sp >= (o.numSpacing || 60);
+  const colW = sp * Math.max(0.4, Math.min(1, (+o.width || 94) / 100)) * g.hr;
+  const fs = +o.fontSize > 0 ? +o.fontSize : Math.max(8, Math.min(12, rowPx * 0.72, sp / 7.5));
+  const showNum = rowPx >= Math.min(9, fs * 0.8) && sp >= (o.numSpacing || 60);
   const ratio = Math.max(1, (+o.ratio || 250) / 100), minImb = +o.minImb || 0;
   const bidCol = o.bidCol || '#f23645', askCol = o.askCol || '#089981';
+  const posCol = o.posCol || askCol, negCol = o.negCol || bidCol;
+  const imbBuy = o.imbBuyCol || askCol, imbSell = o.imbSellCol || bidCol;
+  const imbStyle = o.imbStyle || 'text';
+  const txt = o.txtOwn && o.txtCol ? o.txtCol : g.dark ? '#d1d4dc' : '#131722';
+  const muted = g.dark ? 'rgba(209,212,220,.35)' : 'rgba(19,23,34,.3)';
+  const fill = !o.fill || o.fill === 'auto' ? ({ delta: 'delta', deltaProfile: 'none', volume: 'volume', profile: 'profile', bidaskDelta: 'none' }[mode] || 'none') : o.fill;
+  const hideZero = !!o.hideZero, deltaHi = +o.deltaHi || 0;
+  const withCandle = o.candle !== false;
+  const statsPos = o.stats === false ? 'off' : (o.statsPos || 'candle');
+  const rows = FP_STATS.filter(([k]) => k === 'sDelta' || k === 'sVol' ? o[k] !== false : !!o[k]);
+  const px = (n) => Math.round(n * g.vr);
+
+  // Cum Delta über alle geladenen Kerzen (für die Statistik)
+  const cum = new Map(); const dlt = new Map();
+  { let s = 0, prev = null; for (const b of fp.bars) { let d = 0; for (const c of b.cells.values()) d += c[1] - c[0]; s += d; cum.set(b.i, s); dlt.set(b.i, [d, prev]); prev = d; } }
+  const statCols = [];
+
   ctx.save();
   ctx.textBaseline = 'middle';
   for (const b of vis) {
@@ -52,7 +80,9 @@ export function drawFootprint(ctx, fp, g) {
       sumB += c[0]; sumA += c[1];
       maxD = Math.max(maxD, Math.abs(c[1] - c[0]));
     }
-    const dec = maxV >= 100 ? 0 : maxV >= 10 ? 1 : 2;
+    // ganze Kontrakte (NQ, ES …) ohne Nachkommastellen, Krypto-Mengen mit
+    let ints = true; for (const c of agg.values()) if (c[0] % 1 || c[1] % 1) { ints = false; break; }
+    const dec = ints || maxV >= 100 ? 0 : maxV >= 10 ? 1 : 2;
     const xc = g.xOf(b.i);
     if (xc == null) continue;
     const xl = xc - colW / 2, xr = xc + colW / 2;
@@ -61,14 +91,40 @@ export function drawFootprint(ctx, fp, g) {
     // Hintergrund (verdeckt die Kerze darunter)
     ctx.fillStyle = g.bg;
     ctx.fillRect(xl, yTop, colW, yBot - yTop);
-    // schmale Kerze links (Docht + Körper) wie im ATAS-Footprint
     const up = b.c >= b.o;
-    const cx = xl + 3 * g.hr;
-    ctx.strokeStyle = up ? askCol : bidCol; ctx.lineWidth = Math.max(1, g.hr);
-    const yh = g.yOf(b.h), yl = g.yOf(b.l), yo = g.yOf(b.o), yc = g.yOf(b.c);
-    if (yh != null && yl != null) { ctx.beginPath(); ctx.moveTo(cx, yh); ctx.lineTo(cx, yl); ctx.stroke(); }
-    if (yo != null && yc != null) { ctx.fillStyle = up ? askCol : bidCol; ctx.fillRect(cx - 2 * g.hr, Math.min(yo, yc), 4 * g.hr, Math.max(g.vr, Math.abs(yc - yo))); }
-    const cellL = xl + 8 * g.hr, cellW = xr - cellL, mid = cellL + cellW / 2;
+    // schmale Kerze links (Docht + Körper) wie im ATAS-Footprint
+    if (withCandle) {
+      const cx = xl + 3 * g.hr;
+      ctx.strokeStyle = up ? askCol : bidCol; ctx.lineWidth = Math.max(1, g.hr);
+      const yh = g.yOf(b.h), yl = g.yOf(b.l), yo = g.yOf(b.o), yc = g.yOf(b.c);
+      if (yh != null && yl != null) { ctx.beginPath(); ctx.moveTo(cx, yh); ctx.lineTo(cx, yl); ctx.stroke(); }
+      if (yo != null && yc != null) { ctx.fillStyle = up ? askCol : bidCol; ctx.fillRect(cx - 2 * g.hr, Math.min(yo, yc), 4 * g.hr, Math.max(g.vr, Math.abs(yc - yo))); }
+    }
+    const cellL = xl + (withCandle ? 8 : 1) * g.hr, cellW = xr - cellL;
+    // Zahlen müssen in die Zelle passen (Krypto hat Nachkommastellen): erst eine Nachkommastelle weniger,
+    // dann kleinere Schrift, dann (Bid × Ask + Delta) das Delta weglassen, zuletzt ganze Zahlen –
+    // passt nichts, nur Farben (weiter hineinzoomen).
+    let dd = dec, fsz = fs, wDel = 0, numOk = showNum;
+    if (showNum) {
+      let mb = 0, ma = 0, md = 0, mv = 0;
+      for (const c of agg.values()) { if (c[0] > mb) mb = c[0]; if (c[1] > ma) ma = c[1]; const x = Math.abs(c[1] - c[0]); if (x > md) md = x; if (c[0] + c[1] > mv) mv = c[0] + c[1]; }
+      const room = cellW - 4 * g.hr;
+      const tw = (t, f, bold) => { ctx.font = `${bold ? 700 : 400} ${px(f)}px ${FONT}`; return ctx.measureText(t).width; };
+      const fonts = [...new Set([fs, Math.max(7, fs - 1), Math.max(7, fs - 2)])];
+      const tryFit = (withD, decs) => {
+        for (const f of fonts) for (const dc of decs) {
+          if (mode === 'delta' || mode === 'deltaProfile') { if (tw(fmtS(-md, dc), f, true) <= room) return [dc, f, 0]; continue; }
+          if (mode === 'volume') { if (tw(fmtV(mv, dc), f) <= room) return [dc, f, 0]; continue; }
+          const w2 = 2 * Math.max(tw(fmtV(mb, dc), f, true), tw(fmtV(ma, dc), f, true)) + 10 * g.hr;
+          const wd = withD ? tw(fmtS(-md, dc), f, true) + 8 * g.hr : 0;
+          if (w2 + wd <= room) return [dc, f, wd];
+        }
+        return null;
+      };
+      const prim = [...new Set([dec, Math.min(dec, 1)])], withD = mode === 'bidaskDelta';
+      const r = tryFit(withD, prim) || (withD && tryFit(false, prim)) || tryFit(withD, [0]) || (withD && tryFit(false, [0]));
+      if (r) [dd, fsz, wDel] = r; else numOk = false;
+    }
     // Imbalances: Ask auf Stufe k gegen Bid auf Stufe k−1, Bid auf Stufe k gegen Ask auf Stufe k+1
     const askImb = new Set(), bidImb = new Set();
     for (const [k, c] of agg) {
@@ -76,61 +132,123 @@ export function drawFootprint(ctx, fp, g) {
       if (c[1] >= minImb && c[1] > 0 && c[1] >= ratio * (below ? below[0] : 0) && (below ? below[0] > 0 : c[1] >= Math.max(minImb, maxV * 0.05))) askImb.add(k);
       if (c[0] >= minImb && c[0] > 0 && c[0] >= ratio * (above ? above[1] : 0) && (above ? above[1] > 0 : c[0] >= Math.max(minImb, maxV * 0.05))) bidImb.add(k);
     }
+    // Value Area der Kerze (vom POC aus die größere Nachbarstufe dazunehmen, bis X % erreicht)
+    let vaLo = null, vaHi = null;
+    if (o.va && pocK != null) {
+      const tot = sumA + sumB, goal = tot * Math.max(0.1, Math.min(1, (+o.vaPct || 70) / 100));
+      let lo = pocK, hi = pocK, acc = maxV;
+      const vol = (k) => { const c = agg.get(k); return c ? c[0] + c[1] : 0; };
+      while (acc < goal && (lo > kMin || hi < kMax)) {
+        const dn = lo > kMin ? vol(lo - 1) : -1, upv = hi < kMax ? vol(hi + 1) : -1;
+        if (upv >= dn) { hi++; acc += Math.max(0, upv); } else { lo--; acc += Math.max(0, dn); }
+      }
+      vaLo = lo; vaHi = hi;
+    }
     for (let k = kMin; k <= kMax; k++) {
       const c = agg.get(k) || [0, 0];
       const yt = g.yOf((k + 1) * row), yb = g.yOf(k * row);
       if (yt == null || yb == null) continue;
-      const h = yb - yt;
-      // Zelle einfärben: Modus Delta (grün/rot nach Delta) oder Volumen (Grau nach Menge)
+      const h = yb - yt, ch = Math.max(1, h - g.vr), cy = yt + 0.5 * g.vr;
       const v = c[0] + c[1], d = c[1] - c[0];
-      if (o.mode === 'delta') {
+      // Zelle einfärben
+      if (fill === 'profile' || fill === 'volumeBar') {
+        // wie ATAS-Cluster: Balken = Volumen der Stufe, Farbe nach Überhang (Kauf / Verkauf)
+        const a = maxV > 0 ? v / maxV : 0, dom = v > 0 ? d / v : 0;
+        ctx.fillStyle = g.dark ? 'rgba(209,212,220,.035)' : 'rgba(19,23,34,.03)';
+        ctx.fillRect(cellL, cy, cellW, ch);
+        ctx.fillStyle = fill === 'profile' ? hexA(dom >= 0 ? posCol : negCol, 0.16 + 0.55 * Math.min(1, Math.abs(dom) * 1.6)) : (g.dark ? 'rgba(209,212,220,.22)' : 'rgba(19,23,34,.16)');
+        if (v > 0) ctx.fillRect(cellL, cy, Math.max(1, a * cellW), ch);
+      } else if (fill === 'delta') {
         const a = maxD > 0 ? Math.min(1, Math.abs(d) / maxD) : 0;
-        ctx.fillStyle = d >= 0 ? hexA(askCol, 0.08 + a * 0.5) : hexA(bidCol, 0.08 + a * 0.5);
-      } else {
+        ctx.fillStyle = d >= 0 ? hexA(posCol, 0.08 + a * 0.5) : hexA(negCol, 0.08 + a * 0.5);
+        ctx.fillRect(cellL, cy, cellW, ch);
+      } else if (fill === 'dominance') {
+        const dom = v > 0 ? d / v : 0;
+        ctx.fillStyle = hexA(dom >= 0 ? posCol : negCol, 0.06 + 0.5 * Math.min(1, Math.abs(dom)));
+        ctx.fillRect(cellL, cy, cellW, ch);
+      } else if (fill === 'volume') {
         const a = maxV > 0 ? v / maxV : 0;
         ctx.fillStyle = g.dark ? `rgba(209,212,220,${0.04 + a * 0.22})` : `rgba(19,23,34,${0.03 + a * 0.16})`;
+        ctx.fillRect(cellL, cy, cellW, ch);
+      } else {
+        ctx.fillStyle = g.dark ? 'rgba(209,212,220,.025)' : 'rgba(19,23,34,.025)';
+        ctx.fillRect(cellL, cy, cellW, ch);
       }
-      ctx.fillRect(cellL, yt + 0.5 * g.vr, cellW, Math.max(1, h - g.vr));
+      // Delta-Profil: Balken vom Mittelstrich nach rechts (Plus) oder links (Minus)
+      if (mode === 'deltaProfile' && maxD > 0 && d !== 0) {
+        const half = cellW / 2, len = Math.max(1, Math.abs(d) / maxD * (half - 2 * g.hr));
+        ctx.fillStyle = hexA(d > 0 ? posCol : negCol, 0.75);
+        ctx.fillRect(d > 0 ? cellL + half : cellL + half - len, cy + 0.15 * ch, len, ch * 0.7);
+      }
+      // Imbalance als Zellfarbe (Hälfte der Seite)
+      if (imbStyle !== 'text') {
+        if (askImb.has(k)) { ctx.fillStyle = hexA(imbBuy, 0.38); ctx.fillRect(cellL + cellW / 2, cy, cellW / 2, ch); }
+        if (bidImb.has(k)) { ctx.fillStyle = hexA(imbSell, 0.38); ctx.fillRect(cellL, cy, cellW / 2, ch); }
+      }
+      // Value Area: schmaler Strich am rechten Rand
+      if (vaLo != null && k >= vaLo && k <= vaHi) { ctx.fillStyle = hexA(o.vaCol || '#787b86', 0.85); ctx.fillRect(xr - 2 * g.hr, yt, 2 * g.hr, h); }
+      // POC
       if (k === pocK && o.poc !== false) {
-        ctx.strokeStyle = o.pocCol || '#e91e63'; ctx.lineWidth = Math.max(1, 1.2 * g.hr);
-        ctx.strokeRect(cellL + 0.5, yt + g.vr, cellW - 1, Math.max(1, h - 2 * g.vr));
+        const pc = o.pocCol || '#e91e63';
+        if (o.pocStyle === 'fill') { ctx.fillStyle = hexA(pc, 0.32); ctx.fillRect(cellL, cy, cellW, ch); }
+        else if (o.pocStyle === 'line') { ctx.fillStyle = pc; ctx.fillRect(cellL, (yt + yb) / 2 - g.vr, cellW, 2 * g.vr); }
+        else { ctx.strokeStyle = pc; ctx.lineWidth = Math.max(1, 1.2 * g.hr); ctx.strokeRect(cellL + 0.5, yt + g.vr, cellW - 1, Math.max(1, h - 2 * g.vr)); }
       }
-      if (!showNum) {
-        if (askImb.has(k)) { ctx.fillStyle = askCol; ctx.fillRect(xr - 3 * g.hr, yt + g.vr, 3 * g.hr, Math.max(1, h - 2 * g.vr)); }
-        if (bidImb.has(k)) { ctx.fillStyle = bidCol; ctx.fillRect(cellL, yt + g.vr, 3 * g.hr, Math.max(1, h - 2 * g.vr)); }
+      if (!numOk) {
+        if (imbStyle === 'text') {
+          if (askImb.has(k)) { ctx.fillStyle = imbBuy; ctx.fillRect(xr - 3 * g.hr, yt + g.vr, 3 * g.hr, Math.max(1, h - 2 * g.vr)); }
+          if (bidImb.has(k)) { ctx.fillStyle = imbSell; ctx.fillRect(cellL, yt + g.vr, 3 * g.hr, Math.max(1, h - 2 * g.vr)); }
+        }
         continue;
       }
       const ym = (yt + yb) / 2;
-      const txt = g.dark ? '#d1d4dc' : '#131722';
-      if (o.mode === 'delta') {
-        ctx.font = `600 ${Math.round(fs * g.vr)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+      const hiD = deltaHi > 0 && Math.abs(d) >= deltaHi;
+      if (mode === 'delta' || mode === 'deltaProfile') {
+        if (hideZero && d === 0) continue;
+        ctx.font = `${hiD ? 800 : 600} ${px(fsz)}px ${FONT}`;
+        ctx.fillStyle = hiD ? (d >= 0 ? posCol : negCol) : txt;
+        if (mode === 'deltaProfile') {
+          // Zahl auf der freien Seite neben dem Balken
+          ctx.textAlign = d >= 0 ? 'right' : 'left';
+          ctx.fillText(fmtS(d, dd), cellL + cellW / 2 + (d >= 0 ? -3 : 3) * g.hr, ym);
+        } else { ctx.textAlign = 'center'; ctx.fillText(fmtS(d, dd), cellL + cellW / 2, ym); }
+      } else if (mode === 'volume') {
+        if (hideZero && v === 0) continue;
+        ctx.font = `${px(fsz)}px ${FONT}`;
         ctx.textAlign = 'center'; ctx.fillStyle = txt;
-        ctx.fillText((d > 0 ? '+' : d < 0 ? '−' : '') + fmtV(Math.abs(d), dec), mid, ym);
-      } else if (o.mode === 'volume') {
-        ctx.font = `${Math.round(fs * g.vr)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-        ctx.textAlign = 'center'; ctx.fillStyle = txt;
-        ctx.fillText(fmtV(v, dec), mid, ym);
+        ctx.fillText(fmtV(v, dd), cellL + cellW / 2, ym);
       } else {
-        // Bid × Ask
+        // Bid × Ask (optional mit Delta rechts)
+        const wD = wDel;
+        const mid = cellL + (cellW - wD) / 2;
+        const boldB = bidImb.has(k) && imbStyle !== 'cell', boldA = askImb.has(k) && imbStyle !== 'cell';
         ctx.textAlign = 'right';
-        ctx.font = `${bidImb.has(k) ? 700 : 400} ${Math.round(fs * g.vr)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-        ctx.fillStyle = bidImb.has(k) ? bidCol : txt;
-        ctx.fillText(fmtV(c[0], dec), mid - 4 * g.hr, ym);
+        ctx.font = `${boldB ? 700 : 400} ${px(fsz)}px ${FONT}`;
+        ctx.fillStyle = boldB ? imbSell : txt;
+        if (!(hideZero && c[0] === 0)) ctx.fillText(fmtV(c[0], dd), mid - 4 * g.hr, ym);
         ctx.textAlign = 'left';
-        ctx.font = `${askImb.has(k) ? 700 : 400} ${Math.round(fs * g.vr)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-        ctx.fillStyle = askImb.has(k) ? askCol : txt;
-        ctx.fillText(fmtV(c[1], dec), mid + 4 * g.hr, ym);
-        ctx.fillStyle = g.dark ? 'rgba(209,212,220,.35)' : 'rgba(19,23,34,.3)';
-        ctx.textAlign = 'center';
-        ctx.font = `${Math.round(fs * 0.85 * g.vr)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-        ctx.fillText('×', mid, ym);
+        ctx.font = `${boldA ? 700 : 400} ${px(fsz)}px ${FONT}`;
+        ctx.fillStyle = boldA ? imbBuy : txt;
+        if (!(hideZero && c[1] === 0)) ctx.fillText(fmtV(c[1], dd), mid + 4 * g.hr, ym);
+        if (fill !== 'profile') {
+          ctx.fillStyle = muted; ctx.textAlign = 'center';
+          ctx.font = `${px(fsz * 0.85)}px ${FONT}`;
+          ctx.fillText('×', mid, ym);
+        }
+        if (wD > 0 && !(hideZero && d === 0)) {
+          ctx.textAlign = 'right';
+          ctx.font = `${hiD ? 800 : 600} ${px(fsz)}px ${FONT}`;
+          ctx.fillStyle = d >= 0 ? posCol : negCol;
+          ctx.fillText(fmtS(d, dd), xr - 4 * g.hr, ym);
+        }
       }
     }
-    // gestapelte Imbalances (≥ 3 übereinander) als Balken am Rand
-    if (o.stacked !== false) for (const [set, col, x] of [[askImb, askCol, xr - 2 * g.hr], [bidImb, bidCol, cellL - 3 * g.hr]]) {
+    // gestapelte Imbalances (≥ N übereinander) als Balken am Rand
+    const stackN = Math.max(2, +o.stackN || 3);
+    if (o.stacked !== false) for (const [set, col, x] of [[askImb, imbBuy, xr - 2 * g.hr], [bidImb, imbSell, cellL - 3 * g.hr]]) {
       let run = [];
       const flush = () => {
-        if (run.length >= 3) {
+        if (run.length >= stackN) {
           const yt = g.yOf((run[run.length - 1] + 1) * row), yb = g.yOf(run[0] * row);
           if (yt != null && yb != null) { ctx.fillStyle = col; ctx.fillRect(x, yt, 2 * g.hr, yb - yt); }
         }
@@ -138,26 +256,82 @@ export function drawFootprint(ctx, fp, g) {
       };
       for (let k = kMin; k <= kMax + 1; k++) { if (set.has(k)) run.push(k); else flush(); }
     }
-    // Delta und Volumen unter der Kerze
-    if (o.stats !== false && yBot != null) {
-      const dlt = sumA - sumB;
-      const fz = Math.max(8, Math.min(11, sp / 8));
-      ctx.font = `600 ${Math.round(fz * g.vr)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-      ctx.textAlign = 'center';
-      const dd = Math.max(sumA, sumB) >= 100 ? 0 : 1;
-      ctx.fillStyle = dlt >= 0 ? askCol : bidCol;
-      ctx.fillText((dlt >= 0 ? 'Δ +' : 'Δ −') + fmtV(Math.abs(dlt), dd), xc, yBot + 9 * g.vr);
-      ctx.fillStyle = g.dark ? '#9598a1' : '#6a6d78';
-      ctx.font = `${Math.round(fz * g.vr)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-      ctx.fillText('V ' + fmtV(sumA + sumB, dd), xc, yBot + 21 * g.vr);
+    // Rahmen der Kerze nach Delta (optional)
+    const bd = sumA - sumB;
+    if (o.outline) { ctx.strokeStyle = hexA(bd >= 0 ? posCol : negCol, 0.9); ctx.lineWidth = Math.max(1, g.hr); ctx.strokeRect(xl + 0.5, yTop + 0.5, colW - 1, yBot - yTop - 1); }
+    const [dNow, dPrev] = dlt.get(b.i) || [bd, null];
+    const st = { xc, xl, colW, delta: bd, vol: sumA + sumB, buy: sumA, sell: sumB, pct: sumA + sumB > 0 ? bd / (sumA + sumB) * 100 : 0, chg: dPrev == null ? null : dNow - dPrev, cum: cum.get(b.i) ?? bd, dec: ints || Math.max(sumA, sumB) >= 100 ? 0 : 1 };
+    // Statistik unter der Kerze
+    if (statsPos === 'candle' && rows.length) {
+      const fz = +o.fontSize > 0 ? Math.max(7, +o.fontSize - 1) : Math.max(8, Math.min(11, sp / 8));
+      let yy = yBot + 9 * g.vr;
+      for (const [k] of rows) {
+        const [t, col] = statText(k, st, posCol, negCol, g.dark);
+        ctx.font = `${k === 'sDelta' ? 600 : 400} ${px(fz)}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = col;
+        ctx.fillText(t, xc, yy); yy += (fz + 3) * g.vr;
+      }
     }
+    statCols.push(st);
     if (b.partial) { // Kerze nur teilweise geladen
       ctx.fillStyle = g.dark ? 'rgba(20,20,19,.55)' : 'rgba(255,255,255,.55)';
       ctx.fillRect(xl, yTop, colW, yBot - yTop);
     }
   }
+  // Statistik-Tabelle unten im Chart (wie ATAS „Cluster Statistic“)
+  if (statsPos === 'bottom' && rows.length && statCols.length) drawStatTable(ctx, statCols, rows, g, { fs, posCol, negCol, txt });
   ctx.restore();
   return true;
+}
+
+function statText(k, st, posCol, negCol, dark) {
+  const grey = dark ? '#9598a1' : '#6a6d78';
+  switch (k) {
+    case 'sDelta': return ['Δ ' + fmtS(st.delta, st.dec), st.delta >= 0 ? posCol : negCol];
+    case 'sDeltaPct': return ['Δ% ' + fmtS(Math.round(st.pct), 0), st.pct >= 0 ? posCol : negCol];
+    case 'sDeltaChg': return st.chg == null ? ['ΔΔ –', grey] : ['ΔΔ ' + fmtS(st.chg, st.dec), st.chg >= 0 ? posCol : negCol];
+    case 'sCum': return ['ΣΔ ' + fmtS(st.cum, st.dec), st.cum >= 0 ? posCol : negCol];
+    case 'sVol': return ['V ' + fmtV(st.vol, st.dec), grey];
+    case 'sBuy': return ['K ' + fmtV(st.buy, st.dec), posCol];
+    case 'sSell': return ['Vk ' + fmtV(st.sell, st.dec), negCol];
+  }
+  return ['', grey];
+}
+
+function drawStatTable(ctx, cols, rows, g, { fs, posCol, negCol, txt }) {
+  const fz = Math.max(8, Math.min(11, fs));
+  const rh = Math.round((fz + 7) * g.vr), n = rows.length;
+  const top = g.H - n * rh - 2 * g.vr;
+  const labW = Math.round(78 * g.hr);
+  const key = { sDelta: 'delta', sDeltaPct: 'pct', sDeltaChg: 'chg', sCum: 'cum', sVol: 'vol', sBuy: 'buy', sSell: 'sell' };
+  // Grundfläche
+  ctx.fillStyle = g.dark ? 'rgba(12,12,16,.92)' : 'rgba(255,255,255,.94)';
+  ctx.fillRect(0, top - 2 * g.vr, g.W, n * rh + 4 * g.vr);
+  ctx.textBaseline = 'middle';
+  rows.forEach(([k, label], r) => {
+    const y = top + r * rh, f = key[k];
+    let mx = 0; for (const c of cols) { const v = c[f]; if (v != null) mx = Math.max(mx, Math.abs(v)); }
+    for (const c of cols) {
+      const v = c[f];
+      if (v == null) continue;
+      const a = mx > 0 ? Math.abs(v) / mx : 0;
+      const signed = f !== 'vol' && f !== 'buy' && f !== 'sell';
+      const base = signed ? (v >= 0 ? posCol : negCol) : f === 'buy' ? posCol : f === 'sell' ? negCol : (g.dark ? '#d1d4dc' : '#131722');
+      ctx.fillStyle = hexA(base, signed || f !== 'vol' ? 0.12 + 0.55 * a : 0.06 + 0.3 * a);
+      ctx.fillRect(c.xl + 0.5 * g.hr, y + 0.5 * g.vr, c.colW - g.hr, rh - g.vr);
+      ctx.font = `${f === 'delta' ? 600 : 400} ${Math.round(fz * g.vr)}px ${FONT}`;
+      ctx.textAlign = 'center'; ctx.fillStyle = txt;
+      const t = f === 'pct' ? fmtS(Math.round(v), 0) + ' %' : signed ? fmtS(v, c.dec) : fmtV(v, c.dec);
+      ctx.fillText(t, c.xc, y + rh / 2);
+    }
+    // Beschriftung links
+    ctx.fillStyle = g.dark ? 'rgba(12,12,16,.96)' : 'rgba(255,255,255,.97)';
+    ctx.fillRect(0, y, labW, rh);
+    ctx.font = `600 ${Math.round(fz * g.vr)}px ${FONT}`; ctx.textAlign = 'left';
+    ctx.fillStyle = g.dark ? '#9598a1' : '#6a6d78';
+    ctx.fillText(label, 6 * g.hr, y + rh / 2);
+    ctx.fillStyle = g.dark ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)';
+    ctx.fillRect(0, y + rh - g.vr, g.W, g.vr);
+  });
 }
 
 function hexA(hex, a) {

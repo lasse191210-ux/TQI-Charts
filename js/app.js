@@ -1,14 +1,16 @@
 // TQI Charts – Hauptsteuerung: Chart, Daten, Indikatoren, Live-Updates.
 import { createChart, CandlestickSeries, BarSeries, LineSeries, AreaSeries, HistogramSeries, CrosshairMode, LineStyle, PriceScaleMode } from './vendor/lightweight-charts.esm.js';
 import { APP, TEMPLATES, DEFAULT_STATE, THEMES, CANDLE_STYLES } from './config.js';
-import { MARKETS, fetchBars } from './exchanges.js';
+import { MARKETS, fetchBars, watchAtas, ATAS_INFO } from './exchanges.js';
 import { DataHub } from './datafeed.js';
 import { TYPES, BT_AUTO } from './indicators.js';
 import { OverlayPrimitive, Scene } from './render/overlay.js';
 import { Drawings } from './render/drawings.js';
 import { TpoPaneView, buildTpoSessions } from './render/tpo.js';
 import { BigTrades } from './bigtrades.js';
-import { OptionsData } from './options.js';
+import { OptionsData, GexMapData } from './options.js';
+import { AtasBridge } from './atas.js';
+import { AtasPanels } from './atasui.js';
 import { Alerts } from './alerts.js';
 import { Trader } from './trader.js';
 import { Replay } from './replay.js';
@@ -20,6 +22,14 @@ import { heikinAshi } from './calc/std.js';
 import * as U from './util.js';
 import { UI } from './ui.js';
 
+// Verbindung zum Options-Terminal (gleicher PC): Farbe und Dauer der Markierung, zusammengehörige Basiswerte
+const LINK_COL = '#fde047', LINK_TTL = 30 * 60000;
+// Indikatoren, die das Tape je Sekunde brauchen (ATAS Smart Tape bzw. alle Trades der Börse)
+const TAPE_TYPES = ['speedtape', 'speedmark', 'effort'];
+// brauchen mit ATAS das Smart Tape (Big Trades: Kreise direkt aus den ATAS-Orders)
+const ATAS_TAPE_TYPES = [...TAPE_TYPES, 'bigtrades'];
+const LINK_FAM = [['NQ', 'MNQ', 'NDX', 'QQQ'], ['ES', 'MES', 'SPX', 'SPY'], ['YM', 'MYM', 'DJX', 'DIA'], ['RTY', 'M2K', 'RUT', 'IWM'], ['BTC', 'IBIT'], ['ETH', 'ETHA']];
+
 const TPO_BLOCKS = ['5m', '15m', '30m', '1h'];
 const CROSS_STYLE = { solid: LineStyle.Solid, dotted: LineStyle.Dotted, dashed: LineStyle.Dashed, large: LineStyle.LargeDashed };
 const INITIAL_BARS = { '1m': 1500, '3m': 1500, '5m': 1500, '15m': 1500, '30m': 1500, '1h': 1500, '2h': 1200, '4h': 1200, '6h': 1000, '12h': 1000, '1D': 1000, '1W': 400, '1M': 150 };
@@ -28,6 +38,7 @@ export class App {
   constructor(root) {
     this.root = root;
     let saved = U.storage.get(APP.key, null);
+    this._fresh = !saved;
     // weitere Zelle im Mehrfach-Layout: beim ersten Mal vom Haupt-Chart übernehmen, andere Zeiteinheit
     if (!saved && APP.slot > 1) {
       const main = U.storage.get('tqi-charts:v1', null);
@@ -38,6 +49,23 @@ export class App {
     if (!Array.isArray(this.state.indicators)) this.state.indicators = this.templateIndicators(this.state.template || 'bild');
     if (!MARKETS[this.state.market]) this.state.market = DEFAULT_STATE.market;
     this.migrate(saved);
+    // neue Zelle mit Vorgaben aus der Adresse (Orderflow-Layout): Vorlage, Zeiteinheit, Symbol
+    const ini = APP.init;
+    if (this._fresh && ini && (ini.tpl || ini.tf || ini.market)) {
+      if (ini.market && MARKETS[ini.market]) { this.state.market = ini.market; if (ini.base) this.state.base = ini.base; }
+      if (ini.tf) this.state.tf = ini.tf;
+      if (ini.tpl && TEMPLATES[ini.tpl]) {
+        const T = TEMPLATES[ini.tpl];
+        this.state.template = ini.tpl;
+        this.state.indicators = this.templateIndicators(ini.tpl);
+        if (T.theme) this.state.theme = T.theme;
+        if (T.look?.candles) this.state.candles = T.look.candles;
+        if (T.look) this.state.chartCol = { ...(this.state.chartCol || {}), gridV: !!T.look.grid, gridH: !!T.look.grid };
+        if (T.chart === 'line') this.state.chartType = 'line';
+        this.state.lineCol = T.look?.line || null;
+      }
+      this.state.rightOpen = false;
+    }
     // Handy: Legende anfangs eingeklappt (übersichtlich wie die TradingView-App)
     if (!saved && matchMedia('(max-width: 760px)').matches) this.state.legendOpen = false;
     this.hub = new DataHub();
@@ -60,6 +88,25 @@ export class App {
     setInterval(() => { if (document.visibilityState === 'visible') this.overlay?.requestUpdate?.(); }, 1000);
     this.opt = new OptionsData();
     this.opt.on('change', () => this._recompute());
+    this.gexm = new GexMapData();
+    this.gexm.on('change', () => this._recompute());
+    // ATAS (nur lokal): Orderbuch-Heatmap, DOM, Smart Tape, News, Konto
+    this.atas = new AtasBridge();
+    this.atas.on('heat', () => this.overlay?.requestUpdate?.());
+    this.atas.on('dom', () => { if (this._atasUse('liqheat')) this.overlay?.requestUpdate?.(); });
+    this.atas.on('acct', () => { if (this._atasUse('mytrades')) this._recompute(); });
+    this.atas.on('tape', () => { if (this._atasUse('liqheat', (s) => s.bubbles) || ATAS_TAPE_TYPES.some(t => this._atasUse(t))) this._recompute(); });
+    this.atas.on('news', () => { if (this._atasUse('events', (s) => s.atas !== false)) this._recompute(); });
+    this.atas.on('fp', () => { if (this._atasUse('footprint')) this._recompute(); });
+    if (this.atas.local) setInterval(() => this._atasNeeds(), 1500);
+    // TQI Hub: ATAS geht an oder zu → neu laden (dann stimmen NQ-Daten, Heatmap und Konto)
+    watchAtas((on) => {
+      this.ui?.toast?.(on ? 'ATAS ist verbunden – lade NQ-Daten …' : 'ATAS ist zu – die Seite läuft weiter (TQI Hub), NQ pausiert', 'info', 4000);
+      setTimeout(() => location.reload(), 2500);
+    });
+    // Options-Terminal → Chart: ein dort angeklickter Strike / Level wird hier als Linie markiert (gleicher PC, BroadcastChannel)
+    this._link = null;
+    try { this._bc = new BroadcastChannel('tqi-link'); this._bc.onmessage = (e) => this._onLink(e.data); } catch { /* alter Browser */ }
     this.bt = new BigTrades();
     this.bt.on('change', () => this._recompute());
     setInterval(() => this.bt.save(), 30000);
@@ -160,6 +207,7 @@ export class App {
     this.trader = new Trader(this);
     this.replay = new Replay(this);
     this.journal = new Journal(this);
+    this.atasUi = new AtasPanels(this);
     this.sync = new Sync(this);
     this.ui.build();
     this.createChart();
@@ -228,6 +276,30 @@ export class App {
   /** Für Indikator-Titel: welche Börsen-Daten verfügbar sind. */
   titleCtx() { const b = this.state.base; return { marketId: this.state.market, feedOk: (m) => !this._feedFailed?.has(`${m}|${b}`) }; }
   fmt(p, dec) { return U.fmtPrice(p, dec ?? this.priceDec); }
+
+  /** Nachricht vom Options-Terminal: {t:'lvl', sym, k (Strike), s0 (Spot dort), label, id}. Gleicher Strike nochmal = Markierung aus. */
+  _onLink(m) {
+    if (!m || m.t !== 'lvl') return;
+    if (m.clear) { this._link = null; this._recompute(); return; }
+    const base = this.state.base, last = this.bars[this.bars.length - 1]?.c, k = +m.k, s0 = +m.s0;
+    if (!(last > 0) || !Number.isFinite(k)) return;
+    const fam = (x) => LINK_FAM.find(f => f.includes(String(x || '').toUpperCase())) || [String(x || '').toUpperCase()];
+    if (!fam(base).includes(String(m.sym || '').toUpperCase())) return; // anderer Basiswert: hier nichts zeichnen
+    const same = String(m.sym || '').toUpperCase() === String(base).toUpperCase();
+    let p = k;
+    if (!same && s0 > 0) {
+      const r = last / s0;
+      // gleicher Basiswert/Index (z. B. NDX → NQ): Abstand übernehmen wie bei den Options-Leveln; ETF (QQQ → NQ): Verhältnis
+      if (Math.abs(r - 1) < 0.08) p = k + (last - s0); else if (r > 2 || r < 0.5) p = k * r; else return;
+    }
+    if (this._link && this._link.k === k && this._link.sym === m.sym && Date.now() - this._link.t < LINK_TTL) this._link = null;
+    else {
+      const nm = m.label || 'Strike', sfx = same ? '' : ' ' + m.sym;
+      this._link = { p, k, sym: m.sym, t: Date.now(), label: `${nm} ${this.fmt(k, Number.isInteger(k) ? 0 : undefined)}${sfx} · Terminal`, edge: same ? `${nm} (Terminal)` : `${nm} ${this.fmt(k, Number.isInteger(k) ? 0 : undefined)}${sfx} (Terminal) ≈` };
+    }
+    try { this._bc?.postMessage({ t: 'ack', id: m.id, base, on: !!this._link }); } catch { /* egal */ }
+    this._recompute();
+  }
 
   saveState() { U.storage.set(APP.key, this.state); this.sync?.dirty(); }
   setState(patch, { reload = false, render = true } = {}) {
@@ -315,7 +387,7 @@ export class App {
       this.tpoView = new TpoPaneView(this);
       this.series = this.chart.addCustomSeries(this.tpoView, { priceFormat: fmt, priceLineVisible: true, lastValueVisible: false, priceLineColor: '#e91e63' });
     } else if (type === 'bars') this.series = this.chart.addSeries(BarSeries, { upColor: c.borderUp === '#131722' ? '#131722' : c.up, downColor: c.down, thinBars: false, priceFormat: fmt });
-    else if (type === 'line') this.series = this.chart.addSeries(LineSeries, { color: '#2962ff', lineWidth: 2, priceFormat: fmt });
+    else if (type === 'line') this.series = this.chart.addSeries(LineSeries, { color: this.state.lineCol || '#2962ff', lineWidth: this.state.lineCol ? 1.5 : 2, priceFormat: fmt });
     else if (type === 'area') this.series = this.chart.addSeries(AreaSeries, { lineColor: '#2962ff', topColor: 'rgba(41,98,255,0.28)', bottomColor: 'rgba(41,98,255,0.02)', lineWidth: 2, priceFormat: fmt });
     else {
       const hollow = type === 'hollow';
@@ -419,6 +491,13 @@ export class App {
       if (seq !== this.loadSeq) return;
       this.ui.setLoading(false);
       const good = this.lastGood;
+      // ATAS zu (TQI Hub hält die Seite): Hinweis im Chart, NQ kommt von selbst (Seite lädt neu, sobald ATAS läuft)
+      if (this.market.local && ATAS_INFO?.offline) {
+        this.bars = []; this.view = []; this.series.setData([]);
+        this.overlay.setScene(new Scene());
+        this.ui.chartNote(`ATAS ist zu – ${ATAS_INFO.symbol} kommt automatisch, sobald ATAS mit dem TQI-Indikator läuft.`, [['BTC (Binance) öffnen', () => { this.ui.chartNote(null); this.setSymbol('BTC', 'binance-perp'); }]]);
+        return;
+      }
       this.ui.toast(`${this.market.ticker(base)} auf ${this.market.label} nicht verfügbar (${e.message || e}).${good ? ' Zurück zu ' + MARKETS[good.market].ticker(good.base) + '.' : ''}`, 'error', 7000);
       if (good && (good.market !== mk || good.base !== base || good.tf !== tf)) {
         Object.assign(this.state, good); this._save(); this.ui.renderAll();
@@ -430,6 +509,7 @@ export class App {
     }
     this.lastGood = { market: mk, base, tf };
     if (seq !== this.loadSeq) return;
+    this.ui.chartNote?.(null);
     this.chartStoreOff = st.on('change', () => { if (st === this.chartStore) this.fullRender(); });
     this.bars = st.bars;
     this.priceDec = U.priceDecimals(this.bars[this.bars.length - 1]?.c || 1);
@@ -544,7 +624,7 @@ export class App {
     const clip = (s, t) => (s && s.bars.length ? (rp ? rp.slice(s, t) : s) : null);
     const store = (t) => clip(app.hub.stores.get(`${mk}|${base}|${t}`), t);
     return {
-      bars: this.bars, tf, tfMs: U.tfMs(tf), now, offset: this.offset, isTpo: this.isTpo, replay: !!rp,
+      bars: this.bars, tf, tfMs: U.tfMs(tf), now, offset: this.offset, isTpo: this.isTpo, replay: !!rp, tz: this.tz,
       market: this.market, marketId: mk, base, theme: this.theme, display: this.display,
       sess, vaStep: this.vaStep,
       store,
@@ -569,15 +649,65 @@ export class App {
       fine: (t0, t1, live, tf) => { const f = this.fineBars(t0, t1, live, tf); return f && rp ? f.filter(b => b.t < cut) : f; },
       ext: (k) => this.ext[k],
       bigTrades: (min) => { const l = this.bt.active ? this.bt.orders(min > 0 ? min : this.autoBigUsd()) : []; return rp ? l.filter(o => o.t < cut) : l; },
+      /** ATAS Smart Tape (NQ lokal): zusammengefasste Market-Orders { t, p0, p1, v, s } – sonst null. */
+      atasTape: () => { if (!(this.market.local && this.atas.local && !ATAS_INFO?.offline)) return null; const tp = this.atas.tape; return rp ? tp.filter(o => o.t < cut) : tp; },
       autoBig: () => this.autoBigUsd(),
       avgMinVol: () => this.avgMinVol(),
       hvbAlert: (h, tf) => this.hvbAlert(h, tf),
       btInfo: () => this.bt.info(),
+      /** Tape je Sekunde (Speed of Tape, Effort): { sec: Map(Sekunde → [Verkauf, Kauf, Orders]), from, src } oder null. */
+      tapeSec: () => this.tapeSeconds(),
       /** Footprint-Daten (Bid/Ask je Preisstufe) aus den Trades: bar(t0, t1), from = ab hier vollständig. */
-      fp: () => { const f = this.bt.fp; return f && this.bt.key === `${mk}|${base}` ? { bar: (t0, t1) => f.bar(t0, Math.min(t1, cut)), from: this.bt.fpFrom, rb: f.rb } : null; },
+      fp: () => {
+        // ATAS: Footprint direkt aus den ATAS-Kerzen (volle Historie, wie im ATAS-Footprint)
+        if (this.market.local && this.atas.local && !ATAS_INFO?.offline) {
+          const tm = U.tfMs(this.state.tf) / 60000;
+          if (tm >= 1 && tm <= 240 && Number.isInteger(tm)) {
+            const f = this.atas.fpFor(tm, (this.bars[Math.max(0, this.bars.length - 400)]?.t) ?? Date.now() - 86400e3);
+            return f ? { bar: (t0) => (t0 <= cut ? f.bars.get(t0) : null) || new Map(), from: f.from, rb: f.tick, src: 'atas' } : null;
+          }
+        }
+        const f = this.bt.fp; return f && this.bt.key === `${mk}|${base}` ? { bar: (t0, t1) => f.bar(t0, Math.min(t1, cut)), from: this.bt.fpFrom, rb: f.rb } : null; },
       options: (cur, maxAge) => this.opt.get(cur, maxAge),
+      gexmap: (sym, from) => this.gexm.get(sym, from),
+      atas: this.atas,
       liqs: () => (rp ? this.liqList.filter(x => x.t < cut) : this.liqList),
     };
+  }
+
+  /** Tape je Sekunde: ATAS – aus dem Smart Tape (zusammengefasste Orders), sonst aus allen Trades der Börse. */
+  tapeSeconds() {
+    if (this.market.local && this.atas.local && !ATAS_INFO?.offline) {
+      const tp = this.atas.tape, last = tp[tp.length - 1];
+      const key = tp.length + '|' + (last ? last.id + ':' + last.v : 0);
+      if (this._tsec && this._tsec.key === key) return this._tsec;
+      const sec = new Map();
+      for (const x of tp) {
+        const st = Math.floor(x.t / 1000);
+        let a = sec.get(st);
+        if (!a) { a = [0, 0, 0]; sec.set(st, a); }
+        a[x.s > 0 ? 1 : 0] += x.v; a[2]++;
+      }
+      this._tsec = { key, sec, from: tp.length ? tp[0].t : Infinity, src: 'atas', what: 'Orders' };
+      return this._tsec;
+    }
+    const f = this.bt.fp;
+    if (f && this.bt.key === `${this.state.market}|${this.state.base}`) return { sec: f.sec, from: this.bt.fpFrom, src: 'trades', what: 'Trades' };
+    return null;
+  }
+
+  /** Ist ein ATAS-Indikator dieser Art sichtbar (optional mit Bedingung an die Einstellungen)? */
+  _atasUse(type, cond) {
+    return this.state.indicators.some(x => x.type === type && x.visible && this.visOnTf(x) && (!cond || cond(x.s || {})));
+  }
+  /** Der Brücke sagen, welche ATAS-Daten gerade gebraucht werden (nur dann wird abgefragt). */
+  _atasNeeds() {
+    const b = this.atas;
+    if (this._atasUse('liqheat')) { b.need('heat'); if (this._atasUse('liqheat', (s) => s.dom !== false)) b.need('dom'); if (this._atasUse('liqheat', (s) => s.bubbles)) b.need('tape'); }
+    if (this._atasUse('mytrades')) b.need('acct');
+    if (ATAS_TAPE_TYPES.some(t => this._atasUse(t))) b.need('tape');
+    if (this._atasUse('events', (s) => s.atas !== false)) b.need('news');
+    for (const k of this.atasUi?.needs() || []) b.need(k);
   }
 
   tpoRowSize() { return this.state.tpo.rowSize > 0 ? this.state.tpo.rowSize : this.rowSize(); }
@@ -677,6 +807,12 @@ export class App {
       for (let k = n0; k < sc.levels.length; k++) sc.levels[k].src = ind.type;
       for (let k = n1; k < sc.lines.length; k++) sc.lines[k].src = ind.type;
       for (let k = n2; k < sc.boxes.length; k++) sc.boxes[k].src = ind.type;
+    }
+    // aus dem Options-Terminal angeklickter Strike / Level
+    const lk = this._link;
+    if (lk && !this.focus) {
+      if (Date.now() - lk.t > LINK_TTL) this._link = null;
+      else { scene.level({ p: lk.p, color: LINK_COL, width: 2, dash: 'dashed', label: lk.label, lc: LINK_COL, edge: lk.edge }); scene.axisLabel(lk.p, null, LINK_COL, '#111111'); }
     }
     try { this.lvAlerts?.update(hidden || scene); } catch (e) { console.error('Level-Alarme', e); }
     if (!this.focus) this.journal?.draw(scene, this.replay?.on ? this.replay.cut : Infinity);
@@ -1008,8 +1144,13 @@ export class App {
     else st.indicators = this.templateIndicators(key);
     this.afterIndicatorChange(true);
     const chartOf = (k) => (st.userTpls || []).find(t => t.id === k)?.chart || TEMPLATES[k]?.chart || null;
+    st.lineCol = TEMPLATES[key]?.look?.line || null;
     if (chartOf(key) === 'tpo' && !this.isTpo) this.setChartType('tpo');
     else if (chartOf(prev) === 'tpo' && chartOf(key) !== 'tpo' && this.isTpo) this.toggleTpo();
+    // Vorlagen mit Linie (Orderflow-Heatmap): Linie an, beim Wechsel zurück zu Kerzen
+    else if (chartOf(key) === 'line' && st.chartType !== 'line') this.setChartType('line');
+    else if (chartOf(prev) === 'line' && chartOf(key) !== 'line' && st.chartType === 'line') this.setChartType('candles');
+    else if (st.chartType === 'line') this.series?.applyOptions({ color: st.lineCol || '#2962ff', lineWidth: st.lineCol ? 1.5 : 2 });
     // Vorlagen mit eigenem Aussehen (Übersichtlich hell / dunkel): Design, Kerzen schwarz/weiß, ohne Gitter
     const T = TEMPLATES[key];
     if (T?.theme || T?.look) {
@@ -1196,7 +1337,7 @@ export class App {
   syncBigTrades() {
     const ind = this.state.indicators.find(x => x.type === 'bigtrades' && x.visible);
     // Footprint (und Absorption ohne Kaufvolumen in den Kerzen) brauchen alle Trades
-    const fpOn = this.state.indicators.some(x => x.visible && (x.type === 'footprint' || (x.type === 'absorption' && !Number.isFinite(this.bars[this.bars.length - 1]?.bv))));
+    const fpOn = this.state.indicators.some(x => x.visible && (x.type === 'footprint' || TAPE_TYPES.includes(x.type) || (x.type === 'absorption' && !Number.isFinite(this.bars[this.bars.length - 1]?.bv))));
     const key = `${this.state.market}|${this.state.base}`;
     if ((ind || fpOn) && this.bars.length) {
       // merken ab einem Viertel der kleinsten Auto-Schwelle (Schwach) bzw. der halben festen Mindestgröße
@@ -1212,7 +1353,7 @@ export class App {
   }
   btHours() {
     let h = 0;
-    for (const x of this.state.indicators) if (x.visible && (x.type === 'bigtrades' || x.type === 'footprint')) h = Math.max(h, +x.s.hours || 0);
+    for (const x of this.state.indicators) if (x.visible && (x.type === 'bigtrades' || x.type === 'footprint' || TAPE_TYPES.includes(x.type))) h = Math.max(h, +x.s.hours || (TAPE_TYPES.includes(x.type) ? 2 : 0));
     return h;
   }
   /** TPO-Knopf: TPO im Kerzenchart ein/aus. Im eigenen TPO-Chart: zurück zum vorherigen Charttyp und zur vorherigen Zeiteinheit. */

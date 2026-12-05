@@ -301,7 +301,8 @@ def run(scenario='all'):
     srv = serve()
     errors = []
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+        # eigener Hostname statt 127.0.0.1: sonst schaltet die Seite in den lokalen ATAS-Modus
+        browser = pw.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox', '--host-resolver-rules=MAP tqi.test 127.0.0.1'])
         def new_page(viewport, mobile=False, storage=None):
             ctx = browser.new_context(viewport=viewport, device_scale_factor=2 if mobile else 1, is_mobile=mobile, has_touch=mobile, locale='de-DE', timezone_id='Europe/Berlin')
             ctx.add_init_script(FAKE_WS.replace('%LAST%', str(LAST)))
@@ -318,7 +319,7 @@ def run(scenario='all'):
         def shot(page, name, wait=0):
             if wait: page.wait_for_timeout(wait)
             p = os.path.join(OUT, name + '.png'); page.screenshot(path=p); shots.append(p)
-        url = 'http://127.0.0.1:8765/index.html'
+        url = 'http://tqi.test:8765/index.html'
         # 1) Desktop, Standard (dunkel), Vorlage „Bild“
         page = new_page({'width': 1440, 'height': 860})
         page.goto(url)

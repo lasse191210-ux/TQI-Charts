@@ -3,7 +3,7 @@
 import { ICON, TOOL_ICON, CHART_TYPES, coinBadge } from './icons.js';
 import { TOOLS, COLORS, LINE_TYPES, STYLE_KEYS, TOOL_GROUPS, TOOL_KEYS } from './render/drawings.js';
 import { TYPES, REGISTRY, CATEGORIES } from './indicators.js';
-import { MARKETS } from './exchanges.js';
+import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { APP, COINS, COIN_NAME, TEMPLATES, CANDLE_STYLES } from './config.js';
 import { ALERT_CONDS } from './alerts.js';
 import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE } from './levelalerts.js';
@@ -150,6 +150,14 @@ export class UI {
     l.querySelector('span').textContent = on ? `Lade ${text} …` : '';
   }
   setHistoryLoading(on) { $('#histLoad').classList.toggle('on', on); }
+  /** Bleibender Hinweis mitten im Chart (z. B. ATAS zu), mit Knöpfen; null entfernt ihn. */
+  chartNote(msg, buttons = []) {
+    $('#chartNote')?.remove();
+    if (!msg) return;
+    const box = el(`<div id="chartNote" class="chart-note"><div>${esc(msg)}</div>${buttons.length ? `<div class="cn-btns">${buttons.map((b, i) => `<button class="tb" data-i="${i}">${esc(b[0])}</button>`).join('')}</div>` : ''}</div>`);
+    box.querySelectorAll('[data-i]').forEach(b => b.onclick = () => buttons[+b.dataset.i][1]());
+    ($(".chartwrap") || document.body).appendChild(box);
+  }
   toast(msg, kind = 'info', ms = 4000) {
     const t = el(`<div class="toast ${kind}">${esc(msg)}</div>`);
     $('#toasts').appendChild(t);
@@ -717,7 +725,7 @@ export class UI {
   renderLegend() {
     const a = this.app, st = a.state, m = a.market;
     const main = st.indicators.filter(x => TYPES[x.type].pane !== 'own');
-    const name = `${COIN_NAME[st.base] || st.base} / ${m.quote === 'USD' ? 'US-Dollar' : 'TetherUS'}${m.type === 'Perp' ? ' Perp' : ''}`;
+    const name = m.local ? `${COIN_NAME[st.base] || st.base}` : `${COIN_NAME[st.base] || st.base} / ${m.quote === 'USD' ? 'US-Dollar' : 'TetherUS'}${m.type === 'Perp' ? ' Perp' : ''}`;
     $('#legend').innerHTML = `
       <div class="lg-row lg-main">
         <span class="lg-sym" title="${esc(m.label)}">${esc(name)} · ${TF_LEGEND[st.tf]} · ${m.badge}</span>
@@ -892,7 +900,7 @@ export class UI {
       sp.textContent = Number.isFinite(chg) ? `${chgAbs >= 0 ? '+' : '−'}${a.fmt(Math.abs(chgAbs))} (${fmtPct(chg)})` : '';
     } else if (mh) {
       mh.dataset.key = key;
-      const nm = `${COIN_NAME[st.base] || st.base} / ${m.quote === 'USD' ? 'Dollar' : 'TetherUS'}${m.type === 'Perp' ? ' Perp' : ''}`;
+      const nm = m.local ? `${COIN_NAME[st.base] || st.base}` : `${COIN_NAME[st.base] || st.base} / ${m.quote === 'USD' ? 'Dollar' : 'TetherUS'}${m.type === 'Perp' ? ' Perp' : ''}`;
       mh.innerHTML = `<div class="mh-title">
           <button class="mh-sym" id="mhSym">${coinBadge(st.base, 24)}<b>${esc(nm)}</b><span class="status" id="mstatus"><i></i><span></span></span></button>
           <div class="mh-px"><b>${px}</b><span class="${chg >= 0 ? 'up' : 'dn'}">${Number.isFinite(chg) ? `${chgAbs >= 0 ? '+' : '−'}${a.fmt(Math.abs(chgAbs))} (${fmtPct(chg)})` : ''}</span></div>
@@ -939,7 +947,9 @@ export class UI {
   // ================================================================ Rechts: Watchlist / Trades / Orderbuch
   renderRight() {
     const a = this.app, st = a.state;
-    const tabs = [['watch', 'Watchlist', ICON.list], ['tape', 'Trades', ICON.tape], ['dom', 'Orderbuch', ICON.dom], ['trader', 'TQI Trader', ICON.trade]];
+    const tabs = [['watch', 'Watchlist', ICON.list], ['tape', a.market.local ? 'Smart Tape (ATAS)' : 'Trades', ICON.tape], ['dom', a.market.local ? 'Orderbuch (ATAS)' : 'Orderbuch', ICON.dom], ['trader', 'TQI Trader', ICON.trade]];
+    // ATAS (nur lokal): News & Wirtschaftskalender, Konto (nur anzeigen)
+    if (ATAS_INFO) tabs.splice(3, 0, ['news', 'News & Kalender (ATAS)', ICON.news], ['acct', 'Konto (ATAS)', ICON.wallet]);
     $('#widgets').innerHTML = tabs.map(([k, l, ic]) => `<button class="wbtn2 ${st.rightOpen && st.rightPanel === k ? 'on' : ''}" data-panel="${k}" title="${l}">${ic}</button>`).join('');
     $$('#widgets [data-panel]').forEach(b => b.onclick = () => {
       const k = b.dataset.panel;
@@ -968,6 +978,14 @@ export class UI {
         a.setSymbol(r.dataset.base);
       });
       this.loadWatchlist();
+    } else if (p === 'tape' && a.market.local && a.atasUi) {
+      a.atasUi.tape(head, body);
+    } else if (p === 'dom' && a.market.local && a.atasUi) {
+      a.atasUi.dom(head, body);
+    } else if (p === 'news' && a.atasUi) {
+      a.atasUi.news(head, body);
+    } else if (p === 'acct' && a.atasUi) {
+      a.atasUi.acct(head, body);
     } else if (p === 'tape') {
       head.innerHTML = `<b>Trades</b><span class="muted">${a.market.label}</span><div class="grow"></div><label class="mini">ab <input id="tapeMin" type="number" min="0" step="1000" value="${st.tapeMin || 0}"> $</label>`;
       body.innerHTML = `<div class="tp-head"><span>Zeit</span><span>Preis</span><span>Größe $</span></div><div id="tapeList" class="tape"></div>`;
@@ -1374,7 +1392,8 @@ export class UI {
       if (term && /^[A-Z0-9]{2,12}$/.test(term) && !COINS.some(([b]) => b === term)) coins = [[term, 'eigenes Symbol'], ...coins];
       const mks = mk === 'all' ? Object.values(MARKETS) : [MARKETS[mk]];
       const rows = [];
-      for (const [b, n] of coins.slice(0, 60)) for (const m of mks) rows.push({ b, n, m });
+      // ATAS-Markt nur mit dem Symbol aus ATAS, Krypto-Börsen ohne es
+      for (const [b, n] of coins.slice(0, 60)) for (const m of mks) { if (ATAS_INFO && (m.local ? b !== ATAS_INFO.symbol : b === ATAS_INFO.symbol)) continue; rows.push({ b, n, m }); }
       $('#symList', body).innerHTML = rows.slice(0, 240).map(r => `<div class="sym-row ${r.b === st.base && r.m.id === st.market ? 'on' : ''}" data-b="${r.b}" data-m="${r.m.id}">
         ${coinBadge(r.b, 24)}<b>${esc(r.m.ticker(r.b))}</b><span class="nm">${esc(r.n)}</span><span class="grow"></span><span class="mk">${esc(r.m.desc)}</span><span class="ex">${r.m.badge}</span></div>`).join('') || '<div class="muted pad">Nichts gefunden</div>';
     };

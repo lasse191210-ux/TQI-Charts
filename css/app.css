@@ -621,3 +621,92 @@ body.embed .topbar { gap: 2px; }
 /* Platz in der oberen Leiste (v1.6: Replay, Ebenen, Layout dazugekommen) */
 @media (max-width: 1380px) { #replayBtn span, #layerBtn span { display: none; } }
 @media (max-width: 900px) { #layoutBtn, #shotBtn, #tfMore { display: none; } .topbar .sep { margin: 0 2px; } }
+
+/* ------------------------------------------------------------ ATAS (lokal): Orderbuch-Leiter, Smart Tape, News, Konto */
+.rhead .tb.sm { height: 24px; min-width: 24px; padding: 0 6px; }
+.rhead .mini input[type=number] { width: 46px; }
+.at-dom-head { display: grid; grid-template-columns: 1fr .95fr 1fr 1fr; padding: 6px 0; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg2); z-index: 2; text-align: center; }
+.at-dom { font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.at-row { display: grid; grid-template-columns: 1fr .95fr 1fr 1fr; height: 18px; align-items: stretch; border-bottom: 1px solid rgba(128, 128, 128, .07); }
+.at-row > span { position: relative; display: flex; align-items: center; padding: 0 6px; overflow: hidden; }
+.at-row em { position: relative; font-style: normal; z-index: 1; }
+.at-row i { position: absolute; top: 2px; bottom: 2px; }
+.at-row .c-b { justify-content: flex-end; } .at-row .c-b i { right: 0; background: rgba(38, 166, 154, .34); }
+.at-row .c-a { justify-content: flex-start; } .at-row .c-a i { left: 0; background: rgba(239, 83, 80, .34); }
+.at-row .c-p { justify-content: center; color: var(--text2); background: var(--panel2); }
+.at-row .c-v { justify-content: flex-end; color: var(--muted); }
+.at-row .c-v i.vb { left: 0; background: rgba(38, 166, 154, .2); } .at-row .c-v i.vs { background: rgba(239, 83, 80, .2); }
+.at-row.round .c-p { font-weight: 600; color: var(--text); }
+.at-row.bb .c-b { background: rgba(38, 166, 154, .14); } .at-row.ba .c-a { background: rgba(239, 83, 80, .14); }
+.at-row.last .c-p { background: #f0b90b; color: #131722; font-weight: 700; }
+.tp-row.at-tp, .tp-head.at-tp { grid-template-columns: 1.25fr 1.4fr .65fr; }
+.tp-row.at-tp small { color: var(--muted); margin-left: 2px; font-size: 10.5px; }
+.tp-row.at-tp.up span:not(:first-child) { color: var(--up); } .tp-row.at-tp.dn span:not(:first-child) { color: var(--dn); }
+.at-news, .at-acct { font-size: 12px; }
+.an-sec { padding: 9px 12px 4px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-top: 1px solid var(--border); margin-top: 4px; }
+.an-sec:first-child { border-top: 0; margin-top: 0; }
+.an-day { padding: 6px 12px 2px; font-size: 11px; color: var(--text2); font-weight: 600; }
+.an-ev { display: grid; grid-template-columns: 38px 22px 26px 1fr; column-gap: 6px; row-gap: 1px; padding: 4px 12px; align-items: center; }
+.an-ev.past { opacity: .62; }
+.an-ev.next { background: rgba(240, 169, 59, .13); }
+.an-ev .an-t { font-variant-numeric: tabular-nums; }
+.an-ev .an-c { font-size: 10.5px; color: var(--muted); }
+.an-ev .an-v { grid-column: 4; display: flex; gap: 8px; align-items: baseline; font-variant-numeric: tabular-nums; }
+.an-ev .an-v small, .an-ev .an-n small { color: var(--muted); font-size: 10.5px; }
+.an-imp { font-size: 7.5px; letter-spacing: .5px; color: var(--muted); white-space: nowrap; } .an-imp.i3 { color: var(--dn); } .an-imp.i2 { color: var(--warn); }
+.an-art { display: grid; grid-template-columns: 3px 1fr; gap: 8px; padding: 6px 12px; cursor: pointer; border-bottom: 1px solid var(--border); }
+.an-art:hover { background: var(--hover); }
+.an-pol { border-radius: 2px; }
+.an-h { line-height: 1.35; }
+.an-x { display: none; margin-top: 4px; color: var(--text2); line-height: 1.45; }
+.an-x a { color: var(--accent, #2962ff); }
+.an-art.open .an-x { display: block; }
+.an-tags { margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+.an-foot { padding: 10px 12px; font-size: 11px; line-height: 1.45; }
+.ac-top { display: flex; justify-content: space-between; align-items: baseline; padding: 10px 12px 4px; }
+.ac-acc { font-weight: 700; }
+.ac-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px 12px 10px; }
+.ac-card { background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; display: flex; flex-direction: column; gap: 2px; }
+.ac-card small { color: var(--muted); font-size: 10.5px; } .ac-card b { font-size: 13px; font-variant-numeric: tabular-nums; }
+.ac-pos { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 10px; border-left: 3px solid #2962ff; margin: 4px 12px; background: var(--panel2); border-radius: 4px; font-variant-numeric: tabular-nums; }
+.ac-pos.short { border-left-color: var(--dn); }
+.ac-pos b:last-child { margin-left: auto; }
+.ac-ord, .ac-trip, .ac-ex { display: grid; gap: 6px; padding: 3px 12px; align-items: center; font-variant-numeric: tabular-nums; }
+.ac-ord { grid-template-columns: .9fr .8fr .4fr 1fr; } .ac-ord b { text-align: right; }
+.ac-trip { grid-template-columns: 62px 1fr auto; row-gap: 0; padding: 4px 12px; border-bottom: 1px solid rgba(128, 128, 128, .08); } .ac-trip b { text-align: right; } .ac-trip small { grid-column: 1 / -1; color: var(--muted); font-size: 10.5px; }
+.nowrap { white-space: nowrap; }
+.ac-ex { grid-template-columns: 1fr .95fr .9fr .9fr; } .ac-ex span:last-child { text-align: right; font-size: 10.5px; }
+
+.chart-note { position: absolute; left: 50%; top: 42%; transform: translate(-50%, -50%); z-index: 6; max-width: 460px; padding: 14px 18px; border-radius: 8px; background: var(--panel); border: 1px solid var(--border2); box-shadow: var(--shadow); color: var(--text2); font-size: 13px; line-height: 1.5; text-align: center; }
+.chart-note .cn-btns { margin-top: 10px; display: flex; gap: 8px; justify-content: center; }
+
+/* ------------------------------------------------------------ Orderflow-Fenster: Orderbuch + Smart Tape (ohne Chart) */
+body.tape-host { margin: 0; height: 100vh; overflow: hidden; background: var(--bg); color: var(--text); font: 13px -apple-system, "Segoe UI", Roboto, sans-serif; }
+body.tape-host #app { display: block !important; height: 100vh; overflow: hidden; }
+.tv-wrap { display: grid; grid-template-columns: 1.35fr 1fr; height: 100vh; gap: 1px; background: var(--border); }
+.tv-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg2, var(--bg)); }
+/* Layout „Orderflow wie ATAS“: Heatmap groß links, rechts Footprint und darunter Orderbuch + Tape */
+.mh-grid.lay-of { grid-template-columns: 1.45fr 1fr; grid-template-rows: 1.2fr 1fr; }
+.mh-grid.lay-of .mh-cell:first-child { grid-row: 1 / span 2; }
+.mh-grid.lay-of4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.mh-bar .tb.ws { padding: 0 10px; gap: 6px; }
+
+/* ---- TQI DOM (Vorlagen ATAS Smart DOM / DeepDOM) ---- */
+.dv { display: flex; flex-direction: column; height: 100%; min-height: 0; background: #121418; color: #d5d8de; }
+.dv[data-style="deep"] { background: #07060b; }
+.dv-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 5px 8px; min-height: 34px; background: #1a1d23; border-bottom: 1px solid rgba(255,255,255,.07); font-size: 12px; white-space: nowrap; }
+.dv[data-style="deep"] .dv-bar { background: #0f0d16; }
+.dv-bar .muted { color: #7c808a; }
+.dv-bar .grow { flex: 1; }
+.dv-bar .mini { display: inline-flex; align-items: center; gap: 4px; color: #9aa1ad; font-size: 11px; }
+.dv .dv-bar select, .dv .dv-bar input[type="number"] { background: #0f1115 !important; color: #d5d8de !important; border: 1px solid rgba(255,255,255,.14) !important; border-radius: 4px; font: inherit; padding: 1px 4px; height: 22px; box-shadow: none; }
+.dv .dv-bar input[type="number"] { width: 48px; }
+.dv-seg { display: inline-flex; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; overflow: hidden; margin-left: 6px; }
+.dv-seg button { background: transparent; color: #9aa1ad; border: 0; padding: 3px 10px; font: 600 11px -apple-system, "Segoe UI", Roboto, sans-serif; cursor: pointer; }
+.dv-seg button.on { background: #f5c518; color: #111; }
+.dv[data-style="deep"] .dv-seg button.on { background: #b05cff; color: #fff; }
+.dv[data-style="atas"] .dv-only-deep, .dv[data-style="deep"] .dv-only-atas { display: none; }
+.dv-center { background: transparent; color: #d5d8de; border: 1px solid rgba(255,255,255,.14); border-radius: 4px; cursor: pointer; }
+.dv-cv { flex: 1; width: 100%; min-height: 0; display: block; cursor: ns-resize; }
+#tvDom { display: flex; flex-direction: column; }
+#tvDom .dv { flex: 1; }

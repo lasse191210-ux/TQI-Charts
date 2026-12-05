@@ -10,8 +10,18 @@ const q = new URLSearchParams(location.search);
 const multi = q.get('multi');
 if (multi && window.top === window) {
   import('./multi.js').then(m => m.hostMulti(multi));
+} else if (q.get('view') === 'dom') {
+  // eigenes DOM-Fenster: Vorlage „ATAS“ (Smart DOM) oder „DeepDOM“ (Heatmap + Leiter)
+  if (q.get('embed') === '1') document.body.classList.add('embed');
+  import('./domview.js').then(m => { window.tqiDom = m.hostDom(document.getElementById('app'), { style: q.get('style') }); });
+} else if (q.get('view') === 'tape') {
+  // nur Orderbuch + Smart Tape (Zelle im Layout „Orderflow wie ATAS“)
+  if (q.get('embed') === '1') document.body.classList.add('embed');
+  import('./tapeview.js').then(m => { window.tqiTape = m.hostTape(document.getElementById('app')); });
 } else {
-  const slot = Math.max(1, Math.min(4, +q.get('slot') || 1));
+  const slot = Math.max(1, Math.min(9, +q.get('slot') || 1));
+  // erste Öffnung einer Zelle: Vorlage, Zeiteinheit und Symbol aus der Adresse (z. B. Orderflow-Layout)
+  APP.init = { tpl: q.get('tpl'), tf: q.get('tf'), market: q.get('m'), base: q.get('b') };
   APP.slot = slot;
   APP.embed = q.get('embed') === '1' && window.parent !== window;
   if (slot > 1) APP.key = APP.key + ':s' + slot;

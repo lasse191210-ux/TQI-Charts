@@ -5,6 +5,7 @@ self.addEventListener('activate', (e) => { e.waitUntil(caches.keys().then(ks => 
 self.addEventListener('fetch', (e) => {
   const u = new URL(e.request.url);
   if (e.request.method !== 'GET' || u.origin !== self.location.origin) return;
+  if (u.pathname.startsWith('/api/') || u.pathname.startsWith('/ws/')) return; // lokale ATAS-Daten nie zwischenspeichern
   // immer beim Server nachfragen (304, wenn unverändert): nach einem Update keine Mischung aus alten und neuen Dateien
   e.respondWith(fetch(u.href, { cache: 'no-cache', credentials: 'same-origin' }).then(r => { if (r && r.ok) { const cp = r.clone(); caches.open(C).then(c => c.put(e.request, cp)); } return r; })
     .catch(() => caches.match(e.request).then(r => r || caches.match('./index.html'))));

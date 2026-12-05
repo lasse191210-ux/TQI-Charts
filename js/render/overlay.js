@@ -6,13 +6,26 @@ import { volumeProfile, autoRows } from '../calc/vprofile.js';
 import { drawProfile } from './vpdraw.js';
 import { drawTpoOverlay } from './tpo.js';
 import { drawFootprint } from './footprint.js';
+import { drawLiqHeat, drawDomBars } from './liqheat.js';
 
 export class Scene {
   constructor() { this.clear(); }
   clear() {
     this.lines = []; this.fills = []; this.levels = []; this.boxes = []; this.marks = [];
-    this.bubbles = []; this.axis = []; this.barBoxes = []; this.profiles = []; this.tpos = []; this.barColors = []; this.vlines = []; this.footprints = [];
+    this.bubbles = []; this.axis = []; this.barBoxes = []; this.profiles = []; this.tpos = []; this.barColors = []; this.vlines = []; this.footprints = []; this.heats = []; this.liqs = []; this.doms = []; this.execs = []; this.links = []; this.posLines = [];
   }
+  /** Heatmap hinter den Kerzen (z. B. Gamma je Strike über die Zeit): { cols: [{ t, t1, cells: [[pLo, pHi, v], …] }], vmax, pos, neg, alpha } */
+  heat(o) { this.heats.push(o); }
+  /** Orderbuch-Heatmap aus ATAS (Liquidität je Preis über die Zeit): { src (AtasBridge), s (Einstellungen), tick } */
+  liq(o) { this.liqs.push(o); }
+  /** Aktuelles Orderbuch als Balken am rechten Rand: { src, s } */
+  domBars(o) { this.doms.push(o); }
+  /** Ausführung wie bei TradingView: Pfeil mit Spitze genau am Preis. { t, p, buy, text, color } */
+  exec(o) { this.execs.push(o); }
+  /** Verbindung Einstieg → Ausstieg (gestrichelt): { t0, p0, t1, p1, color } */
+  link(o) { this.links.push(o); }
+  /** Positions- oder Orderlinie mit Kästchen rechts (wie TradingView): { p, color, dash, tag, text, textBg, tagBg } */
+  posLine(o) { this.posLines.push(Object.assign({ color: '#2962ff', dash: 'dashed', tag: '', text: '', alpha: 1 }, o)); }
   /** Footprint-Kerzen: { bars: [{ i, t, o, h, l, c, cells }], rb, o } – über den Kerzen gezeichnet. */
   footprint(o) { this.footprints.push(o); }
   /** Senkrechte Linie zu einem Zeitpunkt (Termine wie CPI/FOMC): { t, color, dash, label, lc, width } */
@@ -111,6 +124,29 @@ export class OverlayPrimitive {
       for (const fp of sc.footprints) {
         try { ok = drawFootprint(ctx, fp, { xOf, yOf, spacing, hr, vr: vr2, W: bitmapSize.width, H: bitmapSize.height, i0, i1, dark: th.dark, bg: th.bg || (th.dark ? '#141413' : '#ffffff') }) && ok; } catch (e) { console.error('Footprint', e); }
       }
+      // Über dem Footprint: Rahmen (Speed of Tape, Volumen-Kerzen …) und Big-Trades-Blasen, sonst wären sie verdeckt
+      {
+        const lastIdx = bars.length - 1;
+        const step = tfMs(this.app.state.tf === '1M' ? '1W' : this.app.state.tf);
+        const idxOfTime = (t) => {
+          if (t == null) return null;
+          if (t <= bars[0].t) return 0;
+          const lastT = bars[lastIdx].t;
+          if (t >= lastT + step) return lastIdx + (t - lastT) / step;
+          return floorIndex(bars, t);
+        };
+        const xOfF = (i) => { const f = Math.floor(i); const x = ts.logicalToCoordinate(f); return x == null ? null : (x + (i - f) * spacing) * hr; };
+        const barW = Math.max(1, spacing * hr);
+        for (const bb of sc.barBoxes) {
+          if (!bb.stroke || bb.i < i0 || bb.i > i1) continue;
+          const x = xOfF(bb.i), y1 = yOf(bb.top), y2 = yOf(bb.bottom);
+          if (x == null || y1 == null || y2 == null) continue;
+          const w = Math.max(3 * hr, barW * (bb.wf || 1.1));
+          ctx.strokeStyle = bb.stroke; ctx.lineWidth = Math.max(1, 1.5 * hr);
+          ctx.strokeRect(x - w / 2, Math.min(y1, y2) - 2 * vr2, w, Math.abs(y2 - y1) + 4 * vr2);
+        }
+        drawBubbles(ctx, sc.bubbles, { idxOfTime, xOf: xOfF, yOf, i0, i1, hr, vr2 });
+      }
       if (!ok) {
         ctx.font = `${Math.round(11 * vr2)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'top';
@@ -196,6 +232,44 @@ export class OverlayPrimitive {
       ctx.lineJoin = 'round';
 
       if (layer === 'back') {
+        // Orderbuch-Heatmap (ATAS) ganz hinten, darüber das aktuelle Orderbuch am rechten Rand
+        for (const lq of sc.liqs) {
+          try { drawLiqHeat(ctx, lq, { bars, xOf, yOf, W, H, hr, vr2, vr, series, step, lastIdx }); } catch (e) { console.error('Orderbuch-Heatmap', e); }
+        }
+        for (const dm of sc.doms) {
+          try { drawDomBars(ctx, dm, { yOf, W, H, hr, vr2 }); } catch (e) { console.error('DOM', e); }
+        }
+        // Heatmaps (Gamma je Strike über die Zeit) ganz hinten
+        if (sc.heats.length) {
+          const fracH = (t) => {
+            if (t <= bars[0].t) return (t - bars[0].t) / step;
+            const lastT = bars[lastIdx].t;
+            if (t >= lastT) return lastIdx + (t - lastT) / step;
+            const i = floorIndex(bars, t), nx = bars[i + 1];
+            return i + (nx ? (t - bars[i].t) / (nx.t - bars[i].t) : 0);
+          };
+          for (const hm of sc.heats) {
+            try {
+              const shades = (hex) => { const m = /^#?([0-9a-f]{6})$/i.exec(hex || ''); const n = m ? parseInt(m[1], 16) : 0x888888; const r = n >> 16, g = (n >> 8) & 255, b = n & 255; return Array.from({ length: 21 }, (_, q) => `rgba(${r},${g},${b},${(q / 20 * hm.alpha).toFixed(3)})`); };
+              const P = shades(hm.pos), N = shades(hm.neg), vmax = hm.vmax || 1;
+              for (const col of hm.cols) {
+                const xa0 = xOf(fracH(col.t) - 0.5), xb0 = xOf(fracH(col.t1) - 0.5);
+                if (xa0 == null || xb0 == null || xb0 < 0 || xa0 > W) continue;
+                // auf ganze Pixel runden: Nachbarspalten stoßen genau aneinander (keine Streifen)
+                const xa = Math.round(xa0), w = Math.max(1, Math.round(xb0) - xa);
+                for (const [p0, p1, v] of col.cells) {
+                  const q = Math.min(20, Math.round(Math.pow(Math.min(1, Math.abs(v) / vmax), 0.7) * 20));
+                  if (q < 1) continue;
+                  const y0 = yOf(p1), y1 = yOf(p0);
+                  if (y0 == null || y1 == null || y1 < 0 || y0 > H) continue;
+                  ctx.fillStyle = v >= 0 ? P[q] : N[q];
+                  const ya = Math.round(y0);
+                  ctx.fillRect(xa, ya, w, Math.max(1, Math.round(y1) - ya));
+                }
+              }
+            } catch (e) { console.error('Heatmap', e); }
+          }
+        }
         // TPO (Market Profile) im Kerzenchart
         if (sc.tpos.length) {
           const fracIdx = (t) => {
@@ -334,8 +408,11 @@ export class OverlayPrimitive {
         }
         ctx.setLineDash([]);
         // horizontale Level
+        const edges = [];
         for (const lv of sc.levels) {
           const y = yOf(lv.p);
+          // wichtige Level außerhalb des Bildes: kleiner Hinweis am oberen/unteren Rand (z. B. „▲ Call Resistance 27.250 (+248)“)
+          if (lv.edge && y != null && (y < 0 || y > H)) edges.push({ up: y < 0, lv });
           if (y == null || y < -50 || y > H + 50) { continue; }
           const ia = idxOfTime(lv.from);
           let xa = lv.from == null || lv.from < bars[0].t ? 0 : xOf(ia);
@@ -358,24 +435,8 @@ export class OverlayPrimitive {
           }
         }
         ctx.setLineDash([]);
-        // Blasen (große Trades)
-        for (const bu of sc.bubbles) {
-          const i = idxOfTime(bu.t);
-          if (i == null || i < i0 || i > i1) continue;
-          const x = xOf(i), y = yOf(bu.p);
-          if (x == null || y == null) continue;
-          const r = bu.r * hr;
-          ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
-          ctx.fillStyle = bu.fill; ctx.fill();
-          if (bu.stroke) { ctx.strokeStyle = bu.stroke; ctx.lineWidth = Math.max(0.5, (bu.lw ?? 1)) * hr; ctx.stroke(); }
-          if (bu.text && r >= 10 * hr) {
-            const fz = Math.max(8, Math.min(12, (r / hr) * 0.55));
-            ctx.font = `700 ${Math.round(fz * vr2)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
-            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-            ctx.fillStyle = bu.tc || '#fff';
-            ctx.fillText(bu.text, x, y + 0.5 * vr2);
-          }
-        }
+        // Blasen (große Trades) – mit Footprint zeichnet sie die Footprint-Ebene darüber
+        if (!sc.footprints.length) drawBubbles(ctx, sc.bubbles, { idxOfTime, xOf, yOf, i0, i1, hr, vr2 });
         // Marker
         ctx.font = `600 ${Math.round(9 * vr2)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
         for (const m of sc.marks) {
@@ -411,8 +472,13 @@ export class OverlayPrimitive {
             ctx.fillText(m.text, x, up ? y + s + 2 * vr2 : y - s - 2 * vr2);
           }
         }
+        // Konto: Verbindungslinien, Ausführungs-Pfeile, Positions- und Orderlinien (wie TradingView)
+        if (sc.links.length || sc.execs.length || sc.posLines.length) {
+          try { this._drawTrades(ctx, sc, { xOf, yOf, idxOfTime, i0, i1, W, H, hr, vr2, bars, lastIdx, step }); } catch (e) { console.error('Trades', e); }
+        }
         // Beschriftungen ohne Überlappung
         this._drawLabels(ctx, labels, fontPx, W, H, vr2, hr);
+        if (edges.length) { try { this._drawEdges(ctx, edges, { W, H, hr, vr2, fontPx, last: bars[lastIdx].c, domW: sc.doms.length ? Math.min((+sc.doms[0].s?.domW || 140) * hr, W * 0.3) : 0 }); } catch (e) { console.error('Rand-Level', e); } }
         // Symbolname am letzten Preis (wie TradingView)
         if (this.app.state.symLabel !== false) {
           const last = bars[lastIdx], y = yOf(last.c);
@@ -429,6 +495,88 @@ export class OverlayPrimitive {
       }
       ctx.restore();
     });
+  }
+
+  _drawTrades(ctx, sc, env) {
+    const { xOf, yOf, idxOfTime, i0, i1, W, H, hr, vr2, bars, lastIdx, step } = env;
+    // genaue x-Position innerhalb der Kerze (Zeit der Ausführung)
+    const xAt = (t) => {
+      if (t < bars[0].t) return null;
+      const i = idxOfTime(t);
+      if (i == null) return null;
+      const f = Math.floor(i), nx = bars[f + 1];
+      const frac = f >= lastIdx ? (t - bars[lastIdx].t) / step : nx ? (t - bars[f].t) / (nx.t - bars[f].t) : 0;
+      return xOf(f + Math.max(0, Math.min(0.999, frac)) - 0.5);
+    };
+    ctx.save();
+    for (const l of sc.links) {
+      const xa = xAt(l.t0), xb = xAt(l.t1), ya = yOf(l.p0), yb = yOf(l.p1);
+      if (xa == null || xb == null || ya == null || yb == null || Math.max(xa, xb) < 0 || Math.min(xa, xb) > W) continue;
+      ctx.strokeStyle = l.color; ctx.globalAlpha = l.alpha ?? 0.8; ctx.lineWidth = Math.max(1, (l.width || 1) * hr);
+      ctx.setLineDash([4 * hr, 3 * hr]);
+      ctx.beginPath(); ctx.moveTo(xa, ya); ctx.lineTo(xb, yb); ctx.stroke();
+    }
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+    const fz = Math.round(10 * vr2);
+    ctx.font = `600 ${fz}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+    for (const e of sc.execs) {
+      const x0 = xAt(e.t), y = yOf(e.p);
+      if (x0 == null || y == null || x0 < -20 || x0 > W + 20) continue;
+      const x = Math.round(x0) + 0.5;
+      const hw = 5.5 * hr, hh = 6 * vr2, sw = 1.25 * hr, sl = 7 * vr2;
+      const dir = e.buy ? 1 : -1;   // Kauf: Pfeil zeigt von unten nach oben auf den Preis
+      ctx.fillStyle = e.color || (e.buy ? '#2962ff' : '#f23645');
+      ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = Math.max(1, 0.75 * hr);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + hw, y + dir * hh);
+      ctx.lineTo(x + sw, y + dir * hh);
+      ctx.lineTo(x + sw, y + dir * (hh + sl));
+      ctx.lineTo(x - sw, y + dir * (hh + sl));
+      ctx.lineTo(x - sw, y + dir * hh);
+      ctx.lineTo(x - hw, y + dir * hh);
+      ctx.closePath();
+      ctx.fill(); ctx.stroke();
+      if (e.text) {
+        ctx.textAlign = 'center'; ctx.textBaseline = e.buy ? 'top' : 'bottom';
+        ctx.fillText(e.text, x, y + dir * (hh + sl + 2 * vr2));
+      }
+    }
+    // Positions-/Orderlinien: Linie über die ganze Breite, rechts ein Kästchen [Menge | Text]
+    const used = [];
+    for (const pl of sc.posLines) {
+      const y0 = yOf(pl.p);
+      if (y0 == null || y0 < -20 || y0 > H + 20) continue;
+      const y = Math.round(y0) + 0.5;
+      ctx.globalAlpha = pl.alpha;
+      ctx.strokeStyle = pl.color; ctx.lineWidth = Math.max(1, (pl.width || 1) * hr);
+      ctx.setLineDash(pl.dash ? DASH[pl.dash].map(v => v * hr) : []);
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke(); ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.font = `600 ${Math.round(11 * vr2)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+      const pad = 5 * hr, bh = 18 * vr2;
+      const tw = pl.tag ? ctx.measureText(pl.tag).width + 2 * pad : 0;
+      const xw = pl.text ? ctx.measureText(pl.text).width + 2 * pad : 0;
+      let bx = W - (pl.right ?? 90) * hr - tw - xw;
+      let by = y - bh / 2;
+      while (used.some(u => Math.abs(u - by) < bh + 1)) by += bh + 2 * vr2;
+      used.push(by);
+      if (pl.tag) {
+        ctx.fillStyle = pl.tagBg || pl.color;
+        ctx.fillRect(bx, by, tw, bh);
+        ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(pl.tag, bx + tw / 2, by + bh / 2 + 0.5 * vr2);
+      }
+      if (pl.text) {
+        ctx.fillStyle = pl.textBg || 'rgba(19,23,34,.92)';
+        ctx.fillRect(bx + tw, by, xw, bh);
+        ctx.strokeStyle = pl.color; ctx.lineWidth = Math.max(1, hr);
+        ctx.strokeRect(bx + tw + 0.5, by + 0.5, xw - 1, bh - 1);
+        ctx.fillStyle = pl.textColor || '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(pl.text, bx + tw + xw / 2, by + bh / 2 + 0.5 * vr2);
+      }
+    }
+    ctx.restore();
   }
 
   _profile(ctx, pr, env) {
@@ -460,6 +608,31 @@ export class OverlayPrimitive {
       color: pr.color, vaColor: pr.vaColor, pocColor: pr.pocColor, buyColor: pr.buyColor, sellColor: pr.sellColor,
       pocLine: pr.pocLine, vaLines: pr.vaLines, lineColor: pr.lineColor, pocTo: pr.extendPoc ? W : null,
     }, { yOf, H, vr: vr2, hr });
+  }
+
+  /** Level außerhalb des sichtbaren Bereichs als kleine Marke am Rand, nächstes zuerst. */
+  _drawEdges(ctx, edges, { W, H, hr, vr2, fontPx, last, domW }) {
+    const dec = this.app.priceDec;
+    ctx.font = `600 ${fontPx}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    const padX = 6 * hr, h = fontPx + 8 * vr2, gap = 4 * vr2;
+    const right = W - domW - 8 * hr;
+    for (const up of [true, false]) {
+      const list = edges.filter(e => e.up === up).sort((a, b) => Math.abs(a.lv.p - last) - Math.abs(b.lv.p - last)).slice(0, 3);
+      list.forEach((e, k) => {
+        const d = e.lv.p - last;
+        const name = typeof e.lv.edge === 'string' ? e.lv.edge : (e.lv.label || '');
+        const txt = `${up ? '▲' : '▼'} ${name} ${this.app.fmt(e.lv.p, dec)} (${d >= 0 ? '+' : '−'}${this.app.fmt(Math.abs(d), dec)})`;
+        const w = ctx.measureText(txt).width + padX * 2;
+        const x = Math.max(4 * hr, right - w);
+        const y = up ? 6 * vr2 + k * (h + gap) : H - 6 * vr2 - h - k * (h + gap);
+        const col = e.lv.lc || e.lv.color;
+        ctx.globalAlpha = 0.88; ctx.fillStyle = this.app.theme.dark ? '#0b0b10' : '#ffffff';
+        ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, 4 * hr) : ctx.rect(x, y, w, h); ctx.fill();
+        ctx.globalAlpha = 1; ctx.strokeStyle = col; ctx.lineWidth = Math.max(1, hr); ctx.stroke();
+        ctx.fillStyle = col; ctx.fillText(txt, x + padX, y + h / 2);
+      });
+    }
   }
 
   _drawLabels(ctx, labels, fontPx, W, H, vr2, hr) {
@@ -505,6 +678,27 @@ export class OverlayPrimitive {
       }
       ctx.fillStyle = l.color;
       ctx.fillText(l.text, x, l.y);
+    }
+  }
+}
+
+/** Blasen der großen Trades (Big Trades) zeichnen – Bitmap-Koordinaten. */
+function drawBubbles(ctx, bubbles, { idxOfTime, xOf, yOf, i0, i1, hr, vr2 }) {
+  for (const bu of bubbles) {
+    const i = idxOfTime(bu.t);
+    if (i == null || i < i0 || i > i1) continue;
+    const x = xOf(i), y = yOf(bu.p);
+    if (x == null || y == null) continue;
+    const r = bu.r * hr;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = bu.fill; ctx.fill();
+    if (bu.stroke) { ctx.strokeStyle = bu.stroke; ctx.lineWidth = Math.max(0.5, (bu.lw ?? 1)) * hr; ctx.stroke(); }
+    if (bu.text && r >= 10 * hr) {
+      const fz = Math.max(8, Math.min(12, (r / hr) * 0.55));
+      ctx.font = `700 ${Math.round(fz * vr2)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = bu.tc || '#fff';
+      ctx.fillText(bu.text, x, y + 0.5 * vr2);
     }
   }
 }
