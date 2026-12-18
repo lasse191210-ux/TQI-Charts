@@ -5,7 +5,8 @@ import { APP } from './config.js';
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__installEvt = e; window.tqi?.ui?.renderInstall?.(); });
 window.addEventListener('appinstalled', () => { window.__installEvt = null; window.tqi?.ui?.renderInstall?.(); window.tqi?.ui?.toast?.('TQI Charts ist installiert – du findest die App im Startmenü bzw. auf dem Desktop.', 'info', 6000); });
 
-// Mehrere Charts: ?multi=4 baut die Layout-Seite, jede Zelle lädt ?slot=N&embed=1 (eigener Speicher je Zelle)
+// Mehrere Charts: ?multi=4 baut die Layout-Seite, jede Zelle lädt ?slot=N&embed=1 (eigener Speicher je Zelle).
+// ?slot=10 … 20 ohne embed = eigenes Fenster mit eigenen Einstellungen und Zeichnungen.
 const q = new URLSearchParams(location.search);
 const multi = q.get('multi');
 if (multi && window.top === window) {
@@ -19,13 +20,20 @@ if (multi && window.top === window) {
   if (q.get('embed') === '1') document.body.classList.add('embed');
   import('./tapeview.js').then(m => { window.tqiTape = m.hostTape(document.getElementById('app')); });
 } else {
-  const slot = Math.max(1, Math.min(9, +q.get('slot') || 1));
+  const slot = Math.max(1, Math.min(20, +q.get('slot') || 1));
   // erste Öffnung einer Zelle: Vorlage, Zeiteinheit und Symbol aus der Adresse (z. B. Orderflow-Layout)
   APP.init = { tpl: q.get('tpl'), tf: q.get('tf'), market: q.get('m'), base: q.get('b') };
   APP.slot = slot;
   APP.embed = q.get('embed') === '1' && window.parent !== window;
   if (slot > 1) APP.key = APP.key + ':s' + slot;
   if (APP.embed) document.body.classList.add('embed');
+  // eigene Fenster (Slot 10 … 20): „offen“-Zeichen, damit „Neues Fenster“ einen freien Speicher wählt
+  if (slot >= 10 && !APP.embed) {
+    const alive = 'tqi-charts:alive:s' + slot;
+    const beat = () => { try { localStorage.setItem(alive, String(Date.now())); } catch { /* Speicher voll */ } };
+    beat(); setInterval(beat, 4000);
+    window.addEventListener('pagehide', () => { try { localStorage.removeItem(alive); } catch { /* egal */ } });
+  }
   const app = new App(document.getElementById('app'));
   window.tqi = app;
   app.init().then(() => { if (APP.embed) import('./multi.js').then(m => m.linkSlot(app, slot)); }).catch((e) => {

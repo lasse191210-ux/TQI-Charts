@@ -9,7 +9,7 @@ const FILE = 'tqi-charts-sync.json';
 const DESC = 'TQI Charts Sync (privat)';
 const API = 'https://api.github.com';
 const SECRET = new Set(['tqi-charts:trader-keys', 'tqi-charts:push', CFG]);
-const isSynced = (k) => !SECRET.has(k) && (k === 'tqi-charts:v1' || /^tqi-charts:v1:s\d$/.test(k) || k.startsWith('tqi-charts:draw:') || k === 'tqi-charts:journal-notes' || k === 'tqi-charts:journal-plans' || k === 'tqi-charts:multi');
+const isSynced = (k) => !SECRET.has(k) && (k === 'tqi-charts:v1' || /^tqi-charts:v1:s\d+$/.test(k) || k.startsWith('tqi-charts:draw:') || k === 'tqi-charts:journal-notes' || k === 'tqi-charts:journal-plans' || k === 'tqi-charts:multi');
 /** Inhalt-Prüfsumme (Schlüssel sortiert), damit unveränderte Stände nicht hin und her geladen werden. */
 function stable(x) {
   if (Array.isArray(x)) return '[' + x.map(stable).join(',') + ']';

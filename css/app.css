@@ -606,7 +606,8 @@ body.multi-host { margin: 0; height: 100vh; display: flex; flex-direction: colum
 .mh-bar .tb svg { width: 22px; height: 22px; }
 .mh-bar .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
 .mh-bar .grow { flex: 1; }
-.mh-bar .chk { margin: 0 6px; }
+.mh-bar .chk { margin: 0 6px; white-space: nowrap; flex: none; }
+.mh-bar .tb span { white-space: nowrap; }
 .mh-grid { flex: 1; min-height: 0; display: grid; gap: 3px; background: var(--border); }
 .mh-grid.lay-2h { grid-template-columns: 1fr 1fr; }
 .mh-grid.lay-2v { grid-template-rows: 1fr 1fr; }

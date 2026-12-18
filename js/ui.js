@@ -7,7 +7,7 @@ import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { APP, COINS, COIN_NAME, TEMPLATES, CANDLE_STYLES } from './config.js';
 import { ALERT_CONDS } from './alerts.js';
 import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE } from './levelalerts.js';
-import { LAYOUTS, layIcon } from './multi.js';
+import { LAYOUTS, layIcon, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
 import { TIMEFRAMES, fmtPrice, fmtPct, fmtCompact, fmtTime, fmtDateTime, tzOffsetLabel, escapeHtml as esc, nf, deepClone, mergeDefaults, niceStep, periodStart, cssColor, splitColor, joinColor, mixHex, SESSION_MODES } from './util.js';
 
@@ -54,8 +54,19 @@ export class UI {
     $('#installBtn').onclick = () => this.installApp();
     $('#layoutBtn').innerHTML = layIcon('4');
     $('#layoutBtn').onclick = (e) => {
-      const box = el(`<div class="menu">${LAYOUTS.map(([k, l]) => `<div class="mi act" data-lay="${k}">${layIcon(k)}<span>${l}</span></div>`).join('')}<div class="msep"></div><div class="mi muted"><span>Jede Zelle hat eigene Zeiteinheit und Indikatoren. Fadenkreuz gekoppelt.</span></div></div>`);
-      box.onclick = (ev) => { const it = ev.target.closest('[data-lay]'); if (it) location.href = '?multi=' + it.dataset.lay; };
+      const box = el(`<div class="menu">${LAYOUTS.map(([k, l]) => `<div class="mi act" data-lay="${k}">${layIcon(k)}<span>${l}</span></div>`).join('')}<div class="msep"></div><div class="mi act" data-newwin="1" title="Öffnet TQI Charts in einem weiteren Fenster mit eigenem Speicher">${ICON.plus}<span>Neues Fenster (eigene Einstellungen und Zeichnungen)</span></div><div class="msep"></div><div class="mi muted"><span>Jede Zelle hat eigene Zeiteinheit, Indikatoren und Zeichnungen (im Layout koppelbar). Fadenkreuz gekoppelt.</span></div></div>`);
+      box.onclick = (ev) => {
+        if (ev.target.closest('[data-newwin]')) {
+          // Fenster-Speicher 10 … 20 (Layout-Zellen nutzen 1 … 7): der erste, dessen Fenster gerade nicht offen ist.
+          // Ein geschlossenes Fenster kommt so mit seinen Einstellungen und Zeichnungen wieder.
+          const isOpen = (k) => Date.now() - (+localStorage.getItem('tqi-charts:alive:s' + k) || 0) < 90000;
+          let n = 10; while (n < 20 && isOpen(n)) n++;
+          try { localStorage.setItem('tqi-charts:alive:s' + n, String(Date.now())); } catch { /* Speicher voll */ }
+          openOnOtherScreen(location.origin + location.pathname + '?slot=' + n, 'tqi-win-' + n).then(r => { if (!r.ok) this.toast('Fenster blockiert – Pop-ups für diese Seite erlauben', 'error'); });
+          this.closePop?.(); return;
+        }
+        const it = ev.target.closest('[data-lay]'); if (it) location.href = '?multi=' + it.dataset.lay;
+      };
       this.pop(e.currentTarget, box);
     };
     $('#replayBtn').innerHTML = `${ICON.replay}<span>Replay</span>`;
@@ -890,7 +901,8 @@ export class UI {
       chgAbs = last.c - open; chg = chgAbs / open * 100;
     }
     const px = last ? a.fmt(last.c) : '–';
-    document.title = last ? `${m.ticker(st.base)} ${px} · TQI Charts` : 'TQI Charts';
+    const win = APP.slot >= 10 ? `Fenster ${APP.slot - 8} · ` : '';
+    document.title = win + (last ? `${m.ticker(st.base)} ${px} · TQI Charts` : 'TQI Charts');
     const mh = $('#mhead');
     const key = `${st.market}|${st.base}`;
     if (mh && mh.dataset.key === key && $('.mh-px', mh)) {

@@ -1,11 +1,13 @@
 // Zeichenwerkzeuge wie in TradingView: Trendlinie, Strahl, horizontale Linie/Strahl, vertikale Linie,
-// Rechteck, Fibonacci, Preisspanne (Messen), Text, Long-/Short-Position. Speicherung je Coin im Browser.
+// Rechteck, Fibonacci, Preisspanne (Messen), Text, Long-/Short-Position. Speicherung je Coin im Browser,
+// getrennt je Fenster bzw. Zelle (Haupt-Chart = Slot 1); im Mehrfach-Layout auf Wunsch gekoppelt („Zeichnungen koppeln“).
 import { storage, floorIndex, tfMs, fmtPct, fmtDateTime, rgba, uid, nf, fmtCompact, lowerBound, niceStep, cssColor, splitColor, joinColor } from '../util.js';
 import { rangeProfile, autoRows } from '../calc/vprofile.js';
 import { valueArea } from '../calc/profile.js';
 import { drawProfile } from './vpdraw.js';
 import { letterOf } from './tpo.js';
 import { ALERT_CONDS } from '../alerts.js';
+import { APP } from '../config.js';
 
 export const TOOLS = [
   ['cursor', 'Kreuz'], ['trend', 'Trendlinie'], ['ray', 'Strahl'], ['hline', 'Horizontale Linie'], ['hray', 'Horizontaler Strahl'],
@@ -70,8 +72,19 @@ export class Drawings {
     });
   }
 
-  get key() { return 'tqi-charts:draw:' + this.app.state.base; }
-  load() { this.items = storage.get(this.key, []).filter(x => x && x.type && Array.isArray(x.pts)); this.sel = null; this.pending = null; this._changed(false); this.app.recordHistory?.(); }
+  /** Gemeinsamer Speicher (Haupt-Chart und gekoppelte Zellen). */
+  get sharedKey() { return 'tqi-charts:draw:' + this.app.state.base; }
+  /** Eigene Zeichnungen je Fenster/Zelle; gekoppelt nur, wenn im Layout „Zeichnungen koppeln“ an ist. */
+  get key() {
+    const linked = APP.embed && !!(storage.get('tqi-charts:multi', {}) || {}).draw;
+    return APP.slot > 1 && !linked ? 'tqi-charts:draw:s' + APP.slot + ':' + this.app.state.base : this.sharedKey;
+  }
+  load() {
+    let list = storage.get(this.key, null);
+    // erste Öffnung eines eigenen Fensters/einer Zelle: bisherige Zeichnungen dieses Coins einmal übernehmen, danach getrennt
+    if (list == null && this.key !== this.sharedKey) { list = storage.get(this.sharedKey, []); if (list.length) storage.set(this.key, list); }
+    this.items = (list || []).filter(x => x && x.type && Array.isArray(x.pts)); this.sel = null; this.pending = null; this._changed(false); this.app.recordHistory?.();
+  }
   save() { storage.set(this.key, this.items); this.app.sync?.dirty(); }
   clearAll() { this.items = []; this.sel = null; this._changed(); }
   remove(it) { this.items = this.items.filter(x => x !== it); if (this.sel === it) this.sel = null; this._changed(); }

@@ -1,6 +1,7 @@
 // Mehrere Charts (wie TradingView-Layouts): 2 nebeneinander, 2 übereinander oder 4. Jede Zelle ist ein eigenes
 // TQI Charts (Rahmen) mit eigener Zeiteinheit und eigenen Indikatoren. Zelle 1 = dein normaler Chart.
 // Fadenkreuz und auf Wunsch Symbol werden zwischen den Zellen gekoppelt (postMessage über diese Seite).
+// Zeichnungen sind je Zelle getrennt; „Zeichnungen koppeln“ legt sie wieder in einen gemeinsamen Speicher je Coin.
 import { ICON } from './icons.js';
 import { storage } from './util.js';
 
@@ -37,7 +38,7 @@ const KEY = 'tqi-charts:multi';
 
 export function hostMulti(lay) {
   const L = LAYOUTS.find(x => x[0] === lay) || LAYOUTS[3];
-  const cfg = { xhair: true, sym: false, ...(storage.get(KEY, {}) || {}), lay: L[0] };
+  const cfg = { xhair: true, sym: false, draw: false, ...(storage.get(KEY, {}) || {}), lay: L[0] };
   storage.set(KEY, cfg);
   const isOf = L[0] === 'of' || L[0] === 'of4';
   const n = L[0] === '3' || L[0] === 'of' ? 3 : L[2] * L[3];
@@ -56,6 +57,7 @@ export function hostMulti(lay) {
       <span class="sep"></span>
       <label class="chk"><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz koppeln</span></label>
       <label class="chk"><input type="checkbox" data-c="sym" ${cfg.sym ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
+      <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin."><input type="checkbox" data-c="draw" ${cfg.draw ? 'checked' : ''}><i></i><span>Zeichnungen koppeln</span></label>
       <div class="grow"></div>
       <span class="muted" id="mhMsg" style="font-size:12px"></span>
       <button class="tb ws" id="mhOpt" title="TQI Terminal (Options) auf dem anderen Bildschirm öffnen">${ICON.grid}<span>Options auf 2. Bildschirm</span></button>
@@ -68,7 +70,11 @@ export function hostMulti(lay) {
     m.textContent = !r.ok ? 'Fenster blockiert – Pop-ups für diese Seite erlauben' : r.placed ? '' : 'Tipp: Fenster mit Win + Umschalt + Pfeil auf den anderen Bildschirm schieben';
   };
   document.querySelectorAll('[data-lay]').forEach(b => b.onclick = () => { location.search = '?multi=' + b.dataset.lay; });
-  document.querySelectorAll('[data-c]').forEach(b => b.onchange = () => { cfg[b.dataset.c] = b.checked; storage.set(KEY, cfg); });
+  document.querySelectorAll('[data-c]').forEach(b => b.onchange = () => {
+    cfg[b.dataset.c] = b.checked; storage.set(KEY, cfg);
+    // Zeichnungen getrennt/gekoppelt: Zellen neu laden, damit sie den passenden Speicher lesen
+    if (b.dataset.c === 'draw') for (const f of frames()) f.contentWindow?.location.reload();
+  });
   const frames = () => [...document.querySelectorAll('.mh-cell iframe')];
   // Desktop-Ansicht auch in schmalen Zellen: Rahmen breiter rendern und verkleinern
   const fit = () => {
