@@ -12,6 +12,7 @@ export const COINS = [
   ['ARB', 'Arbitrum'], ['OP', 'Optimism'], ['PEPE', 'Pepe'], ['WIF', 'dogwifhat'], ['ENA', 'Ethena'], ['AAVE', 'Aave'],
   ['UNI', 'Uniswap'], ['INJ', 'Injective'], ['TIA', 'Celestia'], ['SEI', 'Sei'], ['FET', 'Fetch.ai'], ['ETC', 'Ethereum Classic'],
   ['FIL', 'Filecoin'], ['ATOM', 'Cosmos'], ['XLM', 'Stellar'], ['HBAR', 'Hedera'], ['ONDO', 'Ondo'], ['TAO', 'Bittensor'],
+  ['ZEC', 'Zcash'], ['PAXG', 'PAX Gold'],
 ];
 if (ATAS_INFO) {
   const fut = { NQ: 'E-mini Nasdaq-100', MNQ: 'Micro E-mini Nasdaq-100', ES: 'E-mini S&P 500', MES: 'Micro E-mini S&P 500', YM: 'E-mini Dow', RTY: 'E-mini Russell 2000', CL: 'Crude Oil', GC: 'Gold' };
