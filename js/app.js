@@ -1,6 +1,6 @@
 // TQI Charts – Hauptsteuerung: Chart, Daten, Indikatoren, Live-Updates.
 import { createChart, CandlestickSeries, BarSeries, LineSeries, AreaSeries, HistogramSeries, CrosshairMode, LineStyle, PriceScaleMode } from './vendor/lightweight-charts.esm.js';
-import { APP, TEMPLATES, DEFAULT_STATE, THEMES, CANDLE_STYLES, LOW_CORR } from './config.js';
+import { APP, TEMPLATES, DEFAULT_STATE, THEMES, CANDLE_STYLES, LOW_CORR_STEPS } from './config.js';
 import { MARKETS, fetchBars, watchAtas, ATAS_INFO } from './exchanges.js';
 import { DataHub } from './datafeed.js';
 import { TYPES, BT_AUTO } from './indicators.js';
@@ -121,7 +121,7 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.favLowCorr = 1; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; return; }
     if ((saved.tplV || 0) < 2) {
       // Standard-Vorlage = Einstellung vom PC (26.11.). War sie aus Versehen in „Nur Key Levels“ (2. Vorlage) gebaut,
       // wird sie von dort 1:1 in die Standard-Vorlage verschoben und „Nur Key Levels“ wieder auf Werkseinstellung gesetzt.
@@ -199,11 +199,13 @@ export class App {
       st.tpo = { ...st.tpo, colors: 'mono' };
       st.colorsV = 2;
     }
-    if (!saved.favLowCorr) {
-      // Coins mit wenig BTC-Korrelation (config LOW_CORR) einmal ans Ende der Watchlist, ohne Doppelte; nicht im ATAS-Modus
-      const wl = Array.isArray(st.watchlist) ? st.watchlist : [];
-      if (!MARKETS[st.market]?.local) st.watchlist = [...wl, ...LOW_CORR.filter(b => !wl.includes(b))];
-      st.favLowCorr = 1;
+    const favV = saved.favLowCorr || 0, favTo = LOW_CORR_STEPS.at(-1)[0];
+    if (favV < favTo) {
+      // Coins mit wenig BTC-Korrelation je Stufe einmal ans Ende der Watchlist, ohne Doppelte; nicht im ATAS-Modus.
+      // Nur neue Stufen: was der Nutzer danach gelöscht hat, kommt nicht wieder.
+      let wl = Array.isArray(st.watchlist) ? st.watchlist : [];
+      if (!MARKETS[st.market]?.local) for (const [v, list] of LOW_CORR_STEPS) if (v > favV) wl = [...wl, ...list.filter(b => !wl.includes(b))];
+      st.watchlist = wl; st.favLowCorr = favTo;
     }
   }
 

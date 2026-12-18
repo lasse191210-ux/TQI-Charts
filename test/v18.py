@@ -91,7 +91,7 @@ def main():
     srv.shutdown()
 
     ok = {
-        'watchlist': R['watchlist'] == ['BTC', 'ETH', 'SOL', 'HYPE', 'ZEC', 'NEAR', 'ENA', 'TRX', 'PAXG'] and R['watchSaved'] == 1,
+        'watchlist': R['watchlist'] == ['BTC', 'ETH', 'SOL', 'HYPE', 'ZEC', 'NEAR', 'ENA', 'TRX', 'PAXG', 'ALGO'] and R['watchSaved'] == 2,
         'cells': [c.split('&')[0] for c in R['cells']] == ['slot=1', 'slot=2'],
         'copy_once': R['cell_start'] == [1, 1],
         'separate': R['cell_after_draw_in_2'] == [1, 2] and R['main_after_draw_in_2'] == 1,
