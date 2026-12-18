@@ -976,10 +976,10 @@ export class UI {
     const head = $('#rhead'), body = $('#rbody');
     $('#traderBtn')?.classList.toggle('on', !!a.trader?.open);
     if (p === 'watch') {
-      head.innerHTML = `<b>Watchlist</b><span class="muted">${a.market.label}</span><div class="grow"></div><button class="tb icon" id="wlAdd" title="Symbol hinzufügen">${ICON.plus}</button>`;
+      head.innerHTML = `<b>Watchlist</b><span class="muted">${ATAS_INFO && a.market.local ? `${esc(ATAS_INFO.symbol)} über ATAS · Coins über Binance` : a.market.label}</span><div class="grow"></div><button class="tb icon" id="wlAdd" title="Symbol hinzufügen">${ICON.plus}</button>`;
       body.innerHTML = `<div class="wl-head"><span>Symbol</span><span>Letzter</span><span>Änd. %</span></div>` + st.watchlist.map(b => `
-        <div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${b}">
-          <span class="wl-sym">${coinBadge(b, 18)}<b>${esc(a.market.ticker(b))}</b></span>
+        <div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${b}" data-m="${this.wlMarket(b)}">
+          <span class="wl-sym">${coinBadge(b, 18)}<b>${esc(MARKETS[this.wlMarket(b)].ticker(b))}</b></span>
           <span class="wl-px">${this.wl.get(b)?.last != null ? a.fmt(this.wl.get(b).last, undefined) : '…'}</span>
           <span class="wl-ch ${(this.wl.get(b)?.chg ?? 0) >= 0 ? 'up' : 'dn'}">${this.wl.get(b) ? fmtPct(this.wl.get(b).chg) : ''}</span>
           <button class="wl-x" data-rm="${b}" title="Entfernen">${ICON.close}</button>
@@ -987,7 +987,7 @@ export class UI {
       $('#wlAdd').onclick = () => this.openSymbolDialog(true);
       $$('.wl-row', body).forEach(r => r.onclick = (e) => {
         if (e.target.closest('[data-rm]')) { a.setState({ watchlist: st.watchlist.filter(x => x !== r.dataset.base) }, { render: false }); this.renderRight(); return; }
-        a.setSymbol(r.dataset.base);
+        a.setSymbol(r.dataset.base, r.dataset.m);
       });
       this.loadWatchlist();
     } else if (p === 'tape' && a.market.local && a.atasUi) {
@@ -1013,13 +1013,25 @@ export class UI {
     this.reconnectDom();
   }
 
+  /**
+   * Markt eines Watchlist-Eintrags. Im lokalen Terminal stehen NQ (ATAS) und Coins in einer Liste: NQ öffnet über ATAS,
+   * Coins über Binance Perp, solange der Chart auf NQ steht; sonst bleibt der Markt des Charts.
+   */
+  wlMarket(b) {
+    const cur = this.app.state.market;
+    const loc = ATAS_INFO && Object.values(MARKETS).find(m => m.local);
+    if (loc && b === ATAS_INFO.symbol) return loc.id;
+    if (MARKETS[cur]?.local) return MARKETS['binance-perp'] ? 'binance-perp' : cur;
+    return cur;
+  }
+
   async loadWatchlist() {
     const a = this.app, st = a.state;
     if (!(st.rightOpen && st.rightPanel === 'watch') && !this._mWatch) return;
     if (document.visibilityState !== 'visible') return;
-    const m = a.market;
-    if (!m.ad.fetchTicker) return;
     await Promise.allSettled(st.watchlist.map(async (b) => {
+      const m = MARKETS[this.wlMarket(b)];
+      if (!m?.ad?.fetchTicker) return;
       try { const t = await m.ad.fetchTicker(m.inst(b)); this.wl.set(b, t); } catch { /* nicht auf dieser Börse */ }
     }));
     for (const r of $$('.wl-row')) {
@@ -1147,8 +1159,8 @@ export class UI {
       const p = $('#mPanel', body);
       this._mWatch = k === 'watch'; this._mDom = k === 'dom';
       if (k === 'watch') {
-        p.innerHTML = st.watchlist.map(b => `<div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${b}"><span class="wl-sym">${coinBadge(b, 20)}<b>${esc(a.market.ticker(b))}</b></span><span class="wl-px">${this.wl.get(b) ? fmtPrice(this.wl.get(b).last) : '…'}</span><span class="wl-ch ${(this.wl.get(b)?.chg ?? 0) >= 0 ? 'up' : 'dn'}">${this.wl.get(b) ? fmtPct(this.wl.get(b).chg) : ''}</span></div>`).join('');
-        $$('.wl-row', p).forEach(r => r.onclick = () => { close(); a.setSymbol(r.dataset.base); });
+        p.innerHTML = st.watchlist.map(b => `<div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${b}" data-m="${this.wlMarket(b)}"><span class="wl-sym">${coinBadge(b, 20)}<b>${esc(MARKETS[this.wlMarket(b)].ticker(b))}</b></span><span class="wl-px">${this.wl.get(b) ? fmtPrice(this.wl.get(b).last) : '…'}</span><span class="wl-ch ${(this.wl.get(b)?.chg ?? 0) >= 0 ? 'up' : 'dn'}">${this.wl.get(b) ? fmtPct(this.wl.get(b).chg) : ''}</span></div>`).join('');
+        $$('.wl-row', p).forEach(r => r.onclick = () => { close(); a.setSymbol(r.dataset.base, r.dataset.m); });
         this.loadWatchlist();
       } else if (k === 'tape') {
         p.innerHTML = `<div class="tp-head"><span>Zeit</span><span>Preis</span><span>Größe $</span></div><div id="mTape" class="tape"></div>`;
@@ -1236,6 +1248,8 @@ export class UI {
     const cur = st.template;
     const isUser = user.some(t => t.id === cur);
     const box = el(`<div class="menu wide">
+      <div class="mi lay" data-act="symmem" title="An: jedes Symbol merkt sich seine eigene Vorlage, Indikatoren und Chart-Art (z. B. NQ nur das Wichtigste, HYPE oder BTC eigene). Aus: alle Symbole teilen einen Satz."><span><b>Eigene Indikatoren je Symbol</b></span><small class="muted">${st.symMem !== false ? 'gilt jetzt für ' + esc(a.market.ticker(st.base)) : 'aus – alle Symbole gleich'}</small><i class="sw-t ${st.symMem !== false ? 'on' : ''}"></i></div>
+      <div class="msep">Vorlagen</div>
       ${Object.entries(TEMPLATES).map(([k, t]) => `<div class="mi tpl ${cur === k ? 'on' : ''}" data-tpl="${k}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></div>`).join('')}
       ${user.length ? '<div class="msep">Meine Vorlagen</div>' + user.map(t => `<div class="mi tpl ${cur === t.id ? 'on' : ''}" data-tpl="${t.id}"><b>${esc(t.name)}</b><small>${t.list.length} Indikatoren${t.chart === 'tpo' ? ' · TPO-Chart' : ''}</small><button class="tb icon del" data-deltpl="${t.id}" title="Vorlage löschen">${ICON.trash}</button></div>`).join('') : ''}
       <div class="msep">Einstellungen bleiben beim Wechseln erhalten</div>
@@ -1252,6 +1266,11 @@ export class UI {
       const act = e.target.closest('[data-act]');
       if (act) {
         done();
+        if (act.dataset.act === 'symmem') {
+          st.symMem = st.symMem === false;
+          a._save();
+          this.toast(st.symMem ? 'Eigene Indikatoren je Symbol: an – jedes Symbol merkt sich ab jetzt seinen Satz' : 'Aus: alle Symbole teilen einen Indikator-Satz', 'info', 3200);
+        }
         if (act.dataset.act === 'save') { const n = prompt('Name der Vorlage', 'Meine Vorlage'); if (n != null) { a.saveUserTemplate(n.trim() || 'Meine Vorlage'); this.toast('Vorlage gespeichert: ' + (n.trim() || 'Meine Vorlage'), 'info', 2200); } }
         if (act.dataset.act === 'over') { a.saveUserTemplate(null, cur); this.toast('Vorlage aktualisiert', 'info', 1800); }
         if (act.dataset.act === 'copy') this.openCopyTemplate();

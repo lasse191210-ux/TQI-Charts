@@ -121,7 +121,7 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
     if ((saved.tplV || 0) < 2) {
       // Standard-Vorlage = Einstellung vom PC (26.11.). War sie aus Versehen in „Nur Key Levels“ (2. Vorlage) gebaut,
       // wird sie von dort 1:1 in die Standard-Vorlage verschoben und „Nur Key Levels“ wieder auf Werkseinstellung gesetzt.
@@ -206,6 +206,14 @@ export class App {
       let wl = Array.isArray(st.watchlist) ? st.watchlist : [];
       if (!MARKETS[st.market]?.local) for (const [v, list] of LOW_CORR_STEPS) if (v > favV) wl = [...wl, ...list.filter(b => !wl.includes(b))];
       st.watchlist = wl; st.favLowCorr = favTo;
+    }
+    // Lokales Terminal (ATAS, NQ): die Coins mit wenig BTC-Korrelation einmal nachtragen – sie öffnen auf Binance Perp
+    if (!saved.favLowCorrAtas) {
+      if (MARKETS[st.market]?.local || ATAS_INFO) {
+        const wl = Array.isArray(st.watchlist) ? st.watchlist : [];
+        st.watchlist = [...wl, ...LOW_CORR_STEPS.flatMap(([, l]) => l).filter((b, i, all) => all.indexOf(b) === i && !wl.includes(b))];
+      }
+      st.favLowCorrAtas = 1;
     }
   }
 
@@ -508,6 +516,7 @@ export class App {
       }
       this.ui.toast(`${this.market.ticker(base)} auf ${this.market.label} nicht verfügbar (${e.message || e}).${good ? ' Zurück zu ' + MARKETS[good.market].ticker(good.base) + '.' : ''}`, 'error', 7000);
       if (good && (good.market !== mk || good.base !== base || good.tf !== tf)) {
+        this._swapSymbolSet(good.base, good.market); // Indikatoren des vorherigen Symbols zurückholen
         Object.assign(this.state, good); this._save(); this.ui.renderAll();
         return this.loadSymbol();
       }
@@ -1314,7 +1323,46 @@ export class App {
   }
 
   // ---------------------------------------------------------------- Symbol / Zeiteinheit
+  /** Schlüssel für „Eigene Indikatoren je Symbol“: NQ & Co. über ATAS getrennt von den Coins (gleicher Name möglich). */
+  _symKind(market) { return String(market || '').startsWith('atas') ? 'fut' : 'coin'; }
+  /**
+   * Eigene Indikatoren je Symbol (Standard an, abschaltbar im Vorlagen-Menü): beim Wechsel den Satz (Vorlage + Indikatoren
+   * mit Einstellungen) des alten Symbols merken und den des neuen laden. Ein Symbol ohne eigenen Satz übernimmt beim ersten
+   * Mal den aktuellen Satz, wenn es dieselbe Art ist (Coin → Coin); bei einer anderen Art (Coin ↔ NQ über ATAS) den zuletzt
+   * benutzten Satz dieser Art, sonst deren Standard-Vorlage. Gibt true zurück, wenn der Satz gewechselt wurde.
+   */
+  _swapSymbolSet(base, market) {
+    const st = this.state;
+    if (st.symMem === false || !base) return false;
+    const kOld = this._symKind(st.market), kNew = this._symKind(market || st.market);
+    const keyOld = kOld + ':' + st.base, keyNew = kNew + ':' + base;
+    if (keyOld === keyNew) return false;
+    const per = st.perSym = { ...(st.perSym || {}) };
+    per[keyOld] = { tpl: st.template, ind: U.deepClone(st.indicators || []), ct: st.chartType, k: kOld, t: Date.now() };
+    let next = per[keyNew];
+    if (!next) {
+      if (kNew === kOld) return false; // gleiche Art: aktueller Satz gilt erst einmal auch für das neue Symbol
+      next = Object.values(per).filter(v => v && v.k === kNew).sort((a, b) => b.t - a.t)[0];
+      if (!next) {
+        const key = kNew === 'fut' && TEMPLATES.nq ? 'nq' : 'bild';
+        next = { tpl: key, ind: st.tplState?.[key] || this.templateIndicators(key) };
+      }
+    }
+    const fix = (list) => (list || []).filter(x => TYPES[x.type]).map(x => ({ ...x, uid: x.uid || U.uid(), s: U.mergeDefaults(TYPES[x.type].defaults, x.s) }));
+    for (const uid of [...this.panes.keys()]) this.removePane(uid);
+    if (next.tpl !== undefined) st.template = next.tpl;
+    st.indicators = fix(U.deepClone(next.ind));
+    // Chart-Art des Symbols (z. B. Coins als TPO, NQ als Kerzen); TPO nutzt seine Buchstaben-Periode als Zeiteinheit
+    const ct = next.ct;
+    if (ct && ct !== st.chartType) {
+      if (ct === 'tpo') { st.lastType = st.chartType; st.lastTf = st.tf; st.chartType = 'tpo'; if (st.tpo?.block) st.tf = st.tpo.block; }
+      else if (st.chartType === 'tpo') { st.chartType = ct; if (st.lastTf) st.tf = st.lastTf; }
+      else st.chartType = ct;
+    }
+    return true;
+  }
   setSymbol(base, market) {
+    this._swapSymbolSet(base, market);
     const patch = { base };
     if (market) patch.market = market;
     this.setState(patch, { reload: true });

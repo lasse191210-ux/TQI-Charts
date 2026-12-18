@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.8.0', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.0', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -146,6 +146,10 @@ export const DEFAULT_STATE = {
   theme: 'light', candles: 'auto', tz: 'local', sessionOffsetMin: 0,
   session: { mode: 'utc', start: '02:00', end: '22:00', tz: 'Europe/Berlin' }, vaStep: 2,
   template: 'bild', indicators: null, tplState: {}, userTpls: [], tpoEdits: {}, colorsV: 0, tplV: 0, btV: 0, paintV: 0, hvbV: 0, vwapV: 0, favLowCorr: 0, drawDefaults: {}, drawTpls: {},
+  // Eigene Indikatoren je Symbol (Vorlagen-Menü): Satz je Symbol, z. B. NQ nur das Wichtigste, Coins eigene
+  symMem: true, perSym: {},
+  // Coins mit wenig BTC-Korrelation auch im lokalen Terminal (ATAS) einmal in die Watchlist (ab 1.9)
+  favLowCorrAtas: 0,
   watchlist: ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'HYPE', 'SUI', 'LINK', 'AVAX', 'ADA', 'LTC', 'ZEC', 'NEAR', 'ENA', 'TRX', 'PAXG', 'ALGO'],
   favTfs: ['1m', '5m', '15m', '1h', '4h', '1D'],
   rightPanel: 'watch', rightOpen: true,
@@ -164,7 +168,8 @@ if (ATAS_INFO) {
   Object.assign(DEFAULT_STATE, {
     market: 'atas-cme', base: ATAS_INFO.symbol, tf: '5m', template: 'nq', theme: 'dark', candles: 'sw',
     session: { ...DEFAULT_STATE.session, mode: 'cme' },
-    watchlist: [ATAS_INFO.symbol],
+    // NQ plus die Coins mit wenig BTC-Korrelation (öffnen auf Binance Perp)
+    watchlist: [ATAS_INFO.symbol, ...LOW_CORR.filter(b => b !== ATAS_INFO.symbol)],
     chartCol: { ...DEFAULT_STATE.chartCol, gridV: false, gridH: false },
   });
 }
