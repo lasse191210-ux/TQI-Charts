@@ -121,7 +121,7 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
     if ((saved.tplV || 0) < 2) {
       // Standard-Vorlage = Einstellung vom PC (26.11.). War sie aus Versehen in „Nur Key Levels“ (2. Vorlage) gebaut,
       // wird sie von dort 1:1 in die Standard-Vorlage verschoben und „Nur Key Levels“ wieder auf Werkseinstellung gesetzt.
@@ -164,6 +164,18 @@ export class App {
         delete ind.s.opacity; delete ind.s.border;
       }
       st.btV = 3;
+    }
+    if ((saved.levelsV || 0) < 1) {
+      // 1.9.1: Composites mit Vormonat; VWAP-Level nur noch große Zeiträume (Monat, Quartal, Jahr – keine Woche) – auch in den Sätzen je Symbol
+      const big = { w: false, pw: false, m: true, pm: true, q: true, pq: true, y: true, py: true };
+      for (const ind of [...allInds(), ...Object.values(st.perSym || {}).flatMap(v => v?.ind || [])].filter(Boolean)) {
+        if (!ind.s) continue;
+        if (ind.type === 'va') ind.s.pm = true;
+        if (ind.type === 'htfvwap') Object.assign(ind.s, big);
+      }
+      if (st.myDefaults?.va) st.myDefaults.va.pm = true;
+      if (st.myDefaults?.htfvwap) Object.assign(st.myDefaults.htfvwap, big);
+      st.levelsV = 1;
     }
     if ((saved.hvbV || 0) < 1) {
       // High Volume Bars wie „High Volume Bars w3v“ in TradingView: Kerzen blau/rosa, POC türkis gepunktet, VA grau, Chart-Zeiteinheit

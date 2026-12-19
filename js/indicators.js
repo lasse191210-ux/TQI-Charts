@@ -1,6 +1,6 @@
 // Alle Indikatoren: Einstellungen, Rechnung und Zeichnung.
 // Hauptchart-Indikatoren zeichnen in die Scene (overlay.js), Panel-Indikatoren liefern Plots für eigene Panels.
-import { DAY, MIN, periodStart, periodPrev, nf, fmtDayLabel, minutesToTf, rgba, mixHex, tfMs, niceStep, lowerBound, splitColor, weekStart, floorTf, INK, INK2, POC, Sessions, zonedTime, fmtTime, fmtPrice } from './util.js';
+import { DAY, MIN, periodStart, periodPrev, periodNext, nf, fmtDayLabel, minutesToTf, rgba, mixHex, tfMs, niceStep, lowerBound, splitColor, weekStart, floorTf, INK, INK2, POC, Sessions, zonedTime, fmtTime, fmtPrice } from './util.js';
 import { ECON_EVENTS } from './config.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { sessionProfiles } from './calc/vprofile.js';
@@ -359,24 +359,32 @@ const hvb = {
 // ============================================================================ TQI: VWAP-Level W M Q Y
 const htfvwap = {
   type: 'htfvwap', name: 'VWAP-Level W / M / Q / Y', cat: 'tqi', pane: 'main',
-  desc: 'VWAP, VAH, VAL der laufenden und vorherigen Woche, Monat, Quartal, Jahr als kurze Marken rechts.',
-  defaults: { w: true, pw: true, m: true, pm: true, q: false, pq: false, y: false, py: false, source: 'ohlc4', tickBars: 15, color: 'auto' },
+  desc: 'VWAP, VAH, VAL der laufenden und vorherigen Woche, Monat, Quartal, Jahr – dazu alle abgeschlossenen Quartale und Jahre ab einem Jahr – als kurze Marken rechts.',
+  defaults: { w: false, pw: false, m: true, pm: true, q: true, pq: true, y: true, py: true, qs: true, qsFrom: 2024, ys: true, ysFrom: 2024, source: 'ohlc4', tickBars: 15, color: 'auto' },
   schema: [
     { sec: 'Level' },
     { k: 'w', label: 'Woche: VWAP / VAH / VAL', t: 'bool' }, { k: 'pw', label: 'Vorwoche', t: 'bool' },
     { k: 'm', label: 'Monat', t: 'bool' }, { k: 'pm', label: 'Vormonat', t: 'bool' },
     { k: 'q', label: 'Quartal', t: 'bool' }, { k: 'pq', label: 'Vorquartal', t: 'bool' },
     { k: 'y', label: 'Jahr', t: 'bool' }, { k: 'py', label: 'Vorjahr', t: 'bool' },
+    { sec: 'Alle Quartale / Jahre' },
+    { k: 'qs', label: 'Alle abgeschlossenen Quartale', t: 'bool' }, { k: 'qsFrom', label: 'Quartale ab Jahr', t: 'int', min: 2017, max: 2100 },
+    { k: 'ys', label: 'Alle abgeschlossenen Jahre', t: 'bool' }, { k: 'ysFrom', label: 'Jahre ab Jahr', t: 'int', min: 2017, max: 2100 },
     { sec: 'Darstellung' },
     { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
     { k: 'tickBars', label: 'Länge der Markierung (Kerzen)', t: 'int', min: 1, max: 500 },
     { k: 'color', label: 'Farbe (auto = Thema)', t: 'color', auto: true },
   ],
-  title(s) { return 'VWAP-Level ' + ['w', 'm', 'q', 'y'].filter(k => s[k] || s['p' + k]).map(k => k.toUpperCase()).join(' '); },
+  title(s) { return 'VWAP-Level ' + ['w', 'm', 'q', 'y'].filter(k => s[k] || s['p' + k] || s[k + 's']).map(k => k.toUpperCase()).join(' '); },
   needs(s, c) {
     const req = [];
     if (s.w || s.pw || s.m || s.pm) req.push({ tf: '30m', from: periodPrev(periodStart(c.now, 'month'), 'month') });
-    if (s.q || s.pq || s.y || s.py) req.push({ tf: '4h', from: periodPrev(periodStart(c.now, 'year'), 'year') });
+    if (s.q || s.pq || s.y || s.py || s.qs || s.ys) {
+      let from = periodPrev(periodStart(c.now, 'year'), 'year');
+      if (s.qs) from = Math.min(from, Date.UTC(s.qsFrom, 0, 1));
+      if (s.ys) from = Math.min(from, Date.UTC(s.ysFrom, 0, 1));
+      req.push({ tf: '4h', from });
+    }
     return req;
   },
   compute(s, c) {
@@ -389,6 +397,13 @@ const htfvwap = {
     };
     const m30 = c.store('30m')?.bars, h4 = c.store('4h')?.bars;
     add(m30, 'week', 'w'); add(m30, 'month', 'm'); add(h4, 'quarter', 'q'); add(h4, 'year', 'y');
+    // alle abgeschlossenen Quartale / Jahre ab Jahr X (das letzte nicht doppelt, wenn „Vorquartal“ / „Vorjahr“ an ist)
+    for (const [on, kind, fromY, dup] of [[s.qs, 'quarter', s.qsFrom, s.pq], [s.ys, 'year', s.ysFrom, s.py]]) {
+      if (!on || !h4 || !h4.length) continue;
+      const r = anchoredVwap(h4, { period: kind, source: s.source, offset: c.offset, allowPartial: false });
+      const t0 = Date.UTC(fromY, 0, 1) + c.offset, last = r.prev.length ? r.prev[r.prev.length - 1].start : null;
+      for (const x of r.prev) if (x.start >= t0 && !(dup && x.start === last)) out.push({ name: periodLabel(x.start - c.offset, kind) + ' ', vwap: x.vwap, sd: x.sd });
+    }
     return { out };
   },
   draw(s, d, sc, c) {
@@ -403,11 +418,13 @@ const htfvwap = {
   },
 };
 
+const periodLabel = (t, kind) => { const d = new Date(t); const y = d.getUTCFullYear(); return kind === 'quarter' ? 'Q' + (Math.floor(d.getUTCMonth() / 3) + 1) + ' ' + String(y).slice(2) : String(y); };
 // ============================================================================ TQI: Value Areas (01–04)
+const wkRange = (s) => { const a = Math.max(1, Math.min(52, Math.round(Math.min(s.wkFrom, s.wkTo)) || 1)), b = Math.max(1, Math.min(52, Math.round(Math.max(s.wkFrom, s.wkTo)) || 1)); return [a, b]; };
 const va = {
   type: 'va', name: 'Value Areas & Composites', cat: 'tqi', pane: 'main',
-  desc: 'VAH / VAL (und POC) von Vortag, 3 Tagen, 7 Tagen, Vorwoche, 2 Wochen, Vormonat, eigene Composites und einzelne Vortage.',
-  defaults: { pd: true, d3: true, d7: true, pw: true, w2: true, pm: false, poc: false, basis: 'vol', pct: 68, step: 2, comp1: true, comp1Days: 28, comp2: true, comp2Days: 56, range: false, rangeFrom: '2026-10-01', rangeTo: '2026-10-10', days: false, daysCount: 3, daysPoc: true, fill: 0, lineColor: 'auto', textColor: INK, periodColor: INK, compColor: INK2, rangeColor: INK2 },
+  desc: 'VAH / VAL (und POC) von Vortag, 3 Tagen, 7 Tagen, Vorwoche, 2 Wochen, diesem Monat, Vormonat, Wochen-Composites (1–10 Wochen), Quartalen und Jahren, eigene Composites und einzelne Vortage.',
+  defaults: { pd: true, d3: true, d7: true, pw: true, w2: true, pm: true, poc: false, basis: 'vol', pct: 68, step: 2, wk: true, wkFrom: 1, wkTo: 10, wkColor: INK2, cm: true, qs: true, qsFrom: 2024, ys: true, ysFrom: 2024, qyColor: INK, comp1: true, comp1Days: 28, comp2: true, comp2Days: 56, range: false, rangeFrom: '2026-10-01', rangeTo: '2026-10-10', days: false, daysCount: 3, daysPoc: true, fill: 0, lineColor: 'auto', textColor: INK, periodColor: INK, compColor: INK2, rangeColor: INK2 },
   schema: [
     { sec: 'Value Areas' },
     { k: 'pd', label: 'pd (Vortag)', t: 'bool' }, { k: 'd3', label: '3d (letzte 3 Tage)', t: 'bool' }, { k: 'd7', label: '7d (letzte 7 Tage)', t: 'bool' },
@@ -416,6 +433,15 @@ const va = {
     { k: 'basis', label: 'Berechnung aus', t: 'select', opts: [['vol', 'Volumen'], ['tpo', 'TPO'], ['both', 'beides']] },
     { k: 'pct', label: 'Value Area (%)', t: 'int', min: 50, max: 95 },
     { k: 'step', label: 'Stufen pro Schritt (ATAS-Methode = 2)', t: 'int', min: 1, max: 10 },
+    { sec: 'Wochen-Composites' },
+    { k: 'wk', label: 'Wochen-Composites anzeigen (je N abgeschlossene Wochen)', t: 'bool' },
+    { k: 'wkFrom', label: 'Von (Wochen)', t: 'int', min: 1, max: 52 }, { k: 'wkTo', label: 'Bis (Wochen)', t: 'int', min: 1, max: 52 },
+    { k: 'wkColor', label: 'Textfarbe Wochen-Composites', t: 'color' },
+    { sec: 'Monat, Quartale, Jahre' },
+    { k: 'cm', label: 'cm (dieser Monat, laufend)', t: 'bool' },
+    { k: 'qs', label: 'Quartals-Composites (inkl. laufendem Quartal)', t: 'bool' }, { k: 'qsFrom', label: 'Quartale ab Jahr', t: 'int', min: 2017, max: 2100 },
+    { k: 'ys', label: 'Jahres-Composites (inkl. laufendem Jahr)', t: 'bool' }, { k: 'ysFrom', label: 'Jahre ab Jahr', t: 'int', min: 2017, max: 2100 },
+    { k: 'qyColor', label: 'Textfarbe Quartale / Jahre', t: 'color' },
     { sec: 'Eigene Composites' },
     { k: 'comp1', label: 'Composite 1 anzeigen', t: 'bool' }, { k: 'comp1Days', label: 'Composite 1: Tage', t: 'int', min: 2, max: 365 },
     { k: 'comp2', label: 'Composite 2 anzeigen', t: 'bool' }, { k: 'comp2Days', label: 'Composite 2: Tage', t: 'int', min: 2, max: 365 },
@@ -434,11 +460,15 @@ const va = {
     { k: 'compColor', label: 'Textfarbe Composites', t: 'color' },
     { k: 'rangeColor', label: 'Textfarbe Datums-Composite', t: 'color' },
   ],
-  title(s) { return 'Value Areas ' + [['pd', 'pd'], ['d3', '3d'], ['d7', '7d'], ['pw', 'pw'], ['w2', '2w'], ['pm', 'pm']].filter(([k]) => s[k]).map(([, l]) => l).join(' ') + (s.comp1 || s.comp2 ? ' · Comp' : ''); },
+  title(s) { const [wa, wb] = wkRange(s), cov = (k) => s.wk && wa <= k && k <= wb; return 'Value Areas ' + [['pd', 'pd'], ['d3', '3d'], ['d7', '7d'], ['pw', 'pw', 1], ['w2', '2w', 2], ['pm', 'pm']].filter(([k, , w]) => s[k] && !(w && cov(w))).map(([, l]) => l).join(' ') + (s.cm ? ' cm' : '') + (s.wk ? ' · ' + wkRange(s).join('–') + 'w' : '') + (s.qs ? ' · Q' : '') + (s.ys ? ' · Y' : '') + (s.comp1 || s.comp2 ? ' · Comp' : ''); },
   needs(s, c) {
     const today = periodStart(c.now, 'day', c.offset);
     let from = today - 8 * DAY;
     if (s.w2 || s.pw) from = Math.min(from, periodStart(c.now, 'week', c.offset) - 14 * DAY);
+    if (s.wk) from = Math.min(from, periodStart(c.now, 'week', c.offset) - (wkRange(s)[1] * 7 + 1) * DAY);
+    if (s.cm) from = Math.min(from, periodStart(c.now, 'month', c.offset) - DAY);
+    if (s.qs) from = Math.min(from, Date.UTC(s.qsFrom, 0, 1) + c.offset - DAY);
+    if (s.ys) from = Math.min(from, Date.UTC(s.ysFrom, 0, 1) + c.offset - DAY);
     if (s.pm) from = Math.min(from, periodPrev(periodStart(c.now, 'month', c.offset), 'month', c.offset));
     if (s.comp1) from = Math.min(from, today - (s.comp1Days + 1) * DAY);
     if (s.comp2) from = Math.min(from, today - (s.comp2Days + 1) * DAY);
@@ -465,9 +495,23 @@ const va = {
     if (s.pd) add('pd', 'pd', done.slice(-1), s.textColor);
     if (s.d3) add('3d', '3d', done.slice(-3), s.textColor);
     if (s.d7) add('7d', '7d', done.slice(-7), s.textColor);
-    if (s.pw) add('pw', 'pw', done.filter(d => d.start >= week - 7 * DAY && d.start < week), s.periodColor);
-    if (s.w2) add('2w', '2w', done.filter(d => d.start >= week - 14 * DAY && d.start < week), s.textColor);
+    const [wa, wb] = wkRange(s), inWk = (k) => s.wk && wa <= k && k <= wb;   // doppelte Linien vermeiden
+    if (s.pw && !inWk(1)) add('pw', 'pw', done.filter(d => d.start >= week - 7 * DAY && d.start < week), s.periodColor);
+    if (s.w2 && !inWk(2)) add('2w', '2w', done.filter(d => d.start >= week - 14 * DAY && d.start < week), s.textColor);
+    const first = days.length ? days[0].start : Infinity;   // erster Tag mit Daten: unvollständige Zeiträume weglassen
+    if (s.wk) for (let k = wa; k <= wb; k++) { const ws = week - k * 7 * DAY; if (first <= ws + DAY) add('w' + k, k + 'w', done.filter(d => d.start >= ws && d.start < week), s.wkColor); }
     if (s.pm) { const pm = periodPrev(month, 'month', c.offset); add('pm', 'pm', done.filter(d => d.start >= pm && d.start < month), s.periodColor); }
+    if (s.cm) add('cm', 'cm', done.filter(d => d.start >= month), s.periodColor);
+    // Quartale / Jahre: nur wenn die Daten den ganzen Zeitraum abdecken (sonst wäre das Profil unvollständig)
+    for (const [on, kind, fromY] of [[s.qs, 'quarter', s.qsFrom], [s.ys, 'year', s.ysFrom]]) {
+      if (!on) continue;
+      const cur = periodStart(c.now, kind, c.offset);
+      for (let ps = periodStart(Date.UTC(fromY, 0, 1) + c.offset, kind, c.offset); ps <= cur; ps = periodNext(ps, kind, c.offset)) {
+        if (first > ps + DAY) continue;
+        const pe = periodNext(ps, kind, c.offset);
+        add(kind[0] + ps, periodLabel(ps - c.offset, kind), done.filter(d => d.start >= ps && d.start < pe), s.qyColor);
+      }
+    }
     if (s.comp1) add('c1', s.comp1Days + 'd comp', done.slice(-s.comp1Days), s.compColor);
     if (s.comp2) add('c2', s.comp2Days + 'd comp', done.slice(-s.comp2Days), s.compColor);
     if (s.range) {
