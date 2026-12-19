@@ -18,8 +18,22 @@ export const COIN_NAME = Object.fromEntries(COINS);
 
 /** Vorlagen: welche Indikatoren mit welchen Abweichungen von den Standardwerten. */
 export const TEMPLATES = {
+  nqt: {
+    name: 'NQ-Template (wie Aleks Rosme)', theme: 'dark', look: { candles: 'sw', grid: false },
+    desc: 'Schlicht und übersichtlich, nur was Aleks Rosme nutzt – in der Reihenfolge seiner Analyse: Location = Options-Level (Call Resistance, Put Support, HVL, 0DTE, Tagesspanne, 3 GEX-Knoten; aus ATAS oder ohne ATAS Ultra aus CBOE NDX + QQQ) und RTH-/Overnight-Profil (POC, Value Area). Orderflow = Heatmap aus dem ATAS-Orderbuch (Farben wie ATAS), Deep Effort Zones mit EMA 21, Big Trades aus dem Smart Tape und unten Speed of Tape. Footprint (Bid × Ask + Delta) ist dabei, aber ausgeblendet – beim Hineinzoomen einschalten.',
+    list: [
+      { type: 'liqheat', s: { palette: 'atas', auto: true, contrast: 1, gamma: 1.1, floor: 0.06, opacity: 0.9, minSize: 0, dark: true, bg: '#05070c', bgAlpha: 0.95, dom: false, bubbles: false } },
+      { type: 'vp', s: { period: 'rth', count: 2, mode: 'volume', place: 'left', width: 22, opacity: 0.22, va: true, pocLine: true, extendPoc: true, vaLines: false, axis: false, color: '#9598a1', vaColor: '#5d606b', pocColor: '#d1d4dc' } },
+      { type: 'vp', s: { period: 'eth', count: 1, mode: 'volume', place: 'left', width: 16, opacity: 0.16, va: true, pocLine: true, extendPoc: false, vaLines: false, axis: false, color: '#787b86', vaColor: '#4b4f5a', pocColor: '#9ca3af' } },
+      { type: 'options', s: { cr: true, ps: true, hvl: true, maxPain: false, em1d: true, em1w: false, walls: false, gex: true, gexN: 3, odte: true, major: false, lines: 'full', names: true, axis: true, edge: true, src: 'auto', crColor: '#e5e7eb', psColor: '#e5e7eb', hvlColor: '#9ca3af', emColor: '#4b5563', gexColor: '#6b7280', odteColor: '#6b7280' } },
+      { type: 'effort', s: { bull: '#34d399', bear: '#a78bfa', opacity: 0.12, labels: true, maxZones: 6, ma: true, maKind: 'ema', maLen: 21, maColor: 'slope', maWidth: 2 } },
+      { type: 'bigtrades', s: { buy: '#2dd4bf59', sell: '#fb718559', bBuy: '#2dd4bfcc', bSell: '#fb7185cc', text: false } },
+      { type: 'footprint', visible: false, s: { mode: 'bidaskDelta', fill: 'dominance', statsPos: 'bottom', sDelta: true, sDeltaPct: true, sCum: true, sVol: true, imbStyle: 'text', pocStyle: 'box', hideZero: true, bidCol: '#9ca3af', askCol: '#9ca3af', posCol: '#4fb3a9', negCol: '#c27b8f', imbBuyCol: '#4fb3a9', imbSellCol: '#c27b8f', hours: 6 } },
+      { type: 'speedtape', s: { bull: '#4fb3a9', bear: '#c27b8f' } },
+    ],
+  },
   nq: {
-    name: 'NQ – das Wichtigste (übersichtlich)', theme: 'dark', look: { candles: 'sw', grid: false },
+    name: 'NQ – Key Levels (vorher)', theme: 'dark', look: { candles: 'sw', grid: false },
     desc: 'Nur das Wichtigste für NQ aus ATAS: Options-Level (Call Resistance, Put Support, HVL, Tagesspanne, 0DTE), Gamma-Heatmap mit 3 Gamma-Knoten, VWAP-Tagesbänder, Rolling VWAP, Vortag/Vorwoche und nPOC, RTH Initial Balance, Big Trades. Dunkel, ohne Gitter.',
     list: [
       { type: 'options', s: { cr: true, ps: true, hvl: true, maxPain: false, em1d: true, em1w: false, walls: false, gex: false, gexN: 3, odte: true, major: false } },
@@ -156,7 +170,7 @@ export const DEFAULT_STATE = {
 // Lokal mit ATAS (127.0.0.1): NQ als Standard, übersichtliche Vorlage, CME-Session
 if (ATAS_INFO) {
   Object.assign(DEFAULT_STATE, {
-    market: 'atas-cme', base: ATAS_INFO.symbol, tf: '5m', template: 'nq', theme: 'dark', candles: 'sw',
+    market: 'atas-cme', base: ATAS_INFO.symbol, tf: '5m', template: 'nqt', theme: 'dark', candles: 'sw',
     session: { ...DEFAULT_STATE.session, mode: 'cme' },
     watchlist: [ATAS_INFO.symbol],
     chartCol: { ...DEFAULT_STATE.chartCol, gridV: false, gridH: false },

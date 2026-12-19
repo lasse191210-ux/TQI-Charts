@@ -3,18 +3,62 @@
 // GEX 1–10, 0DTE-Level (nächster Verfall) und Major Wall.
 // Gleiche Rechnung wie im TQI Terminal: Black-76 mit r = 0, Dealer-Konvention (Dealer long Calls, short Puts),
 // GEX je Option = Vorzeichen × Gamma × Open Interest × Kurs² × 0,01.
-import { Emitter } from './util.js';
+import { Emitter, zonedTime } from './util.js';
 import { ATAS_INFO } from './exchanges.js';
 
 const DAY = 864e5, YEAR = 365 * DAY;
 const MON = { JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11 };
 // Deribit verfällt um 08:00 UTC; CME-Optionen aus ATAS laufen bis Tagesende (wie die IV im Indikator)
 function parseExp(code, h = 8) { const m = /^(\d{1,2})([A-Z]{3})(\d{2})$/.exec(code || ''); return m ? Date.UTC(2000 + +m[3], MON[m[2]], +m[1], h) : null; }
+// US-Optionen (CBOE: NDX, QQQ, SPX, SPY …) verfallen um 16:00 New York
+const US_OPT = new Set(['NDX', 'QQQ', 'SPX', 'SPY', 'XSP', 'RUT', 'IWM', 'DIA', 'VIX']);
+function usExp(code) {
+  const m = /^(\d{1,2})([A-Z]{3})(\d{2})$/.exec(code || '');
+  return m ? zonedTime('America/New_York', 2000 + +m[3], MON[m[2]] + 1, +m[1], 16, 0) : null;
+}
 function parseInst(name) {
   const p = String(name).split('-');
   if (p.length < 4) return null;
-  const ts = parseExp(p[1], ATAS_INFO && p[0] === ATAS_INFO.symbol ? 23 : 8);
+  const ts = US_OPT.has(p[0]) ? usExp(p[1]) : parseExp(p[1], ATAS_INFO && p[0] === ATAS_INFO.symbol ? 23 : 8);
   return ts ? { exp: p[1], expTs: ts, strike: +p[2], cp: p[3] } : null;
+}
+
+// NQ / ES über ATAS ohne ATAS-Optionen (ATAS Pro): Level aus den CBOE-Ketten (15 Min. verzögert),
+// wie bei Aleks Rosme NDX + QQQ zusammen (ES: SPX + SPY). QQQ wird in NDX-Punkte umgerechnet
+// (Strike × NDX/QQQ, Open Interest ÷ Verhältnis → gleiches Dollar-Gamma) und auf den nächsten NDX-Strike gelegt.
+const US_PAIR = { NQ: ['NDX', 'QQQ'], ES: ['SPX', 'SPY'], RTY: ['RUT', 'IWM'], YM: ['DIA'] };
+export const usPairOf = (sym) => US_PAIR[String(sym || '').toUpperCase().replace(/^M(?=NQ|ES|YM)/, '').replace(/^M2K$/, 'RTY')] || null;
+const spotOf = (book) => { for (const b of book || []) if (b.underlying_price > 0) return +b.underlying_price; return null; };
+function mergeUs(pair, books) {
+  let main = 0;
+  while (main < pair.length && !spotOf(books[main])) main++;
+  if (main >= pair.length) return null;
+  const S0 = spotOf(books[main]), name = pair[main];
+  const rows = [], strikes = new Set();
+  for (const b of books[main]) { const q = String(b.instrument_name).split('-'); if (q.length >= 4) { rows.push(b); strikes.add(+q[2]); } }
+  const grid = [...strikes].sort((a, b) => a - b);
+  const snap = (k) => {
+    if (!grid.length) return k;
+    let lo = 0, hi = grid.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (grid[mid] < k) lo = mid + 1; else hi = mid; }
+    const c = [grid[lo], grid[Math.max(0, lo - 1)]].sort((x, y) => Math.abs(x - k) - Math.abs(y - k))[0];
+    const gap = Math.max(1, (grid[Math.min(grid.length - 1, lo + 1)] - grid[Math.max(0, lo - 1)]) / 2);
+    return Math.abs(c - k) <= gap ? c : k;
+  };
+  const used = [name];
+  for (let i = 0; i < pair.length; i++) {
+    if (i === main) continue;
+    const S = spotOf(books[i]);
+    if (!S) continue;
+    const r = S0 / S;
+    used.push(pair[i]);
+    for (const b of books[i]) {
+      const q = String(b.instrument_name).split('-');
+      if (q.length < 4) continue;
+      rows.push({ ...b, instrument_name: `${name}-${q[1]}-${snap(+q[2] * r)}-${q[3]}`, open_interest: (+b.open_interest || 0) / r, underlying_price: S0 });
+    }
+  }
+  return { rows, S0, used };
 }
 
 // ---------------------------------------------------------------- Black-76 (r = 0)
@@ -220,27 +264,45 @@ export class OptionsData extends Emitter {
     // NQ & Co. kommen vom ATAS-Indikator auf diesem PC (gleiche Schnittstelle wie Deribit)
     this.local = ATAS_INFO ? new DeribitRpc(`ws://${location.host}/ws/api/v2`) : null;
   }
-  get(cur, maxAgeMs = 60000) {
-    const c = this.cache.get(cur);
-    if ((!c || Date.now() - c.at > maxAgeMs) && document.visibilityState === 'visible') this.load(cur);
+  /** src (nur NQ/ES über ATAS): 'auto' = ATAS-Optionen, sonst CBOE · 'cboe' = immer CBOE · 'atas' = nur ATAS. */
+  get(cur, maxAgeMs = 60000, src = 'auto') {
+    const key = src && src !== 'auto' ? cur + '|' + src : cur;
+    const c = this.cache.get(key);
+    if ((!c || Date.now() - c.at > maxAgeMs) && document.visibilityState === 'visible') this.load(cur, src || 'auto', key);
     return c || null;
   }
-  async load(cur) {
-    if (this.busy.has(cur)) return;
-    this.busy.add(cur);
+  async load(cur, src = 'auto', key = cur) {
+    if (this.busy.has(key)) return;
+    this.busy.add(key);
     try {
-      const rpc = this.local && cur === ATAS_INFO.symbol ? this.local : this.rpc;
-      const [book, idx] = await Promise.all([
-        rpc.call('public/get_book_summary_by_currency', { currency: cur, kind: 'option' }),
-        rpc.call('public/get_index_price', { index_name: cur.toLowerCase() + '_usd' }),
-      ]);
-      const m = optionsModel(book || [], idx?.index_price);
-      this.cache.set(cur, { at: Date.now(), m, err: m ? null : 'keine Optionsdaten' });
+      const local = !!(this.local && ATAS_INFO && cur === ATAS_INFO.symbol);
+      const rpc = local ? this.local : this.rpc;
+      let m = null, tag = local ? 'ATAS' : 'Deribit', err = null;
+      if (!local || src !== 'cboe') {
+        const [book, idx] = await Promise.all([
+          rpc.call('public/get_book_summary_by_currency', { currency: cur, kind: 'option' }),
+          rpc.call('public/get_index_price', { index_name: cur.toLowerCase() + '_usd' }),
+        ]);
+        m = optionsModel(book || [], idx?.index_price);
+      }
+      const pair = local && src !== 'atas' && !m ? usPairOf(cur) : null;
+      if (pair) {
+        const books = await Promise.all(pair.map(sym => this.local.call('public/get_book_summary_by_currency', { currency: sym, kind: 'option' }).catch(() => [])));
+        const u = mergeUs(pair, books);
+        if (u) {
+          m = optionsModel(u.rows, u.S0);
+          tag = 'CBOE ' + u.used.join(' + ') + ' (15 Min. verzögert)';
+          // Zeit des CBOE-Kurses: der Chart verschiebt die Level mit dem Future-Kurs von damals (nur Basis, nicht die Bewegung seitdem)
+          if (m) try { const st = await fetch(`${location.origin}/api/status?sym=${encodeURIComponent(u.used[0])}`, { cache: 'no-store' }).then(r => r.json()); m.dataT = +st.dataTime || null; } catch { /* ohne Zeit: aktueller Kurs */ }
+        }
+        else err = 'CBOE: keine Daten für ' + pair.join(' / ') + ' (im TQI-Indikator bzw. Hub CBOE einschalten)';
+      }
+      this.cache.set(key, { at: Date.now(), m, src: tag, err: m ? null : err || (local && src === 'atas' ? 'keine ATAS-Optionen (ATAS Ultra nötig)' : 'keine Optionsdaten') });
     } catch (e) {
-      const old = this.cache.get(cur);
-      this.cache.set(cur, { at: Date.now() - 30000, m: old?.m || null, err: e.message || String(e) });
+      const old = this.cache.get(key);
+      this.cache.set(key, { at: Date.now() - 30000, m: old?.m || null, src: old?.src, err: e.message || String(e) });
     } finally {
-      this.busy.delete(cur);
+      this.busy.delete(key);
       this.emit('change', cur);
     }
   }

@@ -1,9 +1,9 @@
 // Alle Indikatoren: Einstellungen, Rechnung und Zeichnung.
 // Hauptchart-Indikatoren zeichnen in die Scene (overlay.js), Panel-Indikatoren liefern Plots für eigene Panels.
-import { DAY, MIN, periodStart, periodPrev, nf, fmtDayLabel, minutesToTf, rgba, mixHex, tfMs, niceStep, lowerBound, splitColor, weekStart, floorTf, INK, INK2, POC, Sessions, zonedTime, fmtTime, fmtPrice } from './util.js';
+import { DAY, MIN, periodStart, periodPrev, nf, fmtDayLabel, minutesToTf, rgba, mixHex, tfMs, niceStep, lowerBound, splitColor, weekStart, floorTf, INK, INK2, POC, Sessions, zonedTime, tzOffsetMs, fmtTime, fmtPrice } from './util.js';
 import { ECON_EVENTS } from './config.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
-import { sessionProfiles } from './calc/vprofile.js';
+import { sessionProfiles, rangeProfile } from './calc/vprofile.js';
 import { buildTpoSessions } from './render/tpo.js';
 import { anchoredVwap, rollingVwap, sessionAlignedRolling, autoResolution, projectToChart, periodSummary } from './calc/vwap.js';
 import { detectHvb, hvbProfile } from './calc/hvb.js';
@@ -622,8 +622,27 @@ const naked = {
 };
 
 // ============================================================================ TQI: Volume Profile
-const VP_PERIODS = [['day', 'Tag (Session)'], ['week', 'Woche'], ['month', 'Monat'], ['visible', 'Sichtbarer Bereich (VPVR)']];
-const VP_SPAN = { day: DAY, week: 7 * DAY, month: 31 * DAY };
+const VP_PERIODS = [['day', 'Tag (Session)'], ['rth', 'RTH (09:30–16:00 New York)'], ['eth', 'Overnight (18:00–09:30 New York)'], ['week', 'Woche'], ['month', 'Monat'], ['visible', 'Sichtbarer Bereich (VPVR)']];
+const VP_SPAN = { day: DAY, rth: DAY, eth: DAY, week: 7 * DAY, month: 31 * DAY };
+const NY = 'America/New_York';
+/** US-Sitzungen rückwärts (Mo–Fr): RTH 09:30–16:00 New York, Overnight 18:00 (Vortag) – 09:30. Nur begonnene. */
+export function usSessions(now, count, kind) {
+  const out = [];
+  const loc = new Date(now + tzOffsetMs(NY, now));
+  const y = loc.getUTCFullYear(), m = loc.getUTCMonth(), d = loc.getUTCDate();
+  for (let k = 0; out.length < count && k < count * 3 + 7; k++) {
+    const day = new Date(Date.UTC(y, m, d - k));
+    const wd = day.getUTCDay();
+    if (wd === 0 || wd === 6) continue;
+    const Y = day.getUTCFullYear(), M = day.getUTCMonth() + 1, D = day.getUTCDate();
+    let s0, e0;
+    if (kind === 'rth') { s0 = zonedTime(NY, Y, M, D, 9, 30); e0 = zonedTime(NY, Y, M, D, 16, 0); }
+    else { const p = new Date(Date.UTC(Y, M - 1, D - 1)); s0 = zonedTime(NY, p.getUTCFullYear(), p.getUTCMonth() + 1, p.getUTCDate(), 18, 0); e0 = zonedTime(NY, Y, M, D, 9, 30); }
+    if (s0 > now) continue;
+    out.unshift([s0, e0]);
+  }
+  return out;
+}
 const vpInd = {
   type: 'vp', name: 'Volume Profile', cat: 'tqi', pane: 'main', multi: true,
   desc: 'Volumenprofil je Tag / Woche / Monat (Session Volume) oder für den sichtbaren Bereich (VPVR) – mit POC, Value Area, Kauf/Verkauf oder Delta je Preis.',
@@ -654,7 +673,7 @@ const vpInd = {
   ],
   title(s) {
     const m = { volume: '', bidask: ' Kauf/Verkauf', delta: ' Delta' }[s.mode];
-    return s.period === 'visible' ? 'Volume Profile sichtbar' + m : `Volume Profile ${{ day: 'Session', week: 'Woche', month: 'Monat' }[s.period]} ${s.count}${m}`;
+    return s.period === 'visible' ? 'Volume Profile sichtbar' + m : `Volume Profile ${{ day: 'Session', rth: 'RTH', eth: 'Overnight', week: 'Woche', month: 'Monat' }[s.period]} ${s.count}${m}`;
   },
   srcTf(s, c) {
     if (s.source === 'chart' || s.period === 'visible') return c.tf;
@@ -669,6 +688,7 @@ const vpInd = {
     return s.period === 'week' ? niceStep(base * 2.5) : s.period === 'month' ? niceStep(base * 5) : base;
   },
   firstStart(s, c) {
+    if (s.period === 'rth' || s.period === 'eth') { const w = usSessions(c.now, s.count, s.period); return w.length ? w[0][0] : c.now - DAY; }
     let t = periodStart(c.now, s.period, c.offset);
     for (let k = 1; k < s.count; k++) t = periodStart(t - 1, s.period, c.offset);
     return t;
@@ -682,7 +702,10 @@ const vpInd = {
     const tf = this.srcTf(s, c);
     const bars = tf === c.tf ? c.bars : c.store(tf)?.bars;
     if (!bars || !bars.length) return { list: [] };
-    const list = sessionProfiles(bars, { period: s.period, offset: c.offset, count: s.count, rs: this.rs(s, c), vaPct: s.vaPct, now: c.now });
+    const rs = this.rs(s, c);
+    const list = s.period === 'rth' || s.period === 'eth'
+      ? usSessions(c.now, s.count, s.period).map(([t0, t1]) => { const p = rangeProfile(bars, t0, t1, rs, { vaPct: s.vaPct }); return p ? { start: t0, end: t1, prof: p, live: c.now < t1 } : null; }).filter(Boolean)
+      : sessionProfiles(bars, { period: s.period, offset: c.offset, count: s.count, rs, vaPct: s.vaPct, now: c.now });
     if (s.extendPoc) for (const x of list) x.naked = !x.live && firstTouch(bars, x.end, x.prof.poc, x.prof.poc) == null;
     return { list, tf };
   },
@@ -930,10 +953,10 @@ const keylevels = {
 // ============================================================================ Orderflow: Options-Level (Deribit)
 const optionsInd = {
   type: 'options', name: 'Options-Level (Deribit / ATAS)', cat: 'of', pane: 'main',
-  desc: 'Level aus dem Options-Open-Interest, gleiche Rechnung wie im TQI Terminal: Call Resistance, Put Support, HVL (Gamma-Flip), Max Pain, erwartete Spanne, Call/Put Wall, GEX 1–10, 0DTE und Major Wall. BTC und ETH über Deribit, NQ & Co. über die Optionskette aus ATAS (nur auf diesem PC).',
+  desc: 'Level aus dem Options-Open-Interest, gleiche Rechnung wie im TQI Terminal: Call Resistance, Put Support, HVL (Gamma-Flip), Max Pain, erwartete Spanne, Call/Put Wall, GEX 1–10, 0DTE und Major Wall. BTC und ETH über Deribit. NQ/ES über ATAS (nur auf diesem PC): aus den ATAS-Optionen oder – ohne ATAS Ultra – aus den CBOE-Ketten NDX + QQQ bzw. SPX + SPY (15 Min. verzögert), auf den Future-Kurs verschoben.',
   defaults: {
     cr: true, ps: true, hvl: true, maxPain: true, em1d: true, em1w: false, walls: false, gex: false, gexN: 5, odte: false, major: false,
-    offset: 'auto', lines: 'short', names: true, axis: true, edge: true, width: 1, refresh: 60,
+    offset: 'auto', lines: 'short', names: true, axis: true, edge: true, width: 1, refresh: 60, src: 'auto',
     crColor: INK, psColor: INK, hvlColor: INK, mpColor: INK2, emColor: INK2, wallColor: INK, gexColor: INK2, odteColor: INK2, majorColor: INK,
   },
   schema: [
@@ -950,6 +973,7 @@ const optionsInd = {
     { k: 'odte', label: '0DTE: Decke, Boden, Flip, Gamma Wall', t: 'bool', color: 'odteColor' },
     { k: 'major', label: 'Major Wall (meistes Gamma)', t: 'bool', color: 'majorColor' },
     { sec: 'Daten' },
+    { k: 'src', label: 'Quelle bei NQ / ES (ATAS)', t: 'select', opts: [['auto', 'automatisch: ATAS-Optionen, sonst CBOE'], ['cboe', 'CBOE: NDX + QQQ bzw. SPX + SPY (15 Min. verzögert)'], ['atas', 'nur ATAS-Optionen (ATAS Ultra)']] },
     { k: 'offset', label: 'Preis-Anpassung an den Chart', t: 'select', opts: [['auto', 'automatisch (Abstand Chart ↔ Deribit-Index)'], ['none', 'keine (Strikes wie bei Deribit)']] },
     { k: 'refresh', label: 'Aktualisieren alle (Sekunden)', t: 'int', min: 15, max: 3600 },
     { sec: 'Stil', tab: 'style' },
@@ -965,12 +989,16 @@ const optionsInd = {
     const atas = !!(ATAS_INFO && c.base === ATAS_INFO.symbol);
     const cur = ['BTC', 'ETH'].includes(c.base) || atas ? c.base : null;
     if (!cur) return { lv: [], note: ATAS_INFO ? 'nur BTC, ETH (Deribit) und ' + ATAS_INFO.symbol + ' (ATAS)' : 'nur BTC und ETH (Deribit)' };
-    const src = atas ? 'ATAS' : 'Deribit';
-    const e = c.options(cur, (atas ? Math.min(s.refresh, 15) : s.refresh) * 1000);
+    const src0 = atas ? 'ATAS' : 'Deribit';
+    const e = c.options(cur, (atas ? Math.min(s.refresh, 15) : s.refresh) * 1000, atas ? s.src : 'auto');
+    const src = e?.src || src0;
     const m = e?.m;
-    if (!m) return { lv: [], note: e?.err ? src + ': ' + e.err : 'lädt ' + src + '-Optionen …' };
+    if (!m) return { lv: [], note: e?.err ? src0 + ': ' + e.err : 'lädt ' + src0 + '-Optionen …' };
     const last = c.bars[c.bars.length - 1];
-    const off = s.offset === 'auto' && last ? last.c - m.S0 : 0;
+    // verzögerte CBOE-Kette: Abstand Future ↔ Index zur Zeit des CBOE-Kurses (sonst stünde die Bewegung seit damals mit drin)
+    let ref = last?.c;
+    if (m.dataT) { const i = c.idx(m.dataT); if (i != null && c.bars[i]) ref = c.bars[i].c; }
+    const off = s.offset === 'auto' && ref ? ref - m.S0 : 0;
     const lv = [];
     const add = (on, p, name, color, dash, w, edge) => { if (on && Number.isFinite(p)) lv.push({ p: p + off, name, color, dash, w, edge: !!edge }); };
     add(s.cr, m.cr, 'Call Resistance', s.crColor, null, 2, true);
@@ -1064,7 +1092,7 @@ const atasBook = (c) => !!(ATAS_INFO && ATAS_INFO.book && c.atas && c.base === A
 const liqHeatInd = {
   type: 'liqheat', name: 'Orderbuch-Heatmap & DOM (ATAS)', cat: 'of', pane: 'main',
   desc: 'Wie die Heatmap in ATAS: Limit-Orders (Liquidität) je Preis über die Zeit hinter den Kerzen – je heller, desto mehr Kontrakte. Rechts das aktuelle Orderbuch als Balken (Asks rot, Bids grün). Kommt jede Sekunde aus deinem ATAS-Orderbuch (Rithmic), nur auf diesem PC. Auf Wunsch große Orders aus dem Smart Tape als Blasen.',
-  defaults: { palette: 'deepdom', auto: true, contrast: 1, maxSize: 300, minSize: 0, gamma: 0.75, opacity: 0.95, dark: true, bg: '#050309', bgAlpha: 0.94, dom: true, domW: 110, domAlpha: 0.8, bidCol: '#2bd17e', askCol: '#b05cff', domLabels: true, bubbles: true, bubMin: 0, bubBuy: '#22d3ee', bubSell: '#e040fb', hint: true },
+  defaults: { palette: 'deepdom', auto: true, contrast: 1, maxSize: 300, minSize: 0, gamma: 0.75, floor: 0.3, opacity: 0.95, dark: true, bg: '#050309', bgAlpha: 0.94, dom: true, domW: 110, domAlpha: 0.8, bidCol: '#2bd17e', askCol: '#b05cff', domLabels: true, bubbles: true, bubMin: 0, bubBuy: '#22d3ee', bubSell: '#e040fb', hint: true },
   schema: [
     { sec: 'Heatmap' },
     { k: 'palette', label: 'Farben', t: 'select', opts: [['deepdom', 'DeepDOM (Asks lila, Bids grün)'], ['bookmap', 'Bookmap (Lila → Gelb)'], ['atas', 'ATAS (Blau → Gelb → Rot)'], ['feuer', 'Feuer'], ['grau', 'Grau']] },
@@ -1073,6 +1101,7 @@ const liqHeatInd = {
     { k: 'maxSize', label: 'Volle Farbe ab Kontrakten (wenn nicht automatisch)', t: 'num', min: 1, max: 100000, step: 1 },
     { k: 'minSize', label: 'Kleiner als … Kontrakte ausblenden', t: 'num', min: 0, max: 10000, step: 1 },
     { k: 'gamma', label: 'Verlauf (klein = mehr Mittelfarben)', t: 'num', min: 0.2, max: 1.5, step: 0.05 },
+    { k: 'floor', label: 'Grundton kleiner Orders (0 = ausblenden, ruhiger)', t: 'num', min: 0, max: 0.6, step: 0.02 },
     { k: 'opacity', label: 'Deckkraft', t: 'num', min: 0.1, max: 1, step: 0.05 },
     { k: 'dark', label: 'Dunkler Hintergrund wie ATAS', t: 'bool', color: 'bg' },
     { k: 'bgAlpha', label: 'Hintergrund Deckkraft', t: 'num', min: 0, max: 1, step: 0.05 },
@@ -2169,7 +2198,9 @@ const effortInd = {
           bot = lv[lo][0] * fp.rb; top = (lv[hi][0] + 1) * fp.rb;
         }
       }
-      if (top - bot < (rb || rng * 0.1)) { const m = (top + bot) / 2, h = Math.max(rb || 0, rng * 0.1) / 2; top = m + h; bot = m - h; }
+      // sichtbar bleiben: mindestens 2 Stufen bzw. ein Viertel der Kerzenspanne (innerhalb Hoch–Tief)
+      const minH = Math.max(2 * (rb || 0), rng * 0.25);
+      if (top - bot < minH) { const m = (top + bot) / 2, h = minH / 2; top = Math.min(b.h, m + h); bot = Math.max(b.l, m - h); if (top - bot < minH) { if (top >= b.h) bot = Math.max(b.l, top - minH); else top = Math.min(b.h, bot + minH); } }
       zones.push({ i, t: b.t, top, bot, dir, trapped, E, end: null, endT: null });
     }
     // Lebensdauer: bis ein Schlusskurs die Zone gegen die Richtung durchbricht (grün: Schluss darunter, lila: Schluss darüber)
