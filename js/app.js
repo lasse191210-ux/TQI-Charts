@@ -34,6 +34,19 @@ const TPO_BLOCKS = ['5m', '15m', '30m', '1h'];
 const CROSS_STYLE = { solid: LineStyle.Solid, dotted: LineStyle.Dotted, dashed: LineStyle.Dashed, large: LineStyle.LargeDashed };
 const INITIAL_BARS = { '1m': 1500, '3m': 1500, '5m': 1500, '15m': 1500, '30m': 1500, '1h': 1500, '2h': 1200, '4h': 1200, '6h': 1000, '12h': 1000, '1D': 1000, '1W': 400, '1M': 150 };
 
+
+/** Kurzer Fingerabdruck der Werte (und Farben) vor dem Ende eines Pane-Plots: geändert → alles neu setzen. */
+function paneSig(v, upto) {
+  const vals = v.values, cols = v.colors;
+  let c = 0, sum = 0, h = 0;
+  for (let i = 0; i < upto && i < vals.length; i++) {
+    const x = vals[i];
+    if (Number.isFinite(x)) { c++; sum += x; }
+    if (cols) { const t = cols[i]; if (t) h = (h * 31 + t.length * 7 + t.charCodeAt(t.length - 2)) | 0; }
+  }
+  return c + ':' + Math.round(sum * 1000) + ':' + h;
+}
+
 export class App {
   constructor(root) {
     this.root = root;
@@ -97,7 +110,7 @@ export class App {
     this.atas.on('acct', () => { if (this._atasUse('mytrades')) this._recompute(); });
     this.atas.on('tape', () => { if (this._atasUse('liqheat', (s) => s.bubbles) || ATAS_TAPE_TYPES.some(t => this._atasUse(t))) this._recompute(); });
     this.atas.on('news', () => { if (this._atasUse('events', (s) => s.atas !== false)) this._recompute(); });
-    this.atas.on('fp', () => { if (this._atasUse('footprint')) this._recompute(); });
+    this.atas.on('fp', () => { if (this._atasUse('footprint') || this._atasUse('effort')) this._recompute(); });
     if (this.atas.local) setInterval(() => this._atasNeeds(), 1500);
     // TQI Hub: ATAS geht an oder zu → neu laden (dann stimmen NQ-Daten, Heatmap und Konto)
     watchAtas((on) => {
@@ -697,7 +710,7 @@ export class App {
           }
         }
         const f = this.bt.fp; return f && this.bt.key === `${mk}|${base}` ? { bar: (t0, t1) => f.bar(t0, Math.min(t1, cut)), from: this.bt.fpFrom, rb: f.rb } : null; },
-      options: (cur, maxAge) => this.opt.get(cur, maxAge),
+      options: (cur, maxAge, src) => this.opt.get(cur, maxAge, src),
       gexmap: (sym, from) => this.gexm.get(sym, from),
       atas: this.atas,
       liqs: () => (rp ? this.liqList.filter(x => x.t < cut) : this.liqList),
@@ -896,7 +909,9 @@ export class App {
       if (!v) { if (p.lens[pl.key]) { s.setData([]); p.lens[pl.key] = 0; } continue; }
       if (v.color && p.col?.[pl.key] !== v.color + this.theme.dark) { s.applyOptions({ color: U.cssColor(U.inkMap(v.color, this.theme.dark)) }); (p.col ||= {})[pl.key] = v.color + this.theme.dark; }
       const prevN = p.lens[pl.key] || 0;
-      if (!this._forcePanes && p.firstT === firstT && prevN && n >= prevN && n - prevN <= 2) {
+      // Nur das Ende neu, wenn sich davor nichts geändert hat (Werte, die später kommen – z. B. Tape aus ATAS –, ändern auch ältere Kerzen)
+      const same = p.sig?.[pl.key] === paneSig(v, prevN - 2);
+      if (!this._forcePanes && p.firstT === firstT && prevN && n >= prevN && n - prevN <= 2 && same) {
         // nur das Ende hat sich geändert (Live)
         for (let i = Math.max(0, prevN - 1); i < n; i++) s.update(pt(v, i));
       } else {
@@ -905,6 +920,7 @@ export class App {
         s.setData(data);
       }
       p.lens[pl.key] = n;
+      (p.sig ||= {})[pl.key] = paneSig(v, n - 2);
     }
     p.firstT = firstT;
   }

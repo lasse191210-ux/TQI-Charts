@@ -21,7 +21,7 @@ function hexRgb(h) {
 }
 
 /** Farbtabelle je Byte (Größe log-kodiert) → RGBA als Uint32 (ImageData, little endian: ABGR). */
-export function makeLut(pal, sMax, minSize, opacity, gamma) {
+export function makeLut(pal, sMax, minSize, opacity, gamma, floor = 0.3) {
   const stops = pal.map(hexRgb);
   const lut = new Uint32Array(256);
   for (let b = 1; b < 256; b++) {
@@ -33,7 +33,7 @@ export function makeLut(pal, sMax, minSize, opacity, gamma) {
     const c0 = stops[i], c1 = stops[i + 1];
     const r = c0[0] + (c1[0] - c0[0]) * w, g = c0[1] + (c1[1] - c0[1]) * w, bl = c0[2] + (c1[2] - c0[2]) * w;
     // kleine Größen bleiben dunkel und laufen aus – nur echte Liquidität leuchtet (wie ATAS)
-    const a = Math.round(255 * opacity * Math.min(1, 0.3 + x * 6));
+    const a = Math.round(255 * opacity * Math.min(1, floor + x * 6));
     lut[b] = (a << 24 | Math.round(bl) << 16 | Math.round(g) << 8 | Math.round(r)) >>> 0;
   }
   return lut;
@@ -124,11 +124,12 @@ export function drawLiqHeat(ctx, o, env) {
     sMax = Math.pow(1.1, Math.round(Math.log(Math.max(1, sMax)) / Math.log(1.1)));
   }
   const pal = LIQ_PALETTES[s.palette] || LIQ_PALETTES.deepdom;
-  const lutKey = `${s.palette}|${sMax.toFixed(1)}|${s.minSize}|${s.opacity}|${s.gamma}`;
+  const lutKey = `${s.palette}|${sMax.toFixed(1)}|${s.minSize}|${s.opacity}|${s.gamma}|${s.floor}`;
   if (!o._lutB || o._lutKey !== lutKey) {
     const op = Math.max(0.05, Math.min(1, +s.opacity || 0.95)), gm = +s.gamma || 0.75, mn = +s.minSize || 0;
-    o._lutB = makeLut(Array.isArray(pal) ? pal : pal.bid, sMax, mn, op, gm);
-    o._lutA = Array.isArray(pal) ? o._lutB : makeLut(pal.ask, sMax, mn, op, gm);
+    const fl = Number.isFinite(+s.floor) ? Math.max(0, Math.min(1, +s.floor)) : 0.3;
+    o._lutB = makeLut(Array.isArray(pal) ? pal : pal.bid, sMax, mn, op, gm, fl);
+    o._lutA = Array.isArray(pal) ? o._lutB : makeLut(pal.ask, sMax, mn, op, gm, fl);
     o._lutKey = lutKey;
   }
   // ganzes geladenes Stück als Bild, wenn es nicht zu groß ist (dann bleibt es beim Verschieben gleich)
