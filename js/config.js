@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.3', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.4', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -46,6 +46,7 @@ export const TEMPLATES = {
       { type: 'gexheat', s: { opacity: 0.4, range: 3, nodes: true, nodesN: 3, axis: false } },
       { type: 'vwap', s: { period: 'day', b3: false, b4: false, outer: false, labels: false, axis: false } },
       { type: 'tvwap' },
+      { type: 'pvwap', visible: false },
       { type: 'rvwap', s: { axis: false, feed: '' } },
       { type: 'keylevels', s: { tails: false, singles: false, pq: false, py: false, w52l: false, w52h: false, dates: false } },
       { type: 'naked', s: { singles: false } },
@@ -55,15 +56,16 @@ export const TEMPLATES = {
   },
   bild: {
     name: 'Standard (meine Key Levels)',
-    desc: 'TPO, Key Levels, VWAP-Bänder, VWAPs W/M/Q/Y mit Box der Vorperiode, RVWAP 365/90/7 (wie WEB3 Vince), High Volume Bars, Naked POC/UFA/Tails, Institutionelle Level, SFP, Volumen-Kerzen, Big Trades',
+    desc: 'TPO, Key Levels, VWAP-Bänder, Zeitbasierte VWAPs W/M/Q/Y (eine Farbe), RVWAP 365/90/7 (wie WEB3 Vince), High Volume Bars, Naked POC/UFA/Tails, Institutionelle Level, SFP, Volumen-Kerzen, Big Trades',
     list: [
       { type: 'tpo' },
       { type: 'keylevels' },
       { type: 'vwap', s: { period: 'day' } },
       { type: 'tvwap' },
+      { type: 'pvwap', visible: false },
       { type: 'rvwap' },
       { type: 'hvb' },
-      { type: 'htfvwap', s: { w: false, pw: false, m: false, pm: false, q: false, pq: false, y: false, py: false } },
+      { type: 'htfvwap', s: { w: false, pw: false, m: false, pm: false, q: false, pq: false, y: false, py: false, qs: false } },
       { type: 'naked', s: { singles: false } },
       { type: 'inst' },
       { type: 'sfp' },

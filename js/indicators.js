@@ -168,89 +168,30 @@ const vwap = {
 };
 
 // ============================================================================ TQI: Zeitbasierte VWAPs W / M / Q / Y (wie WEB3 Vince)
-// Je Periode: VWAP ab Periodenbeginn über die ganze Chart-Historie (±1σ als VAH / VAL), über jeder Periode die Box der
-// letzten abgeschlossenen Periode (VAL bis VAH, gepunktet VAH / VWAP / VAL) und frühere Jahre / Quartale / Monate als Linien bis heute.
-// Gerechnet auf einer festen Auflösung je Periode (oder der Chart-Zeiteinheit, wenn die gröber ist), damit Werte und Boxen
-// in jeder Zeiteinheit gleich bleiben; laufende Periode live.
+// Wie in „Trading mit VWAPs #4: Zeitbasierter VWAP“: je Periode der Developing VWAP ab Periodenbeginn (±1σ = VAH / VAL als Zone),
+// über jeder Periode der Kasten der Periode davor (VAL bis VAH, gestrichelt VAH / VWAP / VAL). Alles in einer Farbe.
+// Gerechnet auf einer festen Auflösung je Periode (oder der Chart-Zeiteinheit, wenn die gröber ist); laufende Periode live.
 const TVP = [
   { k: 'w', kind: 'week', tag: 'W', name: 'Woche', res: '15m' },
   { k: 'm', kind: 'month', tag: 'M', name: 'Monat', res: '1h' },
   { k: 'q', kind: 'quarter', tag: 'Q', name: 'Quartal', res: '4h' },
   { k: 'y', kind: 'year', tag: 'Y', name: 'Jahr', res: '4h' },
 ];
-const MON_DE = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
-/** Name einer Periode für die Beschriftung (t = Periodenstart ohne Session-Verschiebung). */
-function tvName(t, kind) {
-  const d = new Date(t), yy = String(d.getUTCFullYear()).slice(2);
-  if (kind === 'year') return String(d.getUTCFullYear());
-  if (kind === 'quarter') return `Q${Math.floor(d.getUTCMonth() / 3) + 1} ${yy}`;
-  if (kind === 'month') return `${MON_DE[d.getUTCMonth()]} ${yy}`;
-  return `KW ${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}.`;
-}
+const TV_COLOR = '#b4566a';
 const tvRes = (P, chartTf) => (tfMs(chartTf) > tfMs(P.res) ? chartTf : P.res);
-const tvOld = (s, P) => (P.k === 'y' ? s.oldY : P.k === 'q' ? s.oldQ : P.k === 'm' ? s.oldM : false);
-const tvwap = {
-  type: 'tvwap', name: 'Zeitbasierte VWAPs W / M / Q / Y', cat: 'tqi', pane: 'main',
-  desc: 'Weekly, Monthly, Quarterly und Yearly VWAP ab Beginn jeder Periode mit ±1σ (VAH / VAL). Über jeder Periode die Box der letzten Periode (VAH, VWAP, VAL) wie bei WEB3 Vince, dazu frühere Jahre und Quartale (z. B. ab 2024) als Linien bis heute.',
-  defaults: {
-    w: true, m: true, q: true, y: true, source: 'ohlc4',
-    line: true, band: true, width: 1,
-    box: true, boxLines: true, boxLabels: true, boxN: 1000, boxAlpha: 0.05,
-    oldY: true, oldQ: true, oldM: false, oldFrom: 2024,
-    labels: true, axis: true,
-    cw: '#2962ff', cm: '#ff9800', cq: '#ab47bc', cy: '#26a69a',
-  },
-  schema: [
-    { sec: 'Perioden' },
-    { k: 'w', label: 'Woche (Weekly VWAP)', t: 'bool', color: 'cw' },
-    { k: 'm', label: 'Monat (Monthly VWAP)', t: 'bool', color: 'cm' },
-    { k: 'q', label: 'Quartal (Quarterly VWAP)', t: 'bool', color: 'cq' },
-    { k: 'y', label: 'Jahr (Yearly VWAP)', t: 'bool', color: 'cy' },
-    { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
-    { sec: 'Laufende Periode' },
-    { k: 'line', label: 'VWAP ab Periodenbeginn (ganze Historie)', t: 'bool', width: 'width' },
-    { k: 'band', label: 'VAH / VAL (±1σ)', t: 'bool' },
-    { sec: 'Box der letzten Periode (wie WEB3 Vince)' },
-    { k: 'box', label: 'Über jeder Periode die Box der Periode davor (VAL bis VAH)', t: 'bool' },
-    { k: 'boxLines', label: 'Linien VAH / VWAP / VAL in der Box (gepunktet)', t: 'bool', offIf: ['box', false] },
-    { k: 'boxLabels', label: 'Namen an der aktuellen Box (pW VAH, pW VWAP, pW VAL …)', t: 'bool', offIf: ['box', false] },
-    { k: 'boxN', label: 'Wie viele Perioden zurück', t: 'int', min: 1, max: 1000, offIf: ['box', false] },
-    { k: 'boxAlpha', label: 'Deckkraft der Box', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['box', false] },
-    { sec: 'Frühere Perioden als Linien bis heute (VAH / VWAP / VAL)' },
-    { k: 'oldY', label: 'Jahre (z. B. 2024 VAL)', t: 'bool' },
-    { k: 'oldQ', label: 'Quartale (z. B. Q3 25 VAH)', t: 'bool' },
-    { k: 'oldM', label: 'Monate', t: 'bool' },
-    { k: 'oldFrom', label: 'Ab Jahr', t: 'int', min: 2010, max: 2100 },
-    { sec: 'Beschriftung', tab: 'style' },
-    { k: 'labels', label: 'Namen an den Linien (W VWAP, 2024 VAL …)', t: 'bool' },
-    { k: 'axis', label: 'Preis-Labels der VWAPs auf der Preisskala', t: 'bool' },
-  ],
-  title(s) {
-    const on = TVP.filter(P => s[P.k]).map(P => P.tag);
-    return `VWAP ${on.join(' ') || '–'} · Box Vorperiode${TVP.some(P => s[P.k] && tvOld(s, P)) ? ' · ab ' + s.oldFrom : ''}`;
-  },
-  needs(s, c) {
-    const first = c.bars.length ? Math.min(c.bars[0].t, c.now) : c.now;
-    const req = [];
-    for (const P of TVP) {
-      if (!s[P.k]) continue;
-      // ab der Periode vor der ersten Chart-Periode (für deren Box), bei früheren Perioden ab Jahr X
-      let from = periodPrev(periodStart(first, P.kind, c.offset), P.kind, c.offset);
-      if (tvOld(s, P)) from = Math.min(from, Date.UTC(s.oldFrom, 0, 1) + c.offset);
-      req.push({ tf: tvRes(P, c.tf), from });
-    }
-    return req;
-  },
-  compute(s, c) {
-    const per = [];
-    const cb = c.bars, n = cb.length;
-    for (const P of TVP) {
-      if (!s[P.k]) continue;
-      const res = tvRes(P, c.tf);
-      const st = c.store(res);
-      if (!st || !st.bars.length || !n) continue;
-      const rb = st.bars;
-      const r = anchoredVwap(rb, { source: s.source, period: P.kind, offset: c.offset });
+/** Abgeschlossene Perioden (prev) und laufende Periode (cur) je Periode – gemeinsam für beide VWAP-Indikatoren. */
+function tvPeriods(s, c, withLines) {
+  const per = [];
+  const cb = c.bars, n = cb.length;
+  for (const P of TVP) {
+    if (!s[P.k]) continue;
+    const res = tvRes(P, c.tf);
+    const st = c.store(res);
+    if (!st || !st.bars.length || !n) continue;
+    const rb = st.bars;
+    const r = anchoredVwap(rb, { source: s.source, period: P.kind, offset: c.offset });
+    const x = { P, prev: r.prev, cur: r.cur };
+    if (withLines) {
       // auf die Chart-Kerzen legen: Wert der letzten fertigen Kerze derselben Periode (letzte Chart-Kerze: laufender Wert)
       const vwap = new Float64Array(n).fill(NaN), sd = new Float64Array(n).fill(NaN), breaks = new Uint8Array(n);
       let j = -1, lastPs = NaN;
@@ -261,68 +202,128 @@ const tvwap = {
         const k = i === n - 1 ? rb.length - 1 : j;
         if (k >= 0 && r.pStart[k] === ps && Number.isFinite(r.vwap[k])) { vwap[i] = r.vwap[k]; sd[i] = r.sd[k]; }
       }
-      per.push({ P, col: s['c' + P.k], vwap, sd, breaks, prev: r.prev, cur: r.cur });
+      Object.assign(x, { vwap, sd, breaks });
     }
-    return { per };
+    per.push(x);
+  }
+  return per;
+}
+/** Kasten + gestrichelte Linien VAH / VWAP / VAL einer Vorperiode über eine Periode (to = null: bis zum rechten Rand). */
+function tvBox(sc, s, p, tag, from, to, labels) {
+  const hex = splitColor(s.color).hex;
+  const hi = p.vwap + p.sd, lo = p.vwap - p.sd;
+  if (s.boxAlpha > 0) sc.box({ from, to, top: hi, bottom: lo, fill: rgba(hex, s.boxAlpha) });
+  const lab = (nm) => (labels ? `p${tag} ${nm}` : null);
+  sc.level({ p: hi, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAH'), lc: hex });
+  sc.level({ p: p.vwap, from, to, color: rgba(hex, 0.95), dash: 'dashed', width: 1, label: lab('VWAP'), lc: hex });
+  sc.level({ p: lo, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAL'), lc: hex });
+}
+const tvwap = {
+  type: 'tvwap', name: 'Zeitbasierte VWAPs W / M / Q / Y', cat: 'tqi', pane: 'main',
+  desc: 'Wie bei WEB3 Vince: je Woche, Monat, Quartal und Jahr der Developing VWAP ab Periodenbeginn mit ±1σ (VAH / VAL) als Zone, über jeder Periode der Kasten der Periode davor (VAH, VWAP, VAL). Alles in einer Farbe.',
+  defaults: {
+    w: true, m: true, q: true, y: true, source: 'ohlc4',
+    line: true, band: true, zoneAlpha: 0.045, width: 1,
+    box: true, boxAlpha: 0.025, boxLabels: true, boxN: 1000,
+    labels: true, axis: true, color: TV_COLOR,
   },
+  schema: [
+    { sec: 'Perioden' },
+    { k: 'w', label: 'Woche (Weekly VWAP)', t: 'bool' },
+    { k: 'm', label: 'Monat (Monthly VWAP)', t: 'bool' },
+    { k: 'q', label: 'Quartal (Quarterly VWAP)', t: 'bool' },
+    { k: 'y', label: 'Jahr (Yearly VWAP)', t: 'bool' },
+    { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
+    { k: 'color', label: 'Farbe (eine für alles)', t: 'color' },
+    { sec: 'Developing VWAP (laufende Periode, ganze Historie)' },
+    { k: 'line', label: 'VWAP', t: 'bool', width: 'width' },
+    { k: 'band', label: 'VAH / VAL (±1σ) als Zone', t: 'bool' },
+    { k: 'zoneAlpha', label: 'Deckkraft der Zone', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['band', false] },
+    { sec: 'Kasten der Vorperiode (Previous VAH / VWAP / VAL)' },
+    { k: 'box', label: 'Über jeder Periode der Kasten der Periode davor', t: 'bool' },
+    { k: 'boxAlpha', label: 'Deckkraft des Kastens', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['box', false] },
+    { k: 'boxLabels', label: 'Namen am aktuellen Kasten (pW VAH, pW VWAP, pW VAL …)', t: 'bool', offIf: ['box', false] },
+    { k: 'boxN', label: 'Wie viele Perioden zurück', t: 'int', min: 1, max: 1000, offIf: ['box', false] },
+    { sec: 'Beschriftung', tab: 'style' },
+    { k: 'labels', label: 'Namen an den Linien (W VWAP, M VAH …)', t: 'bool' },
+    { k: 'axis', label: 'Preis-Labels der VWAPs auf der Preisskala', t: 'bool' },
+  ],
+  title(s) { return `VWAP ${TVP.filter(P => s[P.k]).map(P => P.tag).join(' ') || '–'}${s.box ? ' · Previous' : ''}`; },
+  needs(s, c) {
+    const first = c.bars.length ? Math.min(c.bars[0].t, c.now) : c.now;
+    // ab der Periode vor der ersten Chart-Periode (für deren Kasten)
+    return TVP.filter(P => s[P.k]).map(P => ({ tf: tvRes(P, c.tf), from: periodPrev(periodStart(first, P.kind, c.offset), P.kind, c.offset) }));
+  },
+  compute(s, c) { return { per: tvPeriods(s, c, true) }; },
   values(s, d, i) {
-    const out = [];
-    for (const x of d.per) if (s.line) out.push({ v: x.vwap[i], color: splitColor(x.col).hex, label: x.P.tag + ' VWAP' });
-    return out;
+    const hex = splitColor(s.color).hex;
+    return s.line ? d.per.map(x => ({ v: x.vwap[i], color: hex, label: x.P.tag + ' VWAP' })) : [];
   },
   draw(s, d, sc, c) {
     const last = c.bars.length - 1;
     if (last < 0) return;
+    const hex = splitColor(s.color).hex;
     const t0 = c.bars[0].t, endT = c.bars[last].t + c.tfMs;
     for (const x of d.per) {
       const { P } = x;
-      const hex = splitColor(x.col).hex;
-      // Box der letzten Periode über jeder Periode (die aktuelle bis zur letzten Kerze)
       if (s.box && x.prev.length) {
         const np = x.prev.length;
         for (let k = Math.max(0, np - (s.boxN || 1000)); k < np; k++) {
-          const p = x.prev[k];
-          const from = periodNext(p.start, P.kind, c.offset);
+          const from = periodNext(x.prev[k].start, P.kind, c.offset);
           if (from >= endT) continue;
           const nx = periodNext(from, P.kind, c.offset);
           if (nx <= t0) continue;
-          const to = Math.min(nx, endT);
-          const hi = p.vwap + p.sd, lo = p.vwap - p.sd;
-          sc.box({ from, to, top: hi, bottom: lo, fill: rgba(hex, s.boxAlpha) });
-          if (s.boxLines) {
-            const lab = (nm) => (s.boxLabels && k === np - 1 ? `p${P.tag} ${nm}` : null);
-            sc.level({ p: hi, from, to, color: rgba(hex, 0.7), dash: 'dotted', label: lab('VAH'), lc: hex });
-            sc.level({ p: p.vwap, from, to, color: rgba(hex, 0.95), dash: 'dotted', label: lab('VWAP'), lc: hex });
-            sc.level({ p: lo, from, to, color: rgba(hex, 0.7), dash: 'dotted', label: lab('VAL'), lc: hex });
-          }
+          tvBox(sc, s, x.prev[k], P.tag, from, Math.min(nx, endT), s.boxLabels && k === np - 1);
         }
       }
-      // frühere Perioden ab Jahr X als Linien bis heute (die letzte Periode steckt schon in der aktuellen Box)
-      if (tvOld(s, P) && x.prev.length) {
-        const tFrom = Date.UTC(s.oldFrom, 0, 1) + c.offset;
-        const np = x.prev.length;
-        for (let k = 0; k < np; k++) {
-          if (s.box && k === np - 1) continue;
-          const p = x.prev[k];
-          if (p.start < tFrom) continue;
-          const from = periodNext(p.start, P.kind, c.offset);
-          const name = tvName(p.start - c.offset, P.kind);
-          for (const [nm, v] of [['VAH', p.vwap + p.sd], ['VWAP', p.vwap], ['VAL', p.vwap - p.sd]]) {
-            sc.level({ p: v, from, color: rgba(hex, nm === 'VWAP' ? 0.85 : 0.6), dash: nm === 'VWAP' ? null : 'dashed', label: s.labels ? `${name} ${nm}` : null, lc: hex });
-          }
-        }
-      }
-      // laufende VWAPs ab Periodenbeginn
       if (s.band) {
         const b = bandArrays(x.vwap, x.sd, 1);
-        sc.line(b.up, { color: rgba(hex, 0.55), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} VAH` : null, lc: hex });
-        sc.line(b.dn, { color: rgba(hex, 0.55), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} VAL` : null, lc: hex });
+        if (s.zoneAlpha > 0) sc.fill(b.up, b.dn, { color: rgba(hex, s.zoneAlpha), breaks: x.breaks });
+        sc.line(b.up, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAH` : null, lc: hex });
+        sc.line(b.dn, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAL` : null, lc: hex });
       }
       if (s.line) {
         sc.line(x.vwap, { color: rgba(hex, 0.95), width: s.width, breaks: x.breaks, label: s.labels ? `${P.tag} VWAP` : null, lc: hex });
         if (s.axis) sc.axisLabel(x.vwap[last], null, hex, '#fff');
       }
     }
+  },
+};
+// ============================================================================ TQI: Previous VWAPs pW / pM / pQ / pY (wie WEB3 Vince)
+// Nur die Werte der letzten abgeschlossenen Periode – Previous Week, Month, Quarter, Year: VAH, VWAP, VAL als Kasten mit
+// gestrichelten Linien über der laufenden Periode bis zum rechten Rand. Eine Farbe.
+const pvwap = {
+  type: 'pvwap', name: 'Previous VWAPs pW / pM / pQ / pY', cat: 'tqi', pane: 'main',
+  desc: 'Nur die Vorperioden wie bei WEB3 Vince: Previous Week, Previous Month, Previous Quarter und Previous Year – VAH, VWAP und VAL (±1σ) der letzten Periode als Kasten über der laufenden Periode. Eine Farbe.',
+  defaults: { w: true, m: true, q: true, y: true, source: 'ohlc4', boxAlpha: 0.025, labels: true, color: TV_COLOR },
+  schema: [
+    { sec: 'Vorperioden' },
+    { k: 'w', label: 'Previous Week (pW VAH / VWAP / VAL)', t: 'bool' },
+    { k: 'm', label: 'Previous Month (pM)', t: 'bool' },
+    { k: 'q', label: 'Previous Quarter (pQ)', t: 'bool' },
+    { k: 'y', label: 'Previous Year (pY)', t: 'bool' },
+    { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
+    { sec: 'Darstellung', tab: 'style' },
+    { k: 'color', label: 'Farbe (eine für alles)', t: 'color' },
+    { k: 'boxAlpha', label: 'Deckkraft des Kastens (0 = nur Linien)', t: 'num', min: 0, max: 1, step: 0.01 },
+    { k: 'labels', label: 'Namen (pW VAH, pM VWAP …)', t: 'bool' },
+  ],
+  title(s) { return 'Previous VWAP ' + (TVP.filter(P => s[P.k]).map(P => 'p' + P.tag).join(' ') || '–'); },
+  needs(s, c) {
+    return TVP.filter(P => s[P.k]).map(P => ({ tf: tvRes(P, c.tf), from: periodPrev(periodStart(c.now, P.kind, c.offset), P.kind, c.offset) }));
+  },
+  compute(s, c) {
+    const out = [];
+    for (const x of tvPeriods(s, c, false)) {
+      const cur = periodStart(c.now, x.P.kind, c.offset);
+      const p = x.prev[x.prev.length - 1];
+      // nur die direkt vorherige Periode (fehlt sie in den Daten, lieber nichts zeigen)
+      if (p && periodNext(p.start, x.P.kind, c.offset) === cur) out.push({ P: x.P, p, from: cur });
+    }
+    return { out };
+  },
+  draw(s, d, sc) {
+    for (const x of d.out) tvBox(sc, s, x.p, x.P.tag, x.from, null, s.labels);
   },
 };
 
@@ -2579,6 +2580,6 @@ const absorptionInd = {
   },
 };
 
-export const REGISTRY = [vwap, tvwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
+export const REGISTRY = [vwap, tvwap, pvwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
 export const TYPES = Object.fromEntries(REGISTRY.map(t => [t.type, t]));
 export const CATEGORIES = [['tqi', 'Meine Indikatoren (TQI)'], ['of', 'Orderflow'], ['std', 'Standard']];

@@ -134,7 +134,7 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 1; st.rvwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 2; st.rvwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
     if ((saved.tplV || 0) < 2) {
       // Standard-Vorlage = Einstellung vom PC (26.11.). War sie aus Versehen in „Nur Key Levels“ (2. Vorlage) gebaut,
       // wird sie von dort 1:1 in die Standard-Vorlage verschoben und „Nur Key Levels“ wieder auf Werkseinstellung gesetzt.
@@ -201,6 +201,22 @@ export class App {
         l.splice(at + 1, 0, { uid: U.uid(), type: 'tvwap', visible: true, s: U.deepClone(TYPES.tvwap.defaults) });
       }
       st.tvwapV = 1;
+    }
+    if ((saved.tvwapV || 0) < 2) {
+      // 1.9.4: Zeitbasierte VWAPs in einer Farbe wie bei WEB3 Vince (statt vier Farben, keine Liste aller Quartale);
+      // dazu der Indikator „Previous VWAPs pW / pM / pQ / pY“ (zum Einschalten), VWAP-Level ohne die Liste aller Quartale
+      const lists = [st.indicators, ...Object.values(st.tplState || {}), ...Object.values(st.perSym || {}).map(v => v?.ind), ...(st.userTpls || []).map(t => t?.list)].filter(Array.isArray);
+      for (const l of lists) {
+        const i = l.findIndex(x => x?.type === 'tvwap');
+        if (i >= 0) {
+          l[i].s = U.deepClone(TYPES.tvwap.defaults);
+          if (!l.some(x => x?.type === 'pvwap')) l.splice(i + 1, 0, { uid: U.uid(), type: 'pvwap', visible: false, s: U.deepClone(TYPES.pvwap.defaults) });
+        }
+        for (const x of l) if (x?.type === 'htfvwap' && x.s) x.s.qs = false;
+      }
+      if (st.myDefaults?.htfvwap) st.myDefaults.htfvwap.qs = false;
+      delete st.myDefaults?.tvwap;
+      st.tvwapV = 2;
     }
     if ((saved.hvbV || 0) < 1) {
       // High Volume Bars wie „High Volume Bars w3v“ in TradingView: Kerzen blau/rosa, POC türkis gepunktet, VA grau, Chart-Zeiteinheit
