@@ -9,6 +9,7 @@ import { ALERT_CONDS } from './alerts.js';
 import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE } from './levelalerts.js';
 import { LAYOUTS, layIcon, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
+import { stars, STARS_KEY } from './stars.js';
 import { TIMEFRAMES, fmtPrice, fmtPct, fmtCompact, fmtTime, fmtDateTime, tzOffsetLabel, escapeHtml as esc, nf, deepClone, mergeDefaults, niceStep, periodStart, cssColor, splitColor, joinColor, mixHex, SESSION_MODES } from './util.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -99,6 +100,15 @@ export class UI {
     document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.pop') && !e.target.closest('[data-pop]')) this.closePop(); });
     setInterval(() => { if (this.tapeDirty) this.renderTape(); }, 400);
     setInterval(() => this.loadWatchlist(), 15000);
+    // Sterne aus einem anderen Fenster desselben Browsers: Watchlist neu zeichnen
+    window.addEventListener('storage', (e) => { if (e.key === STARS_KEY) this.refreshStars(); });
+  }
+
+  /** Sternliste hat sich geändert: offene Watchlist (rechts bzw. Handy) neu zeichnen. */
+  refreshStars() {
+    const st = this.app.state;
+    if (st.rightOpen && st.rightPanel === 'watch') this.renderRight();
+    this._mWatchRender?.();
   }
 
   renderAll() {
@@ -977,15 +987,10 @@ export class UI {
     $('#traderBtn')?.classList.toggle('on', !!a.trader?.open);
     if (p === 'watch') {
       head.innerHTML = `<b>Watchlist</b><span class="muted">${ATAS_INFO && a.market.local ? `${esc(ATAS_INFO.symbol)} über ATAS · Coins über Binance` : a.market.label}</span><div class="grow"></div><button class="tb icon" id="wlAdd" title="Symbol hinzufügen">${ICON.plus}</button>`;
-      body.innerHTML = `<div class="wl-head"><span>Symbol</span><span>Letzter</span><span>Änd. %</span></div>` + st.watchlist.map(b => `
-        <div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${b}" data-m="${this.wlMarket(b)}">
-          <span class="wl-sym">${coinBadge(b, 18)}<b>${esc(MARKETS[this.wlMarket(b)].ticker(b))}</b></span>
-          <span class="wl-px">${this.wl.get(b)?.last != null ? a.fmt(this.wl.get(b).last, undefined) : '…'}</span>
-          <span class="wl-ch ${(this.wl.get(b)?.chg ?? 0) >= 0 ? 'up' : 'dn'}">${this.wl.get(b) ? fmtPct(this.wl.get(b).chg) : ''}</span>
-          <button class="wl-x" data-rm="${b}" title="Entfernen">${ICON.close}</button>
-        </div>`).join('');
+      body.innerHTML = `<div class="wl-head"><span>Symbol</span><span>Letzter</span><span>Änd. %</span></div>` + this.wlListHtml(18, true);
       $('#wlAdd').onclick = () => this.openSymbolDialog(true);
       $$('.wl-row', body).forEach(r => r.onclick = (e) => {
+        if (e.target.closest('[data-star]')) { stars.toggle(r.dataset.base); this.renderRight(); return; }
         if (e.target.closest('[data-rm]')) { a.setState({ watchlist: st.watchlist.filter(x => x !== r.dataset.base) }, { render: false }); this.renderRight(); return; }
         a.setSymbol(r.dataset.base, r.dataset.m);
       });
@@ -1013,6 +1018,24 @@ export class UI {
     this.reconnectDom();
   }
 
+  /** Eine Watchlist-Zeile: Stern, Coin, letzter Kurs, Änderung; rm = Knopf „Entfernen“ (nur Watchlist, nicht Sternliste). */
+  wlRowHtml(b, badge, rm) {
+    const st = this.app.state, t = this.wl.get(b), on = stars.has(b), m = this.wlMarket(b);
+    return `<div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${esc(b)}" data-m="${m}">
+          <span class="wl-sym"><button class="wl-star ${on ? 'on' : ''}" data-star="${esc(b)}" title="${on ? 'Stern entfernen' : 'Stern setzen – kommt oben in die Sternliste'}">${on ? ICON.starFill : ICON.star}</button>${coinBadge(b, badge)}<b>${esc(MARKETS[m].ticker(b))}</b></span>
+          <span class="wl-px">${t?.last != null ? fmtPrice(t.last) : '…'}</span>
+          <span class="wl-ch ${(t?.chg ?? 0) >= 0 ? 'up' : 'dn'}">${t ? fmtPct(t.chg) : ''}</span>
+          ${rm ? `<button class="wl-x" data-rm="${esc(b)}" title="Entfernen">${ICON.close}</button>` : ''}
+        </div>`;
+  }
+  /** Watchlist wie in TradingView: oben die Sternliste (alle Symbole mit Stern), darunter der Rest der Watchlist. */
+  wlListHtml(badge, rm) {
+    const fav = stars.list(), rest = this.app.state.watchlist.filter(b => !fav.includes(b));
+    if (!fav.length) return rest.map(b => this.wlRowHtml(b, badge, rm)).join('');
+    return `<div class="wl-sec star-sec">${ICON.starFill}<span>Sternliste</span></div>` + fav.map(b => this.wlRowHtml(b, badge, false)).join('')
+      + (rest.length ? `<div class="wl-sec">Watchlist</div>` + rest.map(b => this.wlRowHtml(b, badge, rm)).join('') : '');
+  }
+
   /**
    * Markt eines Watchlist-Eintrags. Im lokalen Terminal stehen NQ (ATAS) und Coins in einer Liste: NQ öffnet über ATAS,
    * Coins über Binance Perp, solange der Chart auf NQ steht; sonst bleibt der Markt des Charts.
@@ -1029,7 +1052,8 @@ export class UI {
     const a = this.app, st = a.state;
     if (!(st.rightOpen && st.rightPanel === 'watch') && !this._mWatch) return;
     if (document.visibilityState !== 'visible') return;
-    await Promise.allSettled(st.watchlist.map(async (b) => {
+    const syms = [...new Set([...stars.list(), ...st.watchlist])];
+    await Promise.allSettled(syms.map(async (b) => {
       const m = MARKETS[this.wlMarket(b)];
       if (!m?.ad?.fetchTicker) return;
       try { const t = await m.ad.fetchTicker(m.inst(b)); this.wl.set(b, t); } catch { /* nicht auf dieser Börse */ }
@@ -1153,14 +1177,18 @@ export class UI {
       <button class="row-btn" data-k="sync">${ICON.layers}<span>Sync PC ↔ Handy</span></button>
       <button class="row-btn" data-k="set">${ICON.gear}<span>Einstellungen</span></button>
     </div>`);
-    const close = this.modal('Mehr', body, { onClose: () => { this._mWatch = false; this._mDom = false; this.reconnectDom(); } });
+    const close = this.modal('Mehr', body, { onClose: () => { this._mWatch = false; this._mDom = false; this._mWatchRender = null; this.reconnectDom(); } });
     const show = (k) => {
       $$('#mSeg button', body).forEach(b => b.classList.toggle('on', b.dataset.k === k));
       const p = $('#mPanel', body);
-      this._mWatch = k === 'watch'; this._mDom = k === 'dom';
+      this._mWatch = k === 'watch'; this._mDom = k === 'dom'; this._mWatchRender = null;
       if (k === 'watch') {
-        p.innerHTML = st.watchlist.map(b => `<div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${b}" data-m="${this.wlMarket(b)}"><span class="wl-sym">${coinBadge(b, 20)}<b>${esc(MARKETS[this.wlMarket(b)].ticker(b))}</b></span><span class="wl-px">${this.wl.get(b) ? fmtPrice(this.wl.get(b).last) : '…'}</span><span class="wl-ch ${(this.wl.get(b)?.chg ?? 0) >= 0 ? 'up' : 'dn'}">${this.wl.get(b) ? fmtPct(this.wl.get(b).chg) : ''}</span></div>`).join('');
-        $$('.wl-row', p).forEach(r => r.onclick = () => { close(); a.setSymbol(r.dataset.base, r.dataset.m); });
+        p.innerHTML = this.wlListHtml(20, false);
+        $$('.wl-row', p).forEach(r => r.onclick = (e) => {
+          if (e.target.closest('[data-star]')) { stars.toggle(r.dataset.base); show('watch'); return; }
+          close(); a.setSymbol(r.dataset.base, r.dataset.m);
+        });
+        this._mWatchRender = () => show('watch');
         this.loadWatchlist();
       } else if (k === 'tape') {
         p.innerHTML = `<div class="tp-head"><span>Zeit</span><span>Preis</span><span>Größe $</span></div><div id="mTape" class="tape"></div>`;
@@ -1421,16 +1449,22 @@ export class UI {
       const term = q.value.trim().toUpperCase();
       let coins = COINS.filter(([b, n]) => !term || b.includes(term) || n.toUpperCase().includes(term));
       if (term && /^[A-Z0-9]{2,12}$/.test(term) && !COINS.some(([b]) => b === term)) coins = [[term, 'eigenes Symbol'], ...coins];
+      // Sternliste zuerst (ohne Suchbegriff auch eigene Symbole mit Stern)
+      const fav = stars.list();
+      if (!term) for (const b of [...fav].reverse()) if (!coins.some(([x]) => x === b)) coins.unshift([b, COIN_NAME[b] || 'eigenes Symbol']);
+      coins = [...coins.filter(([b]) => fav.includes(b)).sort((x, y) => fav.indexOf(x[0]) - fav.indexOf(y[0])), ...coins.filter(([b]) => !fav.includes(b))];
       const mks = mk === 'all' ? Object.values(MARKETS) : [MARKETS[mk]];
       const rows = [];
       // ATAS-Markt nur mit dem Symbol aus ATAS, Krypto-Börsen ohne es
       for (const [b, n] of coins.slice(0, 60)) for (const m of mks) { if (ATAS_INFO && (m.local ? b !== ATAS_INFO.symbol : b === ATAS_INFO.symbol)) continue; rows.push({ b, n, m }); }
       $('#symList', body).innerHTML = rows.slice(0, 240).map(r => `<div class="sym-row ${r.b === st.base && r.m.id === st.market ? 'on' : ''}" data-b="${r.b}" data-m="${r.m.id}">
-        ${coinBadge(r.b, 24)}<b>${esc(r.m.ticker(r.b))}</b><span class="nm">${esc(r.n)}</span><span class="grow"></span><span class="mk">${esc(r.m.desc)}</span><span class="ex">${r.m.badge}</span></div>`).join('') || '<div class="muted pad">Nichts gefunden</div>';
+        <button class="sym-star ${fav.includes(r.b) ? 'on' : ''}" data-star="${esc(r.b)}" title="${fav.includes(r.b) ? 'Stern entfernen' : 'Stern setzen – kommt oben in die Sternliste'}">${fav.includes(r.b) ? ICON.starFill : ICON.star}</button>${coinBadge(r.b, 24)}<b>${esc(r.m.ticker(r.b))}</b><span class="nm">${esc(r.n)}</span><span class="grow"></span><span class="mk">${esc(r.m.desc)}</span><span class="ex">${r.m.badge}</span></div>`).join('') || '<div class="muted pad">Nichts gefunden</div>';
     };
     q.oninput = render;
     $('#symMk', body).onclick = (e) => { const c = e.target.closest('[data-mk]'); if (!c) return; mk = c.dataset.mk; $$('#symMk .chip', body).forEach(x => x.classList.toggle('on', x === c)); render(); };
     $('#symList', body).onclick = (e) => {
+      const sb = e.target.closest('[data-star]');
+      if (sb) { e.stopPropagation(); stars.toggle(sb.dataset.star); render(); this.refreshStars(); return; }
       const r = e.target.closest('[data-b]');
       if (!r) return;
       close();

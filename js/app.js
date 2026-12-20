@@ -134,7 +134,7 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 1; st.rvwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
     if ((saved.tplV || 0) < 2) {
       // Standard-Vorlage = Einstellung vom PC (26.11.). War sie aus Versehen in „Nur Key Levels“ (2. Vorlage) gebaut,
       // wird sie von dort 1:1 in die Standard-Vorlage verschoben und „Nur Key Levels“ wieder auf Werkseinstellung gesetzt.
@@ -190,6 +190,18 @@ export class App {
       if (st.myDefaults?.htfvwap) Object.assign(st.myDefaults.htfvwap, big);
       st.levelsV = 1;
     }
+    if ((saved.tvwapV || 0) < 1) {
+      // 1.9.3: Zeitbasierte VWAPs W/M/Q/Y (Box der Vorperiode wie WEB3 Vince) überall dort dazu, wo schon VWAPs im Chart sind
+      const lists = [st.indicators, ...Object.values(st.tplState || {}), ...Object.values(st.perSym || {}).map(v => v?.ind), ...(st.userTpls || []).map(t => t?.list)].filter(Array.isArray);
+      for (const l of lists) {
+        if (l.some(x => x?.type === 'tvwap')) continue;
+        let at = -1;
+        l.forEach((x, i) => { if (x && (x.type === 'vwap' || x.type === 'rvwap')) at = i; });
+        if (at < 0) continue;
+        l.splice(at + 1, 0, { uid: U.uid(), type: 'tvwap', visible: true, s: U.deepClone(TYPES.tvwap.defaults) });
+      }
+      st.tvwapV = 1;
+    }
     if ((saved.hvbV || 0) < 1) {
       // High Volume Bars wie „High Volume Bars w3v“ in TradingView: Kerzen blau/rosa, POC türkis gepunktet, VA grau, Chart-Zeiteinheit
       for (const ind of allInds()) {
@@ -223,6 +235,14 @@ export class App {
       }
       st.tpo = { ...st.tpo, colors: 'mono' };
       st.colorsV = 2;
+    }
+    if ((saved.rvwapV || 0) < 1) {
+      // 1.9.3: Rolling VWAP wie WEB3 Vince – der bisherige Standard „Bitstamp“ wird zur Aggregation Binance + Coinbase + Bybit (BTC, ETH, SOL)
+      for (const ind of [...allInds(), ...Object.values(st.perSym || {}).flatMap(v => v?.ind || [])].filter(Boolean)) {
+        if (ind.type === 'rvwap' && ind.s && ind.s.feed === 'bitstamp-spot') ind.s.feed = 'agg';
+      }
+      if (st.myDefaults?.rvwap?.feed === 'bitstamp-spot') st.myDefaults.rvwap.feed = 'agg';
+      st.rvwapV = 1;
     }
     const favV = saved.favLowCorr || 0, favTo = LOW_CORR_STEPS.at(-1)[0];
     if (favV < favTo) {

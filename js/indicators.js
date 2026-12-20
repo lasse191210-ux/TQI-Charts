@@ -1,6 +1,6 @@
 // Alle Indikatoren: Einstellungen, Rechnung und Zeichnung.
 // Hauptchart-Indikatoren zeichnen in die Scene (overlay.js), Panel-Indikatoren liefern Plots für eigene Panels.
-import { DAY, MIN, periodStart, periodPrev, periodNext, nf, fmtDayLabel, minutesToTf, rgba, mixHex, tfMs, niceStep, lowerBound, splitColor, weekStart, floorTf, INK, INK2, POC, Sessions, zonedTime, tzOffsetMs, fmtTime, fmtPrice } from './util.js';
+import { DAY, MIN, periodStart, periodPrev, periodNext, nextTf, nf, fmtDayLabel, minutesToTf, rgba, mixHex, tfMs, niceStep, lowerBound, splitColor, weekStart, floorTf, INK, INK2, POC, Sessions, zonedTime, tzOffsetMs, fmtTime, fmtPrice } from './util.js';
 import { ECON_EVENTS } from './config.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { sessionProfiles, rangeProfile } from './calc/vprofile.js';
@@ -167,23 +167,202 @@ const vwap = {
   },
 };
 
+// ============================================================================ TQI: Zeitbasierte VWAPs W / M / Q / Y (wie WEB3 Vince)
+// Je Periode: VWAP ab Periodenbeginn über die ganze Chart-Historie (±1σ als VAH / VAL), über jeder Periode die Box der
+// letzten abgeschlossenen Periode (VAL bis VAH, gepunktet VAH / VWAP / VAL) und frühere Jahre / Quartale / Monate als Linien bis heute.
+// Gerechnet auf einer festen Auflösung je Periode (oder der Chart-Zeiteinheit, wenn die gröber ist), damit Werte und Boxen
+// in jeder Zeiteinheit gleich bleiben; laufende Periode live.
+const TVP = [
+  { k: 'w', kind: 'week', tag: 'W', name: 'Woche', res: '15m' },
+  { k: 'm', kind: 'month', tag: 'M', name: 'Monat', res: '1h' },
+  { k: 'q', kind: 'quarter', tag: 'Q', name: 'Quartal', res: '4h' },
+  { k: 'y', kind: 'year', tag: 'Y', name: 'Jahr', res: '4h' },
+];
+const MON_DE = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+/** Name einer Periode für die Beschriftung (t = Periodenstart ohne Session-Verschiebung). */
+function tvName(t, kind) {
+  const d = new Date(t), yy = String(d.getUTCFullYear()).slice(2);
+  if (kind === 'year') return String(d.getUTCFullYear());
+  if (kind === 'quarter') return `Q${Math.floor(d.getUTCMonth() / 3) + 1} ${yy}`;
+  if (kind === 'month') return `${MON_DE[d.getUTCMonth()]} ${yy}`;
+  return `KW ${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}.`;
+}
+const tvRes = (P, chartTf) => (tfMs(chartTf) > tfMs(P.res) ? chartTf : P.res);
+const tvOld = (s, P) => (P.k === 'y' ? s.oldY : P.k === 'q' ? s.oldQ : P.k === 'm' ? s.oldM : false);
+const tvwap = {
+  type: 'tvwap', name: 'Zeitbasierte VWAPs W / M / Q / Y', cat: 'tqi', pane: 'main',
+  desc: 'Weekly, Monthly, Quarterly und Yearly VWAP ab Beginn jeder Periode mit ±1σ (VAH / VAL). Über jeder Periode die Box der letzten Periode (VAH, VWAP, VAL) wie bei WEB3 Vince, dazu frühere Jahre und Quartale (z. B. ab 2024) als Linien bis heute.',
+  defaults: {
+    w: true, m: true, q: true, y: true, source: 'ohlc4',
+    line: true, band: true, width: 1,
+    box: true, boxLines: true, boxLabels: true, boxN: 1000, boxAlpha: 0.05,
+    oldY: true, oldQ: true, oldM: false, oldFrom: 2024,
+    labels: true, axis: true,
+    cw: '#2962ff', cm: '#ff9800', cq: '#ab47bc', cy: '#26a69a',
+  },
+  schema: [
+    { sec: 'Perioden' },
+    { k: 'w', label: 'Woche (Weekly VWAP)', t: 'bool', color: 'cw' },
+    { k: 'm', label: 'Monat (Monthly VWAP)', t: 'bool', color: 'cm' },
+    { k: 'q', label: 'Quartal (Quarterly VWAP)', t: 'bool', color: 'cq' },
+    { k: 'y', label: 'Jahr (Yearly VWAP)', t: 'bool', color: 'cy' },
+    { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
+    { sec: 'Laufende Periode' },
+    { k: 'line', label: 'VWAP ab Periodenbeginn (ganze Historie)', t: 'bool', width: 'width' },
+    { k: 'band', label: 'VAH / VAL (±1σ)', t: 'bool' },
+    { sec: 'Box der letzten Periode (wie WEB3 Vince)' },
+    { k: 'box', label: 'Über jeder Periode die Box der Periode davor (VAL bis VAH)', t: 'bool' },
+    { k: 'boxLines', label: 'Linien VAH / VWAP / VAL in der Box (gepunktet)', t: 'bool', offIf: ['box', false] },
+    { k: 'boxLabels', label: 'Namen an der aktuellen Box (pW VAH, pW VWAP, pW VAL …)', t: 'bool', offIf: ['box', false] },
+    { k: 'boxN', label: 'Wie viele Perioden zurück', t: 'int', min: 1, max: 1000, offIf: ['box', false] },
+    { k: 'boxAlpha', label: 'Deckkraft der Box', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['box', false] },
+    { sec: 'Frühere Perioden als Linien bis heute (VAH / VWAP / VAL)' },
+    { k: 'oldY', label: 'Jahre (z. B. 2024 VAL)', t: 'bool' },
+    { k: 'oldQ', label: 'Quartale (z. B. Q3 25 VAH)', t: 'bool' },
+    { k: 'oldM', label: 'Monate', t: 'bool' },
+    { k: 'oldFrom', label: 'Ab Jahr', t: 'int', min: 2010, max: 2100 },
+    { sec: 'Beschriftung', tab: 'style' },
+    { k: 'labels', label: 'Namen an den Linien (W VWAP, 2024 VAL …)', t: 'bool' },
+    { k: 'axis', label: 'Preis-Labels der VWAPs auf der Preisskala', t: 'bool' },
+  ],
+  title(s) {
+    const on = TVP.filter(P => s[P.k]).map(P => P.tag);
+    return `VWAP ${on.join(' ') || '–'} · Box Vorperiode${TVP.some(P => s[P.k] && tvOld(s, P)) ? ' · ab ' + s.oldFrom : ''}`;
+  },
+  needs(s, c) {
+    const first = c.bars.length ? Math.min(c.bars[0].t, c.now) : c.now;
+    const req = [];
+    for (const P of TVP) {
+      if (!s[P.k]) continue;
+      // ab der Periode vor der ersten Chart-Periode (für deren Box), bei früheren Perioden ab Jahr X
+      let from = periodPrev(periodStart(first, P.kind, c.offset), P.kind, c.offset);
+      if (tvOld(s, P)) from = Math.min(from, Date.UTC(s.oldFrom, 0, 1) + c.offset);
+      req.push({ tf: tvRes(P, c.tf), from });
+    }
+    return req;
+  },
+  compute(s, c) {
+    const per = [];
+    const cb = c.bars, n = cb.length;
+    for (const P of TVP) {
+      if (!s[P.k]) continue;
+      const res = tvRes(P, c.tf);
+      const st = c.store(res);
+      if (!st || !st.bars.length || !n) continue;
+      const rb = st.bars;
+      const r = anchoredVwap(rb, { source: s.source, period: P.kind, offset: c.offset });
+      // auf die Chart-Kerzen legen: Wert der letzten fertigen Kerze derselben Periode (letzte Chart-Kerze: laufender Wert)
+      const vwap = new Float64Array(n).fill(NaN), sd = new Float64Array(n).fill(NaN), breaks = new Uint8Array(n);
+      let j = -1, lastPs = NaN;
+      for (let i = 0; i < n; i++) {
+        const t = cb[i].t, ps = periodStart(t, P.kind, c.offset), close = nextTf(t, c.tf);
+        if (ps !== lastPs) { breaks[i] = 1; lastPs = ps; }
+        while (j + 1 < rb.length && nextTf(rb[j + 1].t, res) <= close) j++;
+        const k = i === n - 1 ? rb.length - 1 : j;
+        if (k >= 0 && r.pStart[k] === ps && Number.isFinite(r.vwap[k])) { vwap[i] = r.vwap[k]; sd[i] = r.sd[k]; }
+      }
+      per.push({ P, col: s['c' + P.k], vwap, sd, breaks, prev: r.prev, cur: r.cur });
+    }
+    return { per };
+  },
+  values(s, d, i) {
+    const out = [];
+    for (const x of d.per) if (s.line) out.push({ v: x.vwap[i], color: splitColor(x.col).hex, label: x.P.tag + ' VWAP' });
+    return out;
+  },
+  draw(s, d, sc, c) {
+    const last = c.bars.length - 1;
+    if (last < 0) return;
+    const t0 = c.bars[0].t, endT = c.bars[last].t + c.tfMs;
+    for (const x of d.per) {
+      const { P } = x;
+      const hex = splitColor(x.col).hex;
+      // Box der letzten Periode über jeder Periode (die aktuelle bis zur letzten Kerze)
+      if (s.box && x.prev.length) {
+        const np = x.prev.length;
+        for (let k = Math.max(0, np - (s.boxN || 1000)); k < np; k++) {
+          const p = x.prev[k];
+          const from = periodNext(p.start, P.kind, c.offset);
+          if (from >= endT) continue;
+          const nx = periodNext(from, P.kind, c.offset);
+          if (nx <= t0) continue;
+          const to = Math.min(nx, endT);
+          const hi = p.vwap + p.sd, lo = p.vwap - p.sd;
+          sc.box({ from, to, top: hi, bottom: lo, fill: rgba(hex, s.boxAlpha) });
+          if (s.boxLines) {
+            const lab = (nm) => (s.boxLabels && k === np - 1 ? `p${P.tag} ${nm}` : null);
+            sc.level({ p: hi, from, to, color: rgba(hex, 0.7), dash: 'dotted', label: lab('VAH'), lc: hex });
+            sc.level({ p: p.vwap, from, to, color: rgba(hex, 0.95), dash: 'dotted', label: lab('VWAP'), lc: hex });
+            sc.level({ p: lo, from, to, color: rgba(hex, 0.7), dash: 'dotted', label: lab('VAL'), lc: hex });
+          }
+        }
+      }
+      // frühere Perioden ab Jahr X als Linien bis heute (die letzte Periode steckt schon in der aktuellen Box)
+      if (tvOld(s, P) && x.prev.length) {
+        const tFrom = Date.UTC(s.oldFrom, 0, 1) + c.offset;
+        const np = x.prev.length;
+        for (let k = 0; k < np; k++) {
+          if (s.box && k === np - 1) continue;
+          const p = x.prev[k];
+          if (p.start < tFrom) continue;
+          const from = periodNext(p.start, P.kind, c.offset);
+          const name = tvName(p.start - c.offset, P.kind);
+          for (const [nm, v] of [['VAH', p.vwap + p.sd], ['VWAP', p.vwap], ['VAL', p.vwap - p.sd]]) {
+            sc.level({ p: v, from, color: rgba(hex, nm === 'VWAP' ? 0.85 : 0.6), dash: nm === 'VWAP' ? null : 'dashed', label: s.labels ? `${name} ${nm}` : null, lc: hex });
+          }
+        }
+      }
+      // laufende VWAPs ab Periodenbeginn
+      if (s.band) {
+        const b = bandArrays(x.vwap, x.sd, 1);
+        sc.line(b.up, { color: rgba(hex, 0.55), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} VAH` : null, lc: hex });
+        sc.line(b.dn, { color: rgba(hex, 0.55), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} VAL` : null, lc: hex });
+      }
+      if (s.line) {
+        sc.line(x.vwap, { color: rgba(hex, 0.95), width: s.width, breaks: x.breaks, label: s.labels ? `${P.tag} VWAP` : null, lc: hex });
+        if (s.axis) sc.axisLabel(x.vwap[last], null, hex, '#fff');
+      }
+    }
+  },
+};
+
 // ============================================================================ TQI: Rolling VWAP + Z-Tabelle
 const RV_SLOTS = [1, 2, 3, 4, 5, 6];
-const rvwapDefaults = { source: 'ohlc4', feed: 'bitstamp-spot', maxBars: 1000, band: 0.05, bandOpacity: 0.18, dotted: true, labels: true, axis: true, table: true, sessionAligned: false, color: '#787b86', width: 1 };
+// WEB3 Vince („Mein eigener Indikator (RVWAP)“): OHLC4; 365 Tage auf 1D-Kerzen, 90 und 30 Tage auf 1h, 7 Tage auf 15m, 3 Tage auf 5m;
+// bei BTC, ETH und SOL Volumen von Binance, Coinbase und Bybit zusammen; Standardabweichungs-Bänder ±1σ / ±2σ zum Einschalten.
+const RV_AGG = ['binance-spot', 'coinbase-spot', 'bybit-spot'];
+const RV_AGG_COINS = new Set(['BTC', 'ETH', 'SOL']);
+const vinceRes = (days) => (days >= 180 ? '1D' : days >= 30 ? '1h' : days >= 7 ? '15m' : days >= 3 ? '5m' : '1m');
+const RV_FEEDS = () => [['agg', 'Automatisch wie WEB3 Vince: BTC, ETH, SOL aus Binance + Coinbase + Bybit (Spot), sonst Chart'], ...FEEDS()];
+const RV_RES = [['vince', 'Wie WEB3 Vince: 365 T. auf 1D, 90/30 T. auf 1h, 7 T. auf 15m, 3 T. auf 5m'], ['auto', 'Automatisch (max. Kerzen pro Fenster)']];
+/** Börsen für den Rolling VWAP: mehrere (Aggregation), eine andere Börse oder null (= Chart-Daten). */
+function rvFeeds(s, c) {
+  if (s.feed === 'agg') {
+    if (!c || !RV_AGG_COINS.has(String(c.base || '').toUpperCase())) return null;
+    const ok = RV_AGG.filter(m => MARKETS[m] && (m === c.marketId || c.feedOk(m)));
+    return ok.length ? ok : null;
+  }
+  if (s.feed && c && s.feed !== c.marketId && c.feedOk(s.feed)) return [s.feed];
+  return null;
+}
+const rvwapDefaults = { source: 'ohlc4', feed: 'agg', resMode: 'vince', maxBars: 1000, band: 0.05, bandOpacity: 0.18, dev: false, devM: 1, dotted: true, labels: true, axis: true, table: true, sessionAligned: false, color: '#787b86', width: 1 };
 [[true, 365], [true, 90], [false, 30], [true, 7], [false, 14], [false, 1]].forEach(([on, d], i) => { rvwapDefaults['w' + (i + 1)] = on; rvwapDefaults['d' + (i + 1)] = d; });
 const rvwap = {
   type: 'rvwap', name: 'Rolling VWAP (RVWAP)', cat: 'tqi', pane: 'main',
-  desc: 'Rollierende VWAPs über 365/90/30/7/14/1 Tage mit Auto-Auflösung (max. 1000 Kerzen) und Z-Score-Tabelle.',
+  desc: 'Rollierende VWAPs über 365/90/30/7/14/1 Tage wie der RVWAP von WEB3 Vince (365 T. auf 1D, 90/30 T. auf 1h, 7 T. auf 15m, 3 T. auf 5m; BTC/ETH/SOL aus Binance + Coinbase + Bybit), Standardabweichungs-Bänder und Z-Score-Tabelle.',
   defaults: rvwapDefaults,
   schema: [
     { sec: 'Berechnung' },
     { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
-    { k: 'feed', label: 'Daten von (Börse wie in TradingView: BTCUSD = Bitstamp)', t: 'select', opts: FEEDS },
-    { k: 'maxBars', label: 'Auflösung: max. Kerzen pro Fenster', t: 'int', min: 50, max: 5000 },
+    { k: 'feed', label: 'Daten von (Börse; TradingView BTCUSD = Bitstamp)', t: 'select', opts: RV_FEEDS },
+    { k: 'resMode', label: 'Auflösung je Fenster', t: 'select', opts: RV_RES },
+    { k: 'maxBars', label: 'Automatisch: max. Kerzen pro Fenster', t: 'int', min: 50, max: 5000, offIf: ['resMode', 'vince'] },
     { k: 'sessionAligned', label: 'Fenster ab Session-Anfang (statt rollierend)', t: 'bool' },
     { sec: 'Fenster' },
     ...RV_SLOTS.flatMap(i => [{ k: 'w' + i, label: `Fenster ${i} an`, t: 'bool' }, { k: 'd' + i, label: `Fenster ${i}: Tage`, t: 'int', min: 1, max: 3650 }]),
     { sec: 'Darstellung' },
+    { k: 'dev', label: 'Standardabweichungs-Bänder (Linien ±σ)', t: 'bool' },
+    { k: 'devM', label: 'Bänder: Standardabweichung (1 = ±1σ, 2 = ±2σ)', t: 'num', min: 0.1, max: 5, step: 0.1, offIf: ['dev', false] },
     { k: 'band', label: 'Band (× Standardabweichung, 0 = aus)', t: 'num', min: 0, max: 5, step: 0.01 },
     { k: 'bandOpacity', label: 'Deckkraft Band', t: 'num', min: 0, max: 1, step: 0.02 },
     { k: 'dotted', label: 'Linien gepunktet', t: 'bool' },
@@ -193,26 +372,40 @@ const rvwap = {
     { k: 'color', label: 'Farbe', t: 'color' },
     { k: 'width', label: 'Linienbreite', t: 'int', min: 1, max: 5 },
   ],
-  windows(s) { return RV_SLOTS.filter(i => s['w' + i] && s['d' + i] >= 1).map(i => ({ slot: i, days: s['d' + i], res: autoResolution(s['d' + i], s.maxBars) })); },
-  title(s, c) { return `RVWAP ${s.source.toUpperCase()} (${s.maxBars} bars) ${this.windows(s).map(w => w.days).join(' ')}${s.feed && (!c || s.feed !== c.marketId) ? ' · ' + feedName(s.feed) + (c && !c.feedOk(s.feed) ? ' n. v. → Chart' : '') : ''}`; },
+  windows(s) { return RV_SLOTS.filter(i => s['w' + i] && s['d' + i] >= 1).map(i => ({ slot: i, days: s['d' + i], res: s.resMode === 'auto' ? autoResolution(s['d' + i], s.maxBars) : vinceRes(s['d' + i]) })); },
+  title(s, c) {
+    const res = s.resMode === 'auto' ? `(${s.maxBars} bars)` : '(' + this.windows(s).map(w => w.res).join('/') + ')';
+    const feed = s.feed === 'agg' ? ' · Binance + Coinbase + Bybit' : (s.feed && (!c || s.feed !== c.marketId) ? ' · ' + feedName(s.feed) + (c && !c.feedOk(s.feed) ? ' n. v. → Chart' : '') : '');
+    return `RVWAP ${s.source.toUpperCase()} ${res} ${this.windows(s).map(w => w.days).join(' ')}${feed}`;
+  },
   needs(s, c) {
     const first = c.bars.length ? c.bars[0].t : c.now;
-    const market = s.feed && s.feed !== c.marketId && c.feedOk(s.feed) ? s.feed : undefined;
-    return this.windows(s).map(w => ({ tf: w.res, from: first - w.days * DAY - tfMs(w.res) * 2, market }));
+    const feeds = rvFeeds(s, c) || [undefined];
+    return this.windows(s).flatMap(w => feeds.map(market => ({ tf: w.res, from: first - w.days * DAY - tfMs(w.res) * 2, market })));
   },
   compute(s, c) {
     const wins = [];
-    const feed = s.feed && s.feed !== c.marketId && c.feedOk(s.feed) ? s.feed : null;
+    const feeds = rvFeeds(s, c);
     for (const w of this.windows(s)) {
-      const st = feed ? c.storeOf(feed, w.res) : c.store(w.res);
-      if (!st || !st.bars.length) continue;
+      // mehrere Börsen: alle Kerzen nach Zeit zusammenlegen – Summen aus Preis × Volumen über alle Börsen (wie aggregiertes Volumen)
+      let bars = null;
+      if (feeds && feeds.length > 1) {
+        const all = [];
+        for (const m of feeds) { const st = c.storeOf(m, w.res); if (st && st.bars.length) for (const b of st.bars) all.push(b); }
+        all.sort((a, b) => a.t - b.t);
+        bars = all;
+      } else {
+        const st = feeds ? c.storeOf(feeds[0], w.res) : c.store(w.res);
+        bars = st ? st.bars : null;
+      }
+      if (!bars || !bars.length) continue;
       const resMs = tfMs(w.res);
       const vals = s.sessionAligned
-        ? sessionAlignedRolling(st.bars, w.days, s.source, c.offset, w.res)
-        : rollingVwap(st.bars, w.days * DAY, s.source, resMs);
-      const pr = projectToChart(c.bars, c.tf, st.bars, w.res, vals);
+        ? sessionAlignedRolling(bars, w.days, s.source, c.offset, w.res)
+        : rollingVwap(bars, w.days * DAY, s.source, resMs);
+      const pr = projectToChart(c.bars, c.tf, bars, w.res, vals);
       const vNow = vals.vwap[vals.vwap.length - 1], sNow = vals.sd[vals.sd.length - 1];
-      const price = feed ? st.bars[st.bars.length - 1].c : (c.bars.length ? c.bars[c.bars.length - 1].c : NaN);
+      const price = feeds && feeds.length === 1 ? bars[bars.length - 1].c : (c.bars.length ? c.bars[c.bars.length - 1].c : NaN);
       const ok = vals.full[vals.full.length - 1];
       wins.push({ label: w.days + 'D', days: w.days, res: w.res, vwap: pr.vwap, sd: pr.sd, now: ok ? vNow : NaN, z: ok && sNow > 0 ? (price - vNow) / sNow : NaN });
     }
@@ -225,6 +418,11 @@ const rvwap = {
       if (s.band > 0) {
         const b = bandArrays(w.vwap, w.sd, s.band);
         sc.fill(b.up, b.dn, { color: rgba(s.color, s.bandOpacity) });
+      }
+      if (s.dev && s.devM > 0) {
+        const b = bandArrays(w.vwap, w.sd, s.devM);
+        sc.line(b.up, { color: rgba(s.color, 0.8), width: 1, dash: 'dashed', label: s.labels ? `${w.label} +${n2(s.devM)}σ` : null });
+        sc.line(b.dn, { color: rgba(s.color, 0.8), width: 1, dash: 'dashed', label: s.labels ? `${w.label} −${n2(s.devM)}σ` : null });
       }
       sc.line(w.vwap, { color: s.color, width: s.width, dash: s.dotted ? 'dotted' : null, label: s.labels ? w.label : null });
       if (s.axis) sc.axisLabel(w.vwap[last], null, c.theme.dark ? '#4a4d57' : '#9598a1', '#fff');
@@ -2381,6 +2579,6 @@ const absorptionInd = {
   },
 };
 
-export const REGISTRY = [vwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
+export const REGISTRY = [vwap, tvwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
 export const TYPES = Object.fromEntries(REGISTRY.map(t => [t.type, t]));
 export const CATEGORIES = [['tqi', 'Meine Indikatoren (TQI)'], ['of', 'Orderflow'], ['std', 'Standard']];

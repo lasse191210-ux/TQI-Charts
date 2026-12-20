@@ -188,6 +188,21 @@ body.right-closed .right { display: none; }
 .wl-x { position: absolute; right: 2px; top: 7px; width: 20px; height: 20px; display: none; color: var(--muted); border-radius: 4px; background: var(--panel); }
 .wl-x svg { width: 18px; height: 18px; }
 .wl-row:hover .wl-x { display: flex; align-items: center; justify-content: center; }
+/* Sternliste (wie TradingView): Stern vor dem Symbol, Abschnitte „Sternliste“ und „Watchlist“ */
+.wl-star, .sym-star { flex: none; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); border-radius: 4px; }
+.wl-head, .wl-row { grid-template-columns: 1.75fr 1fr .8fr; }
+.wl-row .wl-sym { gap: 6px; }
+.wl-star { width: 16px; height: 18px; margin: 0 -1px 0 -7px; opacity: 0; }
+.wl-star svg { width: 16px; height: 16px; }
+.wl-row:hover .wl-star { opacity: .75; }
+.wl-star:hover, .sym-star:hover { color: #f0b90b; opacity: 1; }
+.wl-star.on, .sym-star.on { color: #f0b90b; opacity: 1; }
+.sym-star { width: 26px; height: 26px; margin-right: -4px; opacity: .55; }
+.sym-star svg { width: 18px; height: 18px; }
+@media (hover: none) { .wl-star { opacity: .45; } .wl-star.on { opacity: 1; } }
+.wl-sec { display: flex; align-items: center; gap: 6px; padding: 9px 12px 4px; font-size: 11px; font-weight: 600; color: var(--muted); }
+.wl-sec svg { width: 13px; height: 13px; color: #f0b90b; }
+.wl-sec.star-sec { color: var(--text2); }
 .tape { font-size: 12px; }
 .tp-row { display: grid; grid-template-columns: 1.4fr 1fr .8fr; gap: 6px; padding: 2px 12px; height: 21px; align-items: center; }
 .tp-row span:not(:first-child) { text-align: right; }

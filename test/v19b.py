@@ -20,6 +20,7 @@ def main():
 
         def ctx_with(st):
             c = ctx_for(browser, st)
+            c.add_init_script("try { if (!localStorage.getItem('tqi-charts:stars')) localStorage.setItem('tqi-charts:stars', '[]'); } catch (e) {}")  # ab 1.9.2: ohne Sterne wie in 1.9
             c.on('page', lambda pg: (pg.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None),
                                      pg.on('pageerror', lambda e: None if 'sessionStorage' in str(e) else errors.append(f'[pageerror] {e}'))))
             return c

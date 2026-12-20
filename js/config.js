@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.1', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.3', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -45,6 +45,7 @@ export const TEMPLATES = {
       { type: 'options', s: { cr: true, ps: true, hvl: true, maxPain: false, em1d: true, em1w: false, walls: false, gex: false, gexN: 3, odte: true, major: false } },
       { type: 'gexheat', s: { opacity: 0.4, range: 3, nodes: true, nodesN: 3, axis: false } },
       { type: 'vwap', s: { period: 'day', b3: false, b4: false, outer: false, labels: false, axis: false } },
+      { type: 'tvwap' },
       { type: 'rvwap', s: { axis: false, feed: '' } },
       { type: 'keylevels', s: { tails: false, singles: false, pq: false, py: false, w52l: false, w52h: false, dates: false } },
       { type: 'naked', s: { singles: false } },
@@ -54,11 +55,12 @@ export const TEMPLATES = {
   },
   bild: {
     name: 'Standard (meine Key Levels)',
-    desc: 'TPO, Key Levels, VWAP-Bänder, RVWAP 365/90/7 (Bitstamp), High Volume Bars, Naked POC/UFA/Tails, Institutionelle Level, SFP, Volumen-Kerzen, Big Trades',
+    desc: 'TPO, Key Levels, VWAP-Bänder, VWAPs W/M/Q/Y mit Box der Vorperiode, RVWAP 365/90/7 (wie WEB3 Vince), High Volume Bars, Naked POC/UFA/Tails, Institutionelle Level, SFP, Volumen-Kerzen, Big Trades',
     list: [
       { type: 'tpo' },
       { type: 'keylevels' },
       { type: 'vwap', s: { period: 'day' } },
+      { type: 'tvwap' },
       { type: 'rvwap' },
       { type: 'hvb' },
       { type: 'htfvwap', s: { w: false, pw: false, m: false, pm: false, q: false, pq: false, y: false, py: false } },
@@ -159,7 +161,7 @@ export const DEFAULT_STATE = {
   tpo: { block: '30m', rowSize: 0, display: 'auto', colors: 'mono', vaPct: 68, ibMin: 60, poc: true, va: true, vaFill: true, ib: true, openClose: true, singles: true, vp: true, vpWidth: 0.3, nakedPoc: true, extendVa: false },
   theme: 'light', candles: 'auto', tz: 'local', sessionOffsetMin: 0,
   session: { mode: 'utc', start: '02:00', end: '22:00', tz: 'Europe/Berlin' }, vaStep: 2,
-  template: 'bild', indicators: null, tplState: {}, userTpls: [], tpoEdits: {}, colorsV: 0, tplV: 0, btV: 0, paintV: 0, hvbV: 0, vwapV: 0, levelsV: 0, favLowCorr: 0, drawDefaults: {}, drawTpls: {},
+  template: 'bild', indicators: null, tplState: {}, userTpls: [], tpoEdits: {}, colorsV: 0, tplV: 0, btV: 0, paintV: 0, hvbV: 0, vwapV: 0, levelsV: 0, tvwapV: 0, rvwapV: 0, favLowCorr: 0, drawDefaults: {}, drawTpls: {},
   // Eigene Indikatoren je Symbol (Vorlagen-Menü): Satz je Symbol, z. B. NQ nur das Wichtigste, Coins eigene
   symMem: true, perSym: {},
   // Coins mit wenig BTC-Korrelation auch im lokalen Terminal (ATAS) einmal in die Watchlist (ab 1.9)
