@@ -13,7 +13,7 @@ URL_LOCAL = 'http://127.0.0.1:8765/index.html'
 URL_WEB = 'http://tqi.test:8765/index.html'
 LOW = ['ZEC', 'HYPE', 'NEAR', 'ENA', 'TRX', 'PAXG', 'ALGO']
 ROWS = "[...document.querySelectorAll('#rbody .wl-row')].map(r => r.dataset.base + (r.querySelector('.wl-star.on') ? '*' : ''))"
-SECS = "[...document.querySelectorAll('#rbody .wl-sec')].map(x => x.textContent.trim())"
+SECS = "[...document.querySelectorAll('#rbody .wl-sec span')].map(x => x.textContent.trim())"
 STARS = "JSON.parse(localStorage.getItem('tqi-charts:stars'))"
 
 
@@ -96,7 +96,7 @@ def main():
         p.goto(URL_WEB); p.wait_for_function('window.tqi && tqi.bars.length > 100', timeout=20000); p.wait_for_timeout(2000)
         p.evaluate('tqi.ui.openMoreSheet()'); p.wait_for_timeout(1500)
         R['m_rows'] = p.evaluate("[...document.querySelectorAll('#mPanel .wl-row')].map(r => r.dataset.base + (r.querySelector('.wl-star.on') ? '*' : ''))")
-        R['m_secs'] = p.evaluate("[...document.querySelectorAll('#mPanel .wl-sec')].map(x => x.textContent.trim())")
+        R['m_secs'] = p.evaluate("[...document.querySelectorAll('#mPanel .wl-sec span')].map(x => x.textContent.trim())")
         p.screenshot(path=os.path.join(OUT, 'v192_04_handy.png'))
         p.tap('#mPanel .wl-row[data-base="ETH"] .wl-star'); p.wait_for_timeout(400)
         R['m_eth'] = p.evaluate("[...document.querySelectorAll('#mPanel .wl-row')].map(r => r.dataset.base + (r.querySelector('.wl-star.on') ? '*' : ''))")
@@ -104,20 +104,22 @@ def main():
         ctx.close()
         browser.close()
     srv.shutdown()
-    w0 = [b + '*' for b in LOW] + ['BTC', 'ETH', 'SOL']
+    # seit 1.9.6: Abteilungen – Bitcoin (Main) ganz oben, dann „Korrelation (Altcoins)“ = Sterne, dann „Weitere Coins“
+    SEC = ['Bitcoin · Main', 'Korrelation (Altcoins)', 'Weitere Coins']
+    w0 = ['BTC'] + [b + '*' for b in LOW] + ['ETH', 'SOL']
     exp = {
         'default_stars': R['stars0'] == LOW,
-        'sternliste_oben': R['rows0'] == w0 and R['secs0'] == ['Sternliste · Bybit Perp', 'Watchlist'],
+        'sternliste_oben': R['rows0'] == w0 and R['secs0'] == SEC,
         'prices': R['prices0'] is True,
-        'toggle': R['stars1'] == [b for b in LOW if b != 'ZEC'] + ['BTC'] and R['rows1'] == [b + '*' for b in LOW if b != 'ZEC'] + ['BTC*', 'ETH', 'SOL'],
+        'toggle': R['stars1'] == [b for b in LOW if b != 'ZEC'] + ['BTC'] and R['rows1'] == ['BTC*'] + [b + '*' for b in LOW if b != 'ZEC'] + ['ETH', 'SOL'],
         'star_click_no_switch': R['base_after_star'] == 'BTC',
         'reload': R['rows_reload'] == R['rows1'],
         'open_from_star': R['open_hype'] == 'bybit-perp HYPE',
         'dialog_first': R['dlg_first'][:7] == [b for b in LOW if b != 'ZEC'] + ['BTC'] and R['dlg_on'] is True,
         'dialog_toggle': R['dlg_sol'][-1] == 'SOL' and R['dlg_open'] is True and 'SOL*' in R['rows_after_dlg'],
         'dialog_term': all(b in R['dlg_term'][:2] for b in ['PAXG', 'ALGO']) or R['dlg_term'][0] in LOW,
-        'local': R['local_rows'][-1] == 'NQ@atas-cme' and all(x.endswith('@bybit-perp*') for x in R['local_rows'][:-1]) and len(R['local_rows']) == len(LOW) + 1,
-        'mobile': R['m_secs'] == ['Sternliste · Bybit Perp', 'Watchlist'] and R['m_rows'][:len(LOW)] == [b + '*' for b in LOW],
+        'local': R['local_rows'][:2] == ['NQ@atas-cme', 'BTC@binance-perp'] and all(x.endswith('@bybit-perp*') for x in R['local_rows'][2:]) and len(R['local_rows']) == len(LOW) + 2,
+        'mobile': R['m_secs'] == SEC and R['m_rows'][:len(LOW) + 1] == ['BTC'] + [b + '*' for b in LOW],
         'mobile_toggle': 'ETH*' in R['m_eth'] and R['m_base'] == 'BTC',
         'no_errors': not errors,
     }

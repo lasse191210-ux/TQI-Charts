@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.5', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.6', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -164,13 +164,18 @@ export const DEFAULT_STATE = {
   theme: 'light', candles: 'auto', tz: 'local', sessionOffsetMin: 0,
   session: { mode: 'utc', start: '02:00', end: '22:00', tz: 'Europe/Berlin' }, vaStep: 2,
   template: 'bild', indicators: null, tplState: {}, userTpls: [], tpoEdits: {}, colorsV: 0, tplV: 0, btV: 0, paintV: 0, hvbV: 0, vwapV: 0, levelsV: 0, tvwapV: 0, rvwapV: 0, bandsV: 0, indPatchT: 0, favLowCorr: 0, drawDefaults: {}, drawTpls: {},
-  // Eigene Indikatoren je Symbol (Vorlagen-Menü): Satz je Symbol, z. B. NQ nur das Wichtigste, Coins eigene
-  symMem: true, perSym: {},
+  // Indikatoren überall gleich (ab 1.9.6, Standard): die Liste einer Vorlage gilt für jedes Symbol, jede Zelle und jedes Fenster.
+  // symMem an = alte Art: eigener Satz je Symbol (Vorlagen-Menü). sharedT = Stand der gemeinsamen Listen, kindTpl = Vorlage je Art (Coin / NQ).
+  symMem: false, perSym: {}, shareV: 0, sharedT: {}, kindTpl: {}, symModeT: 0,
   // Coins mit wenig BTC-Korrelation auch im lokalen Terminal (ATAS) einmal in die Watchlist (ab 1.9)
   favLowCorrAtas: 0,
   watchlist: ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'HYPE', 'SUI', 'LINK', 'AVAX', 'ADA', 'LTC', 'ZEC', 'NEAR', 'ENA', 'TRX', 'PAXG', 'ALGO'],
   favTfs: ['1m', '5m', '15m', '1h', '4h', '1D'],
   rightPanel: 'watch', rightOpen: true,
+  // Watchlist-Abteilungen zugeklappt (main / corr / rest), Coin-Tabs über dem Chart (ab 1.9.6)
+  wlFold: {}, tabs: [], tabsOn: true,
+  // Footprint kommt beim Reinzoomen von allein (wie ATAS), ohne dass der Indikator in der Liste sein muss
+  fpAuto: true,
   display: { labelSize: 10, labelOffset: 3, labelNoOverlap: true, labelBg: false, labelMerge: true, levelRange: 0 },
   tpoRow: 0, log: false, pct: false, autoScale: true,
   magnet: false, drawLock: false, drawHide: false,

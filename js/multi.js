@@ -6,7 +6,15 @@ import { ICON } from './icons.js';
 import { storage } from './util.js';
 import { ringBell } from './alarmbell.js';
 
-export const LAYOUTS = [['2h', '2 nebeneinander', 2, 1], ['2v', '2 übereinander', 1, 2], ['3', '3 (1 groß + 2)', 2, 2], ['4', '4 (2 × 2)', 2, 2], ['of', 'Orderflow wie ATAS: Heatmap · Footprint · Orderbuch + Tape', 2, 2], ['of4', 'Chart + Orderflow: Chart · Heatmap · Footprint · Orderbuch + Tape', 2, 2]];
+export const LAYOUTS = [['2h', '2 nebeneinander', 2, 1], ['2v', '2 übereinander', 1, 2], ['3', '3 (1 groß + 2)', 2, 2], ['4', '4 (2 × 2)', 2, 2], ['cf', 'Coin-Orderflow: Chart mit deinen Leveln · Tape + Orderbuch · Footprint wie ATAS', 2, 2], ['of', 'Orderflow wie ATAS: Heatmap · Footprint · Orderbuch + Tape', 2, 2], ['of4', 'Chart + Orderflow: Chart · Heatmap · Footprint · Orderbuch + Tape', 2, 2]];
+/**
+ * Coin-Orderflow (ab 1.9.6): links groß dein normaler Chart, rechts oben Tape + Orderbuch der Börse, rechts unten ein
+ * Footprint-Chart wie ATAS (1 Min., hineingezoomt). Die beiden rechten Felder folgen immer dem Coin des großen Charts.
+ */
+const cfCells = (b, m, theme) => ({
+  src: ['index.html?slot=1&embed=1', `index.html?view=flow&embed=1&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`, `index.html?slot=8&embed=1&tpl=atasfp&th=${theme === 'light' ? 'light' : 'dark'}&tf=1m&sp=64&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`],
+  titles: ['Chart', 'Tape und Orderbuch', 'Footprint'],
+});
 /** Zellen des Orderflow-Layouts (eigener Speicher je Zelle, beim ersten Öffnen mit passender Vorlage). */
 const OF_CELLS = (sym) => [
   `index.html?slot=5&embed=1&tpl=ofheat&tf=1m&m=atas-cme&b=${sym}`,
@@ -44,19 +52,26 @@ export function hostMulti(lay) {
   if (!cfg.v5) { cfg.sym = false; cfg.v5 = 1; }
   storage.set(KEY, cfg);
   const isOf = L[0] === 'of' || L[0] === 'of4';
-  const n = L[0] === '3' || L[0] === 'of' ? 3 : L[2] * L[3];
+  const isCf = L[0] === 'cf';
+  const n = L[0] === '3' || L[0] === 'of' || isCf ? 3 : L[2] * L[3];
+  // 1.9.6: in den Layouts „1 groß + 2“ lässt sich die Seite tauschen (großer Chart rechts, die zwei Felder links)
+  const canFlip = L[0] === '3' || isCf;
   let sym = 'NQ';
   try { const x = new XMLHttpRequest(); x.open('GET', '/api/status', false); x.send(); const j = JSON.parse(x.responseText); if (j && j.atas !== false && j.symbol) sym = j.symbol; } catch { /* nicht lokal */ }
   document.title = 'TQI Charts · ' + L[1];
   document.body.className = 'multi-host';
   // Orderflow-Layout immer dunkel (wie ATAS / Bookmap), sonst wie der Haupt-Chart
   try { const th = isOf ? 'dark' : ((storage.get('tqi-charts:v1', {}) || {}).theme || 'light'); document.documentElement.dataset.theme = th; } catch { /* egal */ }
-  const OC = isOf ? ofCells(L[0], sym) : null;
+  // Coin-Orderflow: Coin des Haupt-Charts (steht der auf NQ über ATAS, starten die Coin-Felder mit BTC auf Bybit Perp)
+  const mainSt = storage.get('tqi-charts:v1', {}) || {};
+  const cur = String(mainSt.market || '').startsWith('atas') || !mainSt.base ? { base: 'BTC', market: 'bybit-perp' } : { base: mainSt.base, market: mainSt.market || 'bybit-perp' };
+  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light') : null;
   document.body.innerHTML = `
     <header class="mh-bar">
       <a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}<span>TQI <b>Charts</b></span></a>
       <span class="sep"></span>
       ${LAYOUTS.map(([k, l]) => `<button class="tb ${k === L[0] ? 'on' : ''}" data-lay="${k}" title="${l}">${layIcon(k)}</button>`).join('')}
+      ${canFlip ? `<button class="tb ${cfg.flip ? 'on' : ''}" id="mhFlip" title="Seiten tauschen: großer Chart rechts, die zwei kleinen Felder links (noch einmal klicken: wieder zurück)"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h17M18 6l4 4-4 4M23 18H6M10 14l-4 4 4 4"/></svg></button>` : ''}
       <span class="sep"></span>
       <label class="chk"><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz koppeln</span></label>
       <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="sym" ${cfg.sym ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
@@ -66,7 +81,7 @@ export function hostMulti(lay) {
       <button class="tb ws" id="mhOpt" title="TQI Terminal (Options) auf dem anderen Bildschirm öffnen">${ICON.grid}<span>Options auf 2. Bildschirm</span></button>
       <a class="tb" href="./">${ICON.close}<span>Ein Chart</span></a>
     </header>
-    <main class="mh-grid lay-${L[0]}">${Array.from({ length: n }, (_, i) => `<div class="mh-cell" data-slot="${i + 1}" ${isOf && i === n - 1 ? 'data-noscale="1"' : ''}><iframe title="${isOf ? OC.titles[i] : 'Chart ' + (i + 1)}" src="${isOf ? OC.src[i] : `index.html?slot=${i + 1}&embed=1`}"></iframe></div>`).join('')}</main>`;
+    <main class="mh-grid lay-${L[0]}${canFlip && cfg.flip ? ' flip' : ''}">${Array.from({ length: n }, (_, i) => `<div class="mh-cell" data-slot="${i + 1}" ${(isOf && i === n - 1) || (isCf && i === 1) ? 'data-noscale="1"' : ''}><iframe title="${OC ? OC.titles[i] : 'Chart ' + (i + 1)}" src="${OC ? OC.src[i] : `index.html?slot=${i + 1}&embed=1`}"></iframe></div>`).join('')}</main>`;
   document.getElementById('mhOpt').onclick = async () => {
     const r = await openOnOtherScreen(location.origin + '/', 'tqi-options');
     const m = document.getElementById('mhMsg');
@@ -90,11 +105,29 @@ export function hostMulti(lay) {
   };
   new ResizeObserver(fit).observe(document.querySelector('.mh-grid'));
   fit();
+  const flipBtn = document.getElementById('mhFlip');
+  if (flipBtn) flipBtn.onclick = () => {
+    cfg.flip = !cfg.flip; storage.set(KEY, cfg);
+    flipBtn.classList.toggle('on', cfg.flip);
+    document.querySelector('.mh-grid').classList.toggle('flip', cfg.flip);
+    fit();
+  };
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
     const m = e.data;
     // Preis-Alarm aus einer Zelle: hier im Hauptfenster klingeln (Ton ist hier sicher freigeschaltet)
     if (m.type === 'tqi-alarm' && typeof m.text === 'string') { ringBell(m.text.slice(0, 200)); return; }
+    if (isCf) {
+      // Coin-Orderflow: Tape/Orderbuch und Footprint folgen immer dem großen Chart (Zelle 1), nie umgekehrt
+      const fs = frames(), lead = fs[0]?.contentWindow;
+      if (m.type === 'tqi-sym') {
+        if (e.source !== lead || typeof m.base !== 'string') return;
+        cur.base = m.base; cur.market = String(m.market || '').startsWith('atas') ? cur.market : (m.market || cur.market);
+        for (const f of fs.slice(1)) f.contentWindow?.postMessage({ type: 'tqi-sym', base: cur.base, market: cur.market }, location.origin);
+        return;
+      }
+      if ((m.type === 'tqi-ready' || m.type === 'tqi-flow-ready') && e.source !== lead) { e.source?.postMessage({ type: 'tqi-sym', base: cur.base, market: cur.market }, location.origin); return; }
+    }
     if (m.type === 'tqi-xhair' && !cfg.xhair) return;
     if (m.type === 'tqi-sym' && !cfg.sym) return;
     if (m.type !== 'tqi-xhair' && m.type !== 'tqi-sym') return;
@@ -104,7 +137,7 @@ export function hostMulti(lay) {
 
 function layIcon(k) {
   const r = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"/>`;
-  const body = k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
+  const body = k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'cf' ? r(3, 5, 13, 18) + r(18, 5, 7, 8) + '<path d="M19.5 7.5h4M19.5 9.5h3M19.5 11.5h4" stroke-width="1"/>' + r(18, 15, 7, 8) + '<path d="M20 17v4M22 16.5v5M24 18v3" stroke-width="1"/>' : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
   return `<svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${body}</svg>`;
 }
 export { layIcon };
@@ -144,4 +177,6 @@ export function linkSlot(app, slot) {
       app.setSymbol(m.base, m.market);
     }
   });
+  // dem Layout melden, dass die Zelle bereit ist (Coin-Orderflow schickt dann den Coin des großen Charts)
+  window.parent.postMessage({ type: 'tqi-ready', slot }, location.origin);
 }

@@ -109,8 +109,9 @@ def main():
         if R['sterne_suche'] != ['bybit-perp'] or R['zeilen_hype'] < 3: bad.append(f"Stern je Coin: {R['sterne_suche']} bei {R['zeilen_hype']} Zeilen")
         p.screenshot(path=os.path.join(OUT, 'v195_04_symbolsuche.png'))
         p.evaluate("tqi.ui.closeTopModal()"); p.wait_for_timeout(300)
-        R['sternliste'] = p.evaluate("[...document.querySelectorAll('.wl-row')].slice(0, 2).map(r => r.dataset.base + '@' + r.dataset.m)")
-        if R['sternliste'] != ['HYPE@bybit-perp', 'ENA@bybit-perp']: bad.append('Sternliste öffnet nicht Bybit Perp: ' + str(R['sternliste']))
+        # seit 1.9.6: Bitcoin steht als eigene Abteilung ganz oben, darunter die Coins mit Stern
+        R['sternliste'] = p.evaluate("[...document.querySelectorAll('.wl-row')].slice(0, 3).map(r => r.dataset.base + '@' + r.dataset.m)")
+        if R['sternliste'][0].split('@')[0] != 'BTC' or R['sternliste'][1:] != ['HYPE@bybit-perp', 'ENA@bybit-perp']: bad.append('Sternliste öffnet nicht Bybit Perp: ' + str(R['sternliste']))
         # ---------- 4) Einstellungen überall: Previous VWAP schwarz → auch bei ETH und als Standard
         p.evaluate("(() => { const q = tqi.state.indicators.find(i => i.type === 'pvwap'); tqi.updateIndicator(q.uid, {...q.s, color: '#000000'}); })()")
         p.wait_for_timeout(900)

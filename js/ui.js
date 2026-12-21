@@ -12,11 +12,27 @@ import { bellCfg, setBellCfg, ringBell } from './alarmbell.js';
 import { LAYOUTS, layIcon, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
 import { stars, STARS_KEY } from './stars.js';
+import { qrSvg } from './qr.js';
 import { TIMEFRAMES, fmtPrice, fmtPct, fmtCompact, fmtTime, fmtDateTime, tzOffsetLabel, escapeHtml as esc, nf, deepClone, mergeDefaults, niceStep, periodStart, cssColor, splitColor, joinColor, mixHex, SESSION_MODES } from './util.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
+/**
+ * Eingegebenen Preis lesen: „3.000,5“ (deutsch) und „3000.5“ gehen beide. Ist nicht klar, ob ein Punkt Tausender- oder
+ * Dezimalzeichen ist („0.153“ / „3.000“), gilt die Lesart, die näher am aktuellen Kurs liegt.
+ */
+export function parsePriceNear(str, near) {
+  const t = String(str ?? '').trim().replace(/[\s$€]/g, '');
+  if (!t || /[^0-9.,]/.test(t)) return NaN;
+  const de = parseFloat(t.replace(/\./g, '').replace(',', '.'));
+  const en = parseFloat(t.replace(/,/g, ''));
+  if (t.includes(',') && !t.includes('.')) { const many = (t.match(/,/g) || []).length > 1; if (!many) return de; }
+  const ok = (x) => Number.isFinite(x) && x > 0;
+  if (!ok(de)) return en; if (!ok(en)) return de;
+  if (!(near > 0)) return t.includes(',') ? de : en;
+  return Math.abs(Math.log(de / near)) <= Math.abs(Math.log(en / near)) ? de : en;
+}
 const TF_SHORT = { '1m': '1m', '3m': '3m', '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '2h': '2h', '4h': '4h', '6h': '6h', '12h': '12h', '1D': 'D', '1W': 'W', '1M': 'M' };
 const TF_LEGEND = { '1m': '1', '3m': '3', '5m': '5', '15m': '15', '30m': '30', '1h': '60', '2h': '120', '4h': '240', '6h': '360', '12h': '720', '1D': '1D', '1W': '1W', '1M': '1M' };
 
@@ -28,6 +44,7 @@ export class UI {
     this.wl = new Map();
     this.domSock = null;
     this.book = null;
+    this.corr = new Map();   // Coin → Korrelation mit BTC (Tagesrenditen, 90 Tage)
   }
   get mobile() { return this.mq.matches; }
   get chartEl() { return $('#chart'); }
@@ -102,6 +119,8 @@ export class UI {
     document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.pop') && !e.target.closest('[data-pop]')) this.closePop(); });
     setInterval(() => { if (this.tapeDirty) this.renderTape(); }, 400);
     setInterval(() => this.loadWatchlist(), 15000);
+    // Alarm-Leiste: neue, ausgelöste oder gelöschte Alarme (auch aus anderen Fenstern) ohne Zutun zeigen
+    setInterval(() => { const st = this.app.state; if (st.rightOpen && st.rightPanel === 'alerts' && !this.mobile) this.renderAlertsPanel(true); else this.renderAlertCount(); }, 2500);
     // Sterne aus einem anderen Fenster desselben Browsers: Watchlist neu zeichnen
     window.addEventListener('storage', (e) => { if (e.key === STARS_KEY) this.refreshStars(); });
   }
@@ -137,6 +156,7 @@ export class UI {
     $('#themeBtn').innerHTML = st.theme === 'dark' ? ICON.sun : ICON.moon;
     $('#layerBtn')?.classList.toggle('on', !!a.focus);
     $('#themeBtn').title = st.theme === 'dark' ? 'Helles Design (wie TradingView-Bild)' : 'Dunkles Design';
+    this.renderTabs();
   }
   /** „App installieren“ zeigen, wenn der Browser es anbietet (nicht in der installierten App selbst). */
   get isStandalone() { return matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: window-controls-overlay)').matches || navigator.standalone === true; }
@@ -611,18 +631,7 @@ export class UI {
       $('[data-arm]', row)?.addEventListener('click', () => { it.fired = null; a.drawings._changed(); close(); this.openAlerts(); });
     });
     $('#alPerm', body)?.addEventListener('click', () => { al.askPermission(); setTimeout(() => { close(); this.openAlerts(); }, 1500); });
-    $('#alNew', body).onclick = () => {
-      const last = a.bars[a.bars.length - 1];
-      if (!last) return;
-      const v = prompt('Alarm bei Preis', String(Math.round(last.c * 100) / 100).replace('.', ','));
-      if (v == null) return;
-      const p = parseFloat(String(v).replace(/\./g, '').replace(',', '.'));
-      if (!(p > 0)) { this.toast('Ungültiger Preis', 'error'); return; }
-      const it = a.drawings._create('alert', { t: last.t, p });
-      it.cond = p > last.c ? 'up' : 'down';
-      a.drawings._finish(it);
-      close(); this.openAlerts();
-    };
+    $('#alNew', body).onclick = () => { if (this.newAlertPrompt()) { close(); this.openAlerts(); } };
     $('#alOk', body).onclick = close;
     $('#alLevels', body).onclick = () => { close(); this.openLevelAlerts(); };
     $('#alBell', body).onchange = (e) => setBellCfg({ bell: e.target.checked });
@@ -636,6 +645,98 @@ export class UI {
         a.alertWatch?.refresh(); close(); this.openAlerts();
       };
     });
+  }
+
+  /**
+   * Handy-Nachricht Schritt für Schritt einrichten: Discord (Webhook in einem eigenen Kanal – am einfachsten, wenn Discord
+   * schon auf dem Handy ist) oder ntfy (App ohne Konto, Thema als QR-Code). Telegram und Level-Alarme stehen unter „Mehr“.
+   */
+  openPushSetup() {
+    const a = this.app, la = a.lvAlerts, p0 = la.push;
+    let topic = p0.ntfy && NTFY_RE.test(p0.ntfy) ? p0.ntfy : newNtfyTopic();
+    const first = !la.pushReady;
+    const body = el(`<div class="setdlg pushdlg">
+      <div class="push-card"><h4>Discord<small>am einfachsten, wenn Discord schon auf deinem Handy ist</small></h4>
+        <ol><li>In deinem Server einen Kanal anlegen, z. B. <b>#alarme</b> (privat, nur für dich).</li>
+          <li>Kanal bearbeiten → Integrationen → Webhooks → <b>Neuer Webhook</b> → <b>Webhook-URL kopieren</b>.</li>
+          <li>Hier einfügen: <input id="psDc" type="password" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/…" value="${esc(p0.discord || '')}"></li>
+          <li>Am Handy in Discord: Kanal lange drücken → Benachrichtigungen → <b>Alle Nachrichten</b>.</li></ol></div>
+      <div class="push-card"><h4>ntfy<small>App ohne Konto, lauter Ton bei Preis-Alarmen</small><label class="chk"><input type="checkbox" id="psNtOn" ${p0.ntfy ? 'checked' : ''}><i></i><span>benutzen</span></label></h4>
+        <div class="push-nt"><div class="push-qr" id="psQr" title="Mit der Handy-Kamera scannen: öffnet dein Thema bei ntfy"></div>
+          <ol><li>App <b>ntfy</b> aufs Handy laden (App Store oder Play Store).</li>
+            <li>In der App auf „+“ und dieses Thema eintragen. Der QR-Code öffnet es am Handy zum Kopieren:<br><b class="push-topic" id="psTopic"></b> <button class="tb sm" id="psCopy">kopieren</button> <button class="tb sm" id="psNew" title="Neues, zufälliges Thema">neu</button></li>
+            <li>Unten „Test senden“ drücken.</li></ol></div></div>
+      <div class="f-row f-chk" style="padding:0 18px"><label class="chk"><input type="checkbox" id="psOn" ${la.cfg.push || first ? 'checked' : ''}><i></i><span>Alarme aufs Handy schicken</span></label></div>
+      <div class="info-box">Webhook und Thema bleiben nur in diesem Browser, gehen nur an Discord bzw. ntfy und landen nicht in Vorlagen, Links oder im Sync. Das Thema ist wie ein Passwort. Die Nachricht geht raus, solange TQI Charts auf dem PC offen ist – Tailscale brauchst du dafür nicht.</div>
+      <div class="dlg-foot"><button class="tb" id="psTest">Test senden</button><button class="tb" id="psMore" title="Telegram, Level-Alarme (Kurs berührt pdVAH, nPOC …)">Mehr: Telegram, Level-Alarme</button><div class="grow"></div><button class="tb primary" id="psOk">Fertig</button></div></div>`);
+    const close = this.modal('Handy-Nachricht einrichten', body, { wide: true });
+    const show = () => {
+      $('#psTopic', body).textContent = topic;
+      $('#psQr', body).innerHTML = qrSvg('https://ntfy.sh/' + topic, { size: 132 });
+    };
+    show();
+    const save = () => {
+      const dc = $('#psDc', body).value.trim();
+      if (dc && !DISCORD_RE.test(dc)) { this.toast('Discord: das sieht nicht wie eine Webhook-URL aus (https://discord.com/api/webhooks/…)', 'error', 5000); return false; }
+      la.push = { ...la.push, discord: dc, ntfy: $('#psNtOn', body).checked ? topic : '' };
+      a.state.levelAlerts = { ...(a.state.levelAlerts || {}), push: $('#psOn', body).checked };
+      a._save();
+      this._apSig = '';
+      return true;
+    };
+    $('#psDc', body).addEventListener('change', save);
+    $('#psNtOn', body).onchange = save;
+    $('#psOn', body).onchange = save;
+    $('#psCopy', body).onclick = () => { $('#psNtOn', body).checked = true; save(); navigator.clipboard?.writeText(topic).then(() => this.toast('Thema kopiert', 'info', 1500)).catch(() => this.toast('Kopieren nicht möglich – Thema von Hand markieren', 'error')); };
+    $('#psNew', body).onclick = () => {
+      if (p0.ntfy && !confirm('Neues Thema erzeugen? Das Handy muss dann das neue Thema abonnieren.')) return;
+      topic = newNtfyTopic(); show(); if ($('#psNtOn', body).checked) save();
+    };
+    $('#psTest', body).onclick = async () => {
+      // wer hier testet, will ntfy benutzen, wenn kein Discord-Webhook eingetragen ist
+      if (!$('#psDc', body).value.trim() && !(la.push.tgToken && la.push.tgChat)) $('#psNtOn', body).checked = true;
+      if (!save()) return;
+      if (!la.pushReady) { this.toast('Erst einen Discord-Webhook einfügen oder ntfy benutzen', 'error'); return; }
+      const r = await la.send(`✅ TQI Charts: Test-Alarm (${a.market.ticker(a.state.base)} ${a.fmt(a.bars[a.bars.length - 1]?.c || 0)})`, { urgent: true });
+      this.toast(r.failed ? 'Senden fehlgeschlagen – Internet oder Angaben prüfen' : 'Gesendet – kommt die Nachricht auf dem Handy an?', r.failed ? 'error' : 'info', 4000);
+    };
+    $('#psMore', body).onclick = () => { if (save()) { close(); this.openLevelAlerts(); } };
+    $('#psOk', body).onclick = () => { if (save()) { close(); if (a.state.rightPanel === 'alerts') this.renderAlertsPanel(); } };
+  }
+
+  // ================================================================ Coin-Tabs über dem Chart (wie Browser-Tabs)
+  /** Tabs der geöffneten Coins: anklicken = wechseln, × oder Mittelklick = schließen, + = Coin in neuem Tab suchen. */
+  renderTabs() {
+    const a = this.app, st = a.state, box = $('#symtabs');
+    if (!box) return;
+    const on = st.tabsOn !== false && !APP.embed && !this.mobile;
+    document.body.classList.toggle('has-tabs', on);
+    if (!on) { if (box.innerHTML) box.innerHTML = ''; return; }
+    const tabs = (Array.isArray(st.tabs) ? st.tabs : []).filter(t => t && t.b && MARKETS[t.m]).map(t => ({ b: t.b, m: t.m }));
+    const cur = tabs.find(t => t.b === st.base);
+    if (cur) cur.m = st.market;
+    else {
+      tabs.push({ b: st.base, m: st.market });
+      while (tabs.length > 12) tabs.splice(tabs.findIndex(t => t.b !== st.base), 1);   // älteste zuerst schließen
+    }
+    if (JSON.stringify(tabs) !== JSON.stringify(st.tabs)) { st.tabs = tabs; a._save(); }
+    box.innerHTML = tabs.map(t => {
+      const x = this.wl.get(t.b);
+      return `<button class="stab ${t.b === st.base ? 'on' : ''}" data-b="${esc(t.b)}" data-m="${t.m}" title="${esc(MARKETS[t.m].ticker(t.b))} · ${esc(MARKETS[t.m].label)}">${coinBadge(t.b, 16)}<b>${esc(t.b)}</b><i class="stab-ch ${x ? (x.chg >= 0 ? 'up' : 'dn') : ''}" data-ch="${esc(t.b)}">${x ? fmtPct(x.chg, 1) : ''}</i>${tabs.length > 1 ? `<span class="stab-x" data-x title="Tab schließen (auch Mittelklick)">${ICON.close}</span>` : ''}</button>`;
+    }).join('') + `<button class="stab add" id="stabAdd" title="Coin in neuem Tab öffnen (oder einfach lostippen)">${ICON.plus}</button>`;
+    const shut = (b) => {
+      const i = tabs.findIndex(t => t.b === b);
+      if (i < 0 || tabs.length < 2) return;
+      const nb = tabs[i + 1] || tabs[i - 1];
+      st.tabs = tabs.filter(t => t.b !== b); a._save();
+      if (b === st.base) a.setSymbol(nb.b, nb.m); else this.renderTabs();
+    };
+    $$('.stab[data-b]', box).forEach(t => {
+      t.onclick = (e) => { if (e.target.closest('[data-x]')) { shut(t.dataset.b); return; } if (t.dataset.b !== st.base) a.setSymbol(t.dataset.b, t.dataset.m); };
+      t.onauxclick = (e) => { if (e.button === 1) { e.preventDefault(); shut(t.dataset.b); } };
+    });
+    $('#stabAdd', box).onclick = () => this.openSymbolDialog(false);
+    box.querySelector('.stab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   /** Sync zwischen PC und Handy über ein privates GitHub Gist (Token trägt der Nutzer selbst ein). */
@@ -995,10 +1096,11 @@ export class UI {
   // ================================================================ Rechts: Watchlist / Trades / Orderbuch
   renderRight() {
     const a = this.app, st = a.state;
-    const tabs = [['watch', 'Watchlist', ICON.list], ['tape', a.market.local ? 'Smart Tape (ATAS)' : 'Trades', ICON.tape], ['dom', a.market.local ? 'Orderbuch (ATAS)' : 'Orderbuch', ICON.dom], ['trader', 'TQI Trader', ICON.trade]];
+    const tabs = [['watch', 'Watchlist', ICON.list], ['alerts', 'Alarme aller Coins', ICON.alert], ['tape', a.market.local ? 'Smart Tape (ATAS)' : 'Trades', ICON.tape], ['dom', a.market.local ? 'Orderbuch (ATAS)' : 'Orderbuch', ICON.dom], ['trader', 'TQI Trader', ICON.trade]];
     // ATAS (nur lokal): News & Wirtschaftskalender, Konto (nur anzeigen)
-    if (ATAS_INFO) tabs.splice(3, 0, ['news', 'News & Kalender (ATAS)', ICON.news], ['acct', 'Konto (ATAS)', ICON.wallet]);
-    $('#widgets').innerHTML = tabs.map(([k, l, ic]) => `<button class="wbtn2 ${st.rightOpen && st.rightPanel === k ? 'on' : ''}" data-panel="${k}" title="${l}">${ic}</button>`).join('');
+    if (ATAS_INFO) tabs.splice(4, 0, ['news', 'News & Kalender (ATAS)', ICON.news], ['acct', 'Konto (ATAS)', ICON.wallet]);
+    $('#widgets').innerHTML = tabs.map(([k, l, ic]) => `<button class="wbtn2 ${st.rightOpen && st.rightPanel === k ? 'on' : ''}" data-panel="${k}" title="${l}">${ic}${k === 'alerts' ? '<i class="wb-n" id="apCount"></i>' : ''}</button>`).join('');
+    this.renderAlertCount();
     $$('#widgets [data-panel]').forEach(b => b.onclick = () => {
       const k = b.dataset.panel;
       if (st.rightOpen && st.rightPanel === k) a.setState({ rightOpen: false }, { render: false });
@@ -1011,16 +1113,26 @@ export class UI {
     const p = st.rightPanel;
     const head = $('#rhead'), body = $('#rbody');
     $('#traderBtn')?.classList.toggle('on', !!a.trader?.open);
+    body.onmouseenter = body.onmouseleave = null; this._wlHover = false;
     if (p === 'watch') {
       head.innerHTML = `<b>Watchlist</b><span class="muted">${ATAS_INFO && a.market.local ? `${esc(ATAS_INFO.symbol)} über ATAS · Coins über Binance` : a.market.label}</span><div class="grow"></div><button class="tb icon" id="wlAdd" title="Symbol hinzufügen">${ICON.plus}</button>`;
-      body.innerHTML = `<div class="wl-head"><span>Symbol</span><span>Letzter</span><span>Änd. %</span></div>` + this.wlListHtml(18, true);
+      const top = body.scrollTop;
+      body.innerHTML = `<div class="wl-head"><span>Symbol</span><span title="Korrelation der Tagesrenditen mit BTC über 90 Tage (Bybit Perp). Niedrig = läuft eigenständig.">Korr.</span><span>Letzter</span><span>Änd. %</span></div>` + this.wlListHtml(18, true);
+      body.scrollTop = top;
       $('#wlAdd').onclick = () => this.openSymbolDialog(true);
       $$('.wl-row', body).forEach(r => r.onclick = (e) => {
         if (e.target.closest('[data-star]')) { stars.toggle(r.dataset.base); this.renderRight(); return; }
         if (e.target.closest('[data-rm]')) { a.setState({ watchlist: st.watchlist.filter(x => x !== r.dataset.base) }, { render: false }); this.renderRight(); return; }
         a.setSymbol(r.dataset.base, r.dataset.m);
       });
+      $$('.wl-sec[data-sec]', body).forEach(h => h.onclick = () => { st.wlFold = { ...(st.wlFold || {}), [h.dataset.sec]: !st.wlFold?.[h.dataset.sec] }; a._save(); this.renderRight(); });
+      // Pfeiltasten hoch/runter wechseln den Coin, solange die Maus über der Watchlist steht (wie in TradingView)
+      body.onmouseenter = () => { this._wlHover = true; }; body.onmouseleave = () => { this._wlHover = false; };
+      this._wlHover = body.matches(':hover');
       this.loadWatchlist();
+      this.loadCorr();
+    } else if (p === 'alerts') {
+      this.renderAlertsPanel(false);
     } else if (p === 'tape' && a.market.local && a.atasUi) {
       a.atasUi.tape(head, body);
     } else if (p === 'dom' && a.market.local && a.atasUi) {
@@ -1048,18 +1160,184 @@ export class UI {
   wlRowHtml(b, badge, rm, star = false) {
     const st = this.app.state, t = this.wl.get(b), on = stars.has(b), m = star ? this.starMarket(b) : this.wlMarket(b);
     return `<div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${esc(b)}" data-m="${m}">
-          <span class="wl-sym"><button class="wl-star ${on ? 'on' : ''}" data-star="${esc(b)}" title="${on ? 'Stern entfernen' : 'Stern setzen – kommt oben in die Sternliste'}">${on ? ICON.starFill : ICON.star}</button>${coinBadge(b, badge)}<b>${esc(MARKETS[m].ticker(b))}</b></span>
+          <span class="wl-sym"><button class="wl-star ${on ? 'on' : ''}" data-star="${esc(b)}" title="${on ? 'Stern entfernen' : 'Stern setzen – kommt in „Korrelation (Altcoins)“'}">${on ? ICON.starFill : ICON.star}</button>${coinBadge(b, badge)}<b title="${esc(MARKETS[m].ticker(b))} · ${esc(MARKETS[m].label)}">${esc(b)}</b></span>
+          <span class="wl-rho" data-rho="${esc(b)}">${this.rhoHtml(b)}</span>
           <span class="wl-px">${t?.last != null ? fmtPrice(t.last) : '…'}</span>
           <span class="wl-ch ${(t?.chg ?? 0) >= 0 ? 'up' : 'dn'}">${t ? fmtPct(t.chg) : ''}</span>
           ${rm ? `<button class="wl-x" data-rm="${esc(b)}" title="Entfernen">${ICON.close}</button>` : ''}
         </div>`;
   }
-  /** Watchlist wie in TradingView: oben die Sternliste (alle Symbole mit Stern), darunter der Rest der Watchlist. */
+  /** Haupt-Symbole ganz oben in der Watchlist: Bitcoin (im lokalen Terminal davor das ATAS-Symbol, z. B. NQ). */
+  wlMain() { return [...new Set([...(ATAS_INFO ? [ATAS_INFO.symbol] : []), 'BTC'])]; }
+  /**
+   * Watchlist in Abteilungen wie in TradingView (ab 1.9.6), jede zum Auf- und Zuklappen:
+   * Bitcoin (Main) ganz oben · „Korrelation (Altcoins)“ = alle Coins mit Stern (Bybit Perp) · „Weitere Coins“ = der Rest.
+   */
   wlListHtml(badge, rm) {
-    const fav = stars.list(), rest = this.app.state.watchlist.filter(b => !fav.includes(b));
-    if (!fav.length) return rest.map(b => this.wlRowHtml(b, badge, rm)).join('');
-    return `<div class="wl-sec star-sec">${ICON.starFill}<span>Sternliste · Bybit Perp</span></div>` + fav.map(b => this.wlRowHtml(b, badge, false, true)).join('')
-      + (rest.length ? `<div class="wl-sec">Watchlist</div>` + rest.map(b => this.wlRowHtml(b, badge, rm)).join('') : '');
+    const st = this.app.state, fold = st.wlFold || {};
+    const main = this.wlMain(), fav = stars.list().filter(b => !main.includes(b));
+    const rest = st.watchlist.filter(b => !fav.includes(b) && !main.includes(b));
+    const sec = (k, title, hint, rows, cls = '') => !rows.length ? '' :
+      `<div class="wl-sec ${cls} ${fold[k] ? 'folded' : ''}" data-sec="${k}" title="${hint} – klicken zum Auf-/Zuklappen"><i class="wl-chev">${ICON.chev}</i><span>${title}</span><small>${rows.length}</small></div>` + (fold[k] ? '' : rows.join(''));
+    // Hauptmarkt: Börse wie bisher – mit Stern auf Bybit Perp, sonst auf der Börse des offenen Charts (wie die übrige Watchlist)
+    return sec('main', main.length > 1 ? 'Main' : 'Bitcoin · Main', 'Dein Hauptmarkt', main.map(b => this.wlRowHtml(b, badge, false, stars.has(b))))
+      + sec('corr', 'Korrelation (Altcoins)', 'Alle Coins mit Stern, auf Bybit Perp', fav.map(b => this.wlRowHtml(b, badge, false, true)), 'star-sec')
+      + sec('rest', 'Weitere Coins', 'Restliche Watchlist', rest.map(b => this.wlRowHtml(b, badge, rm)));
+  }
+  /** Korrelation eines Coins mit BTC als kleiner Wert (0,46) – leer bei BTC, ATAS-Symbolen und solange sie nicht geladen ist. */
+  rhoHtml(b) {
+    const c = this.corr.get(b);
+    if (!c || !Number.isFinite(c.r)) return '';
+    // Rang-Korrelation und „gleiche Richtung“ dazu: einzelne Ausreißer-Tage (Crash, Pump) verzerren den normalen Wert
+    const more = (Number.isFinite(c.rs) ? ` Rang-Korrelation ${nf(2).format(c.rs)} (einzelne Ausreißer-Tage zählen dort nicht stärker als andere).` : '')
+      + (Number.isFinite(c.same) ? ` An ${c.same} % der Tage, an denen BTC sich mehr als 1 % bewegt, läuft der Coin in dieselbe Richtung.` : '');
+    return `<i class="${c.r < 0.5 ? 'lo' : c.r < 0.7 ? 'mid' : 'hi'}" title="Korrelation mit BTC: ${nf(2).format(c.r)} (Tagesrenditen, ${c.n} Tage, Bybit Perp).${more} Unter 0,5 läuft der Coin weitgehend eigenständig.">${nf(2).format(c.r)}</i>`;
+  }
+  /**
+   * Korrelation der Tagesrenditen jedes Watchlist-Coins mit BTC über 90 Tage (Bybit Perp, abgeschlossene Tageskerzen).
+   * Wird 6 Stunden im Browser gemerkt; neue Coins werden nachgeladen.
+   */
+  async loadCorr() {
+    const a = this.app, st = a.state, mk = MARKETS['bybit-perp'];
+    if (!mk?.ad?.fetchPage || this._corrBusy) return;
+    if (!(st.rightOpen && st.rightPanel === 'watch' && !this.mobile) && !this._mWatch) return;   // nur, wenn die Watchlist zu sehen ist
+    const KEY = 'tqi-charts:corr', MAXAGE = 6 * 3600e3, N = 90;
+    let cache = null;
+    try { cache = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { /* egal */ }
+    if (!cache || typeof cache !== 'object' || !(Date.now() - cache.t < MAXAGE)) cache = { t: Date.now(), v: {} };
+    for (const [b, x] of Object.entries(cache.v || {})) if (Array.isArray(x)) this.corr.set(b, { r: x[0], n: x[1], rs: x[2], same: x[3] });
+    const skip = new Set(['BTC', ...(ATAS_INFO ? [ATAS_INFO.symbol] : [])]);
+    const todo = [...new Set([...stars.list(), ...st.watchlist])].filter(b => !skip.has(b) && !(b in cache.v));
+    const paint = () => { for (const e of $$('.wl-rho[data-rho]')) e.innerHTML = this.rhoHtml(e.dataset.rho); };
+    paint();
+    if (!todo.length) return;
+    this._corrBusy = true;
+    try {
+      const rets = async (b) => {
+        const bars = await mk.ad.fetchPage(mk.inst(b), '1D', { limit: N + 12 });
+        const day = Math.floor(Date.now() / 864e5) * 864e5;           // laufende Tageskerze weglassen
+        const done = bars.filter(k => k.t < day && k.c > 0);
+        const m = new Map();
+        for (let i = 1; i < done.length; i++) m.set(done[i].t, Math.log(done[i].c / done[i - 1].c));
+        return m;
+      };
+      const btc = this._corrBtc && Date.now() - this._corrBtc.t < MAXAGE ? this._corrBtc.m : await rets('BTC');
+      this._corrBtc = { t: Date.now(), m: btc };
+      for (let i = 0; i < todo.length; i += 4) {
+        await Promise.allSettled(todo.slice(i, i + 4).map(async (b) => {
+          try {
+            const m = await rets(b);
+            const ts = [...m.keys()].filter(t => btc.has(t)).sort((x, y) => x - y).slice(-N);
+            if (ts.length < 30) { cache.v[b] = [null, ts.length]; return; }
+            const x = ts.map(t => btc.get(t)), y = ts.map(t => m.get(t));
+            const mx = x.reduce((p, c) => p + c, 0) / x.length, my = y.reduce((p, c) => p + c, 0) / y.length;
+            let sxy = 0, sxx = 0, syy = 0;
+            for (let k = 0; k < x.length; k++) { sxy += (x[k] - mx) * (y[k] - my); sxx += (x[k] - mx) ** 2; syy += (y[k] - my) ** 2; }
+            const r = sxx > 0 && syy > 0 ? sxy / Math.sqrt(sxx * syy) : null;
+            // Rang-Korrelation (Spearman) und Anteil der Tage mit gleicher Richtung, wenn BTC sich mehr als 1 % bewegt
+            const rk = (v) => { const o = v.map((e, k) => [e, k]).sort((p, q) => p[0] - q[0]), out = new Array(v.length); for (let k = 0; k < o.length;) { let j = k; while (j + 1 < o.length && o[j + 1][0] === o[k][0]) j++; for (let q = k; q <= j; q++) out[o[q][1]] = (k + j) / 2 + 1; k = j + 1; } return out; };
+            const rx = rk(x), ry = rk(y), mr = (x.length + 1) / 2;
+            let rxy = 0, rxx = 0, ryy = 0, same = 0, moved = 0;
+            for (let k = 0; k < x.length; k++) {
+              rxy += (rx[k] - mr) * (ry[k] - mr); rxx += (rx[k] - mr) ** 2; ryy += (ry[k] - mr) ** 2;
+              if (Math.abs(x[k]) > 0.01) { moved++; if (Math.sign(x[k]) === Math.sign(y[k])) same++; }
+            }
+            const rs = rxx > 0 && ryy > 0 ? Math.round(rxy / Math.sqrt(rxx * ryy) * 1000) / 1000 : null;
+            const sm = moved >= 10 ? Math.round(same / moved * 100) : null;
+            cache.v[b] = [r == null ? null : Math.round(r * 1000) / 1000, ts.length, rs, sm];
+            if (r != null) this.corr.set(b, { r, n: ts.length, rs, same: sm });
+          } catch { /* nicht auf Bybit Perp: ohne Wert */ }
+        }));
+        paint();
+      }
+      try { localStorage.setItem(KEY, JSON.stringify(cache)); } catch { /* Speicher voll */ }
+    } catch { /* BTC nicht geladen: später noch einmal */ } finally { this._corrBusy = false; }
+  }
+
+  // ================================================================ Rechts: Alarme aller Coins
+  /** Alle Alarm-Linien je Symbol: die des offenen Charts direkt aus dem Chart, alle anderen aus den Zeichnungs-Speichern. */
+  alertGroups() {
+    const a = this.app, st = a.state;
+    const own = a.alerts.list().map(it => ({ id: it.id, base: st.base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, own: it }));
+    const ids = new Set(own.map(x => x.id));
+    const groups = new Map();
+    if (own.length) groups.set(st.base, own);
+    for (const [base, list] of allAlerts({ includeFired: true })) {
+      const l = list.filter(x => !ids.has(x.id));
+      if (l.length) groups.set(base, [...(groups.get(base) || []), ...l]);
+    }
+    const rank = (b) => b === st.base ? 0 : b === 'BTC' ? 1 : 2;
+    return [...groups.entries()].sort((x, y) => rank(x[0]) - rank(y[0]) || x[0].localeCompare(y[0]))
+      .map(([base, list]) => [base, list.sort((x, y) => (!!x.fired - !!y.fired) || y.p - x.p)]);
+  }
+  /** Zahl der aktiven Alarme am Glocken-Knopf rechts. */
+  renderAlertCount() {
+    const e = $('#apCount');
+    if (!e) return;
+    let n = 0;
+    try { n = this.alertGroups().reduce((k, [, l]) => k + l.filter(x => !x.fired).length, 0); } catch { /* Chart noch nicht bereit */ }
+    e.textContent = n ? String(n) : ''; e.hidden = !n;
+  }
+  /** Neuer Alarm für das offene Symbol bei einem eingegebenen Preis. */
+  newAlertPrompt() {
+    const a = this.app, last = a.bars[a.bars.length - 1];
+    if (!last) return false;
+    const v = prompt(`Alarm für ${a.market.ticker(a.state.base)} bei Preis`, String(Math.round(last.c * 1e6) / 1e6).replace('.', ','));
+    if (v == null) return false;
+    const p = parsePriceNear(v, last.c);
+    if (!(p > 0)) { this.toast('Ungültiger Preis', 'error'); return false; }
+    const it = a.drawings._create('alert', { t: last.t, p });
+    it.cond = p > last.c ? 'up' : 'down';
+    a.drawings._finish(it);
+    return true;
+  }
+  /** Alarm-Leiste rechts: alle Alarme aller Coins, je Coin gruppiert. soft = nur neu zeichnen, wenn sich etwas geändert hat. */
+  renderAlertsPanel(soft = false) {
+    const a = this.app, st = a.state, head = $('#rhead'), body = $('#rbody');
+    if (!head || !body || !a.alerts) return;
+    const groups = this.alertGroups();
+    const lastOf = (base) => base === st.base ? a.bars[a.bars.length - 1]?.c : this.wl.get(base)?.last;
+    const pushOn = !!(a.lvAlerts.cfg.push && a.lvAlerts.pushReady);
+    const sig = JSON.stringify([st.base, pushOn, bellCfg().bell, groups.map(([b, l]) => [b, Math.round((lastOf(b) || 0) / (l[0]?.p || 1) * 2000), l.map(o => [o.id, o.p, o.cond, o.note, !!o.fired])])]);
+    this.renderAlertCount();
+    if (soft && sig === this._apSig && $('#apList', body)) return;
+    this._apSig = sig;
+    const nAct = groups.reduce((n, [, l]) => n + l.filter(x => !x.fired).length, 0);
+    const cond = (c) => (ALERT_CONDS.find(x => x[0] === c) || ALERT_CONDS[0])[1];
+    head.innerHTML = `<b>Alarme</b><span class="muted">${nAct} aktiv · alle Coins</span><div class="grow"></div><button class="tb icon" id="apNew" title="Neuer Alarm für ${esc(a.market.ticker(st.base))} (im Chart: Alt+A beim aktuellen Kurs)">${ICON.plus}</button>`;
+    const top = body.scrollTop;
+    body.innerHTML = `<div class="ap-top"><label class="chk" title="Der Wecker klingelt, bis du ihn wegklickst (höchstens 5 Minuten)"><input type="checkbox" id="apBell" ${bellCfg().bell ? 'checked' : ''}><i></i><span>Wecker</span></label><div class="grow"></div><button class="tb sm ${pushOn ? 'ok' : 'warn'}" id="apPush" title="Nachricht aufs Handy, wenn ein Alarm auslöst">${pushOn ? 'Handy: an' : 'Handy einrichten'}</button></div>
+      <div id="apList">${groups.length ? groups.map(([base, list]) => {
+        const last = lastOf(base);
+        return `<div class="wl-sec ap-sec ${base === st.base ? 'cur' : ''}" data-go="${esc(base)}" title="${base === st.base ? 'Dieser Chart' : 'Klicken: ' + esc(base) + ' öffnen'}">${coinBadge(base, 16)}<span>${esc(base)}</span><small>${list.filter(x => !x.fired).length} aktiv${last > 0 ? ' · ' + esc(fmtPrice(last)) : ''}</small></div>`
+          + list.map(o => {
+            const d = last > 0 ? (o.p / last - 1) * 100 : null;
+            return `<div class="ap-row ${o.fired ? 'fired' : ''}" data-id="${esc(o.id)}" data-base="${esc(base)}"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main"><b>${esc(fmtPrice(o.p))}</b><small>${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? 'ausgelöst<br>' + esc(fmtDateTime(o.fired, a.tz)) : d != null ? 'noch ' + (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : 'aktiv'}</span>${o.fired ? `<button class="tb icon" data-arm title="Wieder aktivieren">${ICON.reset}</button>` : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`;
+          }).join('');
+      }).join('') : '<div class="muted pad">Noch keine Alarme. Oben auf „+“ drücken, im Chart Alt+A (Alarm beim aktuellen Kurs) oder das Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
+      <div class="ap-foot muted">Geprüft werden die Alarme aller Coins, solange TQI Charts in einem Fenster offen ist – auch im Hintergrund.</div>`;
+    body.scrollTop = top;
+    $('#apNew').onclick = () => { if (this.newAlertPrompt()) this.renderAlertsPanel(); };
+    $('#apBell', body).onchange = (e) => { setBellCfg({ bell: e.target.checked }); this._apSig = ''; };
+    $('#apPush', body).onclick = () => this.openPushSetup();
+    const find = (row) => groups.find(([b]) => b === row.dataset.base)?.[1].find(o => o.id === row.dataset.id);
+    const rewrite = (o, fn) => { for (const k of new Set(o.keys || [])) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); localStorage.setItem(k, JSON.stringify(fn(l))); } catch { /* egal */ } } a.alertWatch?.refresh(); };
+    $$('.ap-sec[data-go]', body).forEach(h => h.onclick = () => { if (h.dataset.go !== st.base) a.setSymbol(h.dataset.go, this.starMarket(h.dataset.go)); });
+    $$('.ap-row', body).forEach(row => {
+      row.onclick = (e) => {
+        const o = find(row);
+        if (!o) return;
+        if (e.target.closest('[data-del]')) {
+          if (o.own) a.drawings.remove(o.own); else rewrite(o, (l) => l.filter(x => x && x.id !== o.id));
+          this.renderAlertsPanel(); return;
+        }
+        if (e.target.closest('[data-arm]')) {
+          if (o.own) { o.own.fired = null; a.drawings._changed(); } else rewrite(o, (l) => { for (const x of l) if (x && x.id === o.id) x.fired = null; return l; });
+          this.renderAlertsPanel(); return;
+        }
+        if (row.dataset.base !== st.base) a.setSymbol(row.dataset.base, this.starMarket(row.dataset.base));
+      };
+    });
   }
 
   /**
@@ -1083,9 +1361,13 @@ export class UI {
 
   async loadWatchlist() {
     const a = this.app, st = a.state;
-    if (!(st.rightOpen && st.rightPanel === 'watch') && !this._mWatch) return;
+    const wlOpen = (st.rightOpen && (st.rightPanel === 'watch' || st.rightPanel === 'alerts')) || this._mWatch;
+    const tabsOn = document.body.classList.contains('has-tabs');
+    if (!wlOpen && !tabsOn) return;
     if (document.visibilityState !== 'visible') return;
-    const syms = [...new Set([...stars.list(), ...st.watchlist])];
+    // Watchlist offen: alle Coins; nur Tabs: die Coins der Tabs; Alarm-Leiste: die Coins mit Alarm (Abstand zum Kurs)
+    const alertSyms = st.rightOpen && st.rightPanel === 'alerts' ? [...allAlerts().keys()].filter(b => !(ATAS_INFO && b === ATAS_INFO.symbol)) : [];
+    const syms = [...new Set([...(st.rightOpen && st.rightPanel === 'watch' || this._mWatch ? [...this.wlMain(), ...stars.list(), ...st.watchlist] : []), ...(tabsOn ? (st.tabs || []).map(t => t.b) : []), ...alertSyms])];
     await Promise.allSettled(syms.map(async (b) => {
       const m = MARKETS[stars.has(b) ? this.starMarket(b) : this.wlMarket(b)];
       if (!m?.ad?.fetchTicker) return;
@@ -1100,6 +1382,7 @@ export class UI {
       if (old != null && old !== t.last) { px.classList.remove('flash-up', 'flash-dn'); void px.offsetWidth; px.classList.add(t.last > old ? 'flash-up' : 'flash-dn'); }
       ch.textContent = fmtPct(t.chg); ch.className = 'wl-ch ' + (t.chg >= 0 ? 'up' : 'dn');
     }
+    for (const e of $$('#symtabs [data-ch]')) { const t = this.wl.get(e.dataset.ch); if (t) { e.textContent = fmtPct(t.chg, 1); e.className = 'stab-ch ' + (t.chg >= 0 ? 'up' : 'dn'); } }
   }
 
   renderTape() {
@@ -1221,6 +1504,8 @@ export class UI {
           if (e.target.closest('[data-star]')) { stars.toggle(r.dataset.base); show('watch'); return; }
           close(); a.setSymbol(r.dataset.base, r.dataset.m);
         });
+        $$('.wl-sec[data-sec]', p).forEach(h => h.onclick = () => { st.wlFold = { ...(st.wlFold || {}), [h.dataset.sec]: !st.wlFold?.[h.dataset.sec] }; a._save(); show('watch'); });
+        this.loadCorr();
         this._mWatchRender = () => show('watch');
         this.loadWatchlist();
       } else if (k === 'tape') {
@@ -1309,7 +1594,7 @@ export class UI {
     const cur = st.template;
     const isUser = user.some(t => t.id === cur);
     const box = el(`<div class="menu wide">
-      <div class="mi lay" data-act="symmem" title="An: jedes Symbol merkt sich seine eigene Vorlage, Indikatoren und Chart-Art (z. B. NQ nur das Wichtigste, HYPE oder BTC eigene). Aus: alle Symbole teilen einen Satz."><span><b>Eigene Indikatoren je Symbol</b></span><small class="muted">${st.symMem !== false ? 'gilt jetzt für ' + esc(a.market.ticker(st.base)) : 'aus – alle Symbole gleich'}</small><i class="sw-t ${st.symMem !== false ? 'on' : ''}"></i></div>
+      <div class="mi lay" data-act="symmem" title="An: die Indikatoren einer Vorlage sind überall dieselben – bei jedem Coin, in jeder Zelle und jedem Fenster, bis du sie entfernst (NQ über ATAS behält seine eigene Vorlage). Aus: jedes Symbol merkt sich seinen eigenen Satz wie bis 1.9.5."><span><b>Indikatoren überall gleich</b></span><small class="muted">${st.symMem === false ? 'an – jeder Coin, jede Zelle, jedes Fenster' : 'aus – eigener Satz für ' + esc(a.market.ticker(st.base))}</small><i class="sw-t ${st.symMem === false ? 'on' : ''}"></i></div>
       <div class="msep">Vorlagen</div>
       ${Object.entries(TEMPLATES).map(([k, t]) => `<div class="mi tpl ${cur === k ? 'on' : ''}" data-tpl="${k}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></div>`).join('')}
       ${user.length ? '<div class="msep">Meine Vorlagen</div>' + user.map(t => `<div class="mi tpl ${cur === t.id ? 'on' : ''}" data-tpl="${t.id}"><b>${esc(t.name)}</b><small>${t.list.length} Indikatoren${t.chart === 'tpo' ? ' · TPO-Chart' : ''}</small><button class="tb icon del" data-deltpl="${t.id}" title="Vorlage löschen">${ICON.trash}</button></div>`).join('') : ''}
@@ -1328,9 +1613,8 @@ export class UI {
       if (act) {
         done();
         if (act.dataset.act === 'symmem') {
-          st.symMem = st.symMem === false;
-          a._save();
-          this.toast(st.symMem ? 'Eigene Indikatoren je Symbol: an – jedes Symbol merkt sich ab jetzt seinen Satz' : 'Aus: alle Symbole teilen einen Indikator-Satz', 'info', 3200);
+          a.setSymMode(st.symMem === false);
+          this.toast(st.symMem ? 'Aus: jedes Symbol merkt sich wieder seinen eigenen Indikator-Satz' : 'Indikatoren überall gleich: was du hinzufügst oder entfernst, gilt für alle Coins, Zellen und Fenster', 'info', 3600);
         }
         if (act.dataset.act === 'save') { const n = prompt('Name der Vorlage', 'Meine Vorlage'); if (n != null) { a.saveUserTemplate(n.trim() || 'Meine Vorlage'); this.toast('Vorlage gespeichert: ' + (n.trim() || 'Meine Vorlage'), 'info', 2200); } }
         if (act.dataset.act === 'over') { a.saveUserTemplate(null, cur); this.toast('Vorlage aktualisiert', 'info', 1800); }
@@ -1352,7 +1636,7 @@ export class UI {
   /** Chart-Einstellungen wie in ATAS: Kerzenfarben (Körper, Rand, Docht), Hintergrund, Gitter, Fadenkreuz, Schrift, Preislinie. */
   openChartSettings() {
     const a = this.app, st = a.state;
-    const cur = { ...st.chartCol, countdown: st.countdown !== false, symLabel: st.symLabel !== false };
+    const cur = { ...st.chartCol, countdown: st.countdown !== false, symLabel: st.symLabel !== false, tabsOn: st.tabsOn !== false, fpAuto: st.fpAuto !== false };
     const schema = [
       { sec: 'Kerzen' },
       { k: 'up', label: 'Körper steigend', t: 'color', auto: true },
@@ -1375,6 +1659,9 @@ export class UI {
       { k: 'priceLine', label: 'Linie am letzten Preis', t: 'bool' },
       { k: 'countdown', label: 'Countdown bis Kerzenschluss', t: 'bool' },
       { k: 'symLabel', label: 'Symbolname am Preis', t: 'bool' },
+      { sec: 'Oberfläche' },
+      { k: 'tabsOn', label: 'Coin-Tabs über dem Chart (wie Browser-Tabs)', t: 'bool' },
+      { k: 'fpAuto', label: 'Footprint beim Reinzoomen zeigen (wie ATAS)', t: 'bool' },
     ];
     const PRESETS = {
       tv: { up: '#26a69a', down: '#ef5350', borderUp: '#26a69a', borderDown: '#ef5350', wickUp: '#26a69a', wickDown: '#ef5350' },
@@ -1393,9 +1680,10 @@ export class UI {
         const v = ['up', 'down', 'borderUp', 'borderDown', 'wickUp', 'wickDown'].includes(f.k) ? th.candles[f.k] : th[f.k];
         if (typeof v === 'string' && v.startsWith('#')) cur[f.k] = v;
       }
-      const { countdown, symLabel, ...col } = cur;
+      const { countdown, symLabel, tabsOn, fpAuto, ...col } = cur;
       st.chartCol = { ...st.chartCol, ...col };
-      st.countdown = countdown; st.symLabel = symLabel;
+      st.countdown = countdown; st.symLabel = symLabel; st.tabsOn = tabsOn;
+      if (st.fpAuto !== fpAuto) { st.fpAuto = fpAuto; a.syncBigTrades(); a.recompute(); }
       a._save();
       a.applyTheme();
       this.renderAll();
@@ -1809,6 +2097,15 @@ export class UI {
     }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if ($('#modal .mback')) return;
+    // Pfeil hoch/runter: nächster Coin, solange die Maus über der Watchlist steht (wie in TradingView)
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && this._wlHover && this.app.state.rightPanel === 'watch') {
+      const rows = $$('#rbody .wl-row');
+      const i = rows.findIndex(r => r.classList.contains('on'));
+      const n = rows[i < 0 ? 0 : i + (e.key === 'ArrowDown' ? 1 : -1)];
+      e.preventDefault();
+      if (n && n !== rows[i]) { this.app.setSymbol(n.dataset.base, n.dataset.m); setTimeout(() => $('#rbody .wl-row.on')?.scrollIntoView({ block: 'nearest' }), 60); }
+      return;
+    }
     if (e.key === '/') { e.preventDefault(); this.openIndicatorDialog(); return; }
     if (/^[a-zA-Z]$/.test(e.key) && !['Delete', 'Backspace'].includes(e.key)) { e.preventDefault(); this.openSymbolDialog(false, e.key.toUpperCase()); return; }
     if (/^[0-9]$/.test(e.key)) { e.preventDefault(); this.openTfQuick(e.key); }

@@ -19,10 +19,14 @@ if (multi && window.top === window) {
   // nur Orderbuch + Smart Tape (Zelle im Layout „Orderflow wie ATAS“)
   if (q.get('embed') === '1') document.body.classList.add('embed');
   import('./tapeview.js').then(m => { window.tqiTape = m.hostTape(document.getElementById('app')); });
+} else if (q.get('view') === 'flow') {
+  // Tape + Orderbuch einer Börse ohne Chart (Zelle im Layout „Coin-Orderflow“)
+  if (q.get('embed') === '1') document.body.classList.add('embed');
+  import('./flowview.js').then(m => { window.tqiFlow = m.hostFlow(document.getElementById('app'), { market: q.get('m'), base: q.get('b') }); });
 } else {
   const slot = Math.max(1, Math.min(20, +q.get('slot') || 1));
-  // erste Öffnung einer Zelle: Vorlage, Zeiteinheit und Symbol aus der Adresse (z. B. Orderflow-Layout)
-  APP.init = { tpl: q.get('tpl'), tf: q.get('tf'), market: q.get('m'), base: q.get('b') };
+  // erste Öffnung einer Zelle: Vorlage, Zeiteinheit und Symbol aus der Adresse (z. B. Orderflow-Layout); sp = Kerzenabstand
+  APP.init = { tpl: q.get('tpl'), tf: q.get('tf'), market: q.get('m'), base: q.get('b'), sp: +q.get('sp') || 0, theme: q.get('th') };
   APP.slot = slot;
   APP.embed = q.get('embed') === '1' && window.parent !== window;
   if (slot > 1) APP.key = APP.key + ':s' + slot;

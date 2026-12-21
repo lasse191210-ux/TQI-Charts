@@ -50,6 +50,10 @@ function paneSig(v, upto) {
 
 /** Gemeinsames Protokoll geänderter Indikator-Einstellungen (alle Fenster, Zellen und Symbole übernehmen sie). */
 const IND_PATCH = 'tqi-charts:ind-patch';
+/** Gemeinsame Indikator-Listen je Vorlage: dieselbe Vorlage zeigt überall dieselben Indikatoren (Symbol, Zelle, Fenster). */
+const TPL_SHARED = 'tqi-charts:tpl-shared';
+/** Schalter „Eigene Indikatoren je Symbol“ für alle Fenster und Zellen: { v: an/aus, t: Zeit }. */
+const SYM_MODE = 'tqi-charts:sym-mode';
 
 export class App {
   constructor(root) {
@@ -76,6 +80,8 @@ export class App {
         this.state.template = ini.tpl;
         this.state.indicators = this.templateIndicators(ini.tpl);
         if (T.theme) this.state.theme = T.theme;
+        // Zelle im Coin-Orderflow: Design wie der große Chart statt des Designs der Vorlage
+        if (ini.theme === 'light' || ini.theme === 'dark') this.state.theme = ini.theme;
         if (T.look?.candles) this.state.candles = T.look.candles;
         if (T.look) this.state.chartCol = { ...(this.state.chartCol || {}), gridV: !!T.look.grid, gridH: !!T.look.grid };
         if (T.chart === 'line') this.state.chartType = 'line';
@@ -85,6 +91,9 @@ export class App {
     }
     // Handy: Legende anfangs eingeklappt (übersichtlich wie die TradingView-App)
     if (!saved && matchMedia('(max-width: 760px)').matches) this.state.legendOpen = false;
+    // Indikatoren überall gleich (ab 1.9.6): die Liste der Vorlage gilt für jedes Symbol, jede Zelle und jedes Fenster
+    this._instId = U.uid();
+    this._initShared();
     this.hub = new DataHub();
     this.bars = [];
     this.view = [];             // angezeigte Kerzen (z. B. Heikin Ashi)
@@ -133,9 +142,12 @@ export class App {
     // Alarm-Linien aller Symbole überwachen (ein Fenster je Browser übernimmt das)
     this.alertWatch = new AlertWatch(this);
     // Indikator-Einstellungen gelten überall: Änderungen aus anderen Fenstern / Zellen übernehmen
-    this._instId = U.uid();
     this._applyIndPatches(false);
-    window.addEventListener('storage', (e) => { if (e.key === IND_PATCH) this._applyIndPatches(true); });
+    window.addEventListener('storage', (e) => {
+      if (e.key === IND_PATCH) this._applyIndPatches(true);
+      else if (e.key === TPL_SHARED) this._pullShared(true);
+      else if (e.key === SYM_MODE) this._onSymMode();
+    });
     this.tpoSel = null;
     // Daten anderer Börsen (Indikator-Einstellung „Daten von“): alle 30 s abgleichen
     setInterval(() => this.refreshFeeds(), 30000);
@@ -144,7 +156,9 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 2; st.rvwapV = 1; st.bandsV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 2; st.rvwapV = 1; st.bandsV = 1; st.shareV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
+    // 1.9.6: Indikatoren überall gleich – „Eigene Indikatoren je Symbol“ einmal aus (die Sätze je Symbol bleiben gespeichert)
+    if ((saved.shareV || 0) < 1) { st.symMem = false; st.shareV = 1; }
     if ((saved.tplV || 0) < 2) {
       // Standard-Vorlage = Einstellung vom PC (26.11.). War sie aus Versehen in „Nur Key Levels“ (2. Vorlage) gebaut,
       // wird sie von dort 1:1 in die Standard-Vorlage verschoben und „Nur Key Levels“ wieder auf Werkseinstellung gesetzt.
@@ -647,6 +661,8 @@ export class App {
   }
 
   onRange(r) {
+    // Footprint beim Reinzoomen: beim Überschreiten der Schwelle die Trades holen (bzw. nicht mehr) und neu zeichnen
+    if (r && this.bars.length && this.fpAutoOn() !== !!this._fpAuto) { this._fpAuto = !this._fpAuto; this.syncBigTrades(); this._recompute(); }
     if (r && this.bt.active && this.bars.length) {
       const i = Math.max(0, Math.min(this.bars.length - 1, Math.floor(r.from)));
       this.bt.want(this.bars[i].t, this.btHours());
@@ -904,6 +920,11 @@ export class App {
       for (let k = n0; k < sc.levels.length; k++) sc.levels[k].src = ind.type;
       for (let k = n1; k < sc.lines.length; k++) sc.lines[k].src = ind.type;
       for (let k = n2; k < sc.boxes.length; k++) sc.boxes[k].src = ind.type;
+    }
+    // Footprint beim Reinzoomen (wie ATAS): ohne eigenen Indikator in der Liste, sobald die Kerzen breit genug sind
+    this._fpAuto = this.fpAutoOn();
+    if (this._fpAuto) {
+      try { const s = this._fpAutoSettings(), d = TYPES.footprint.compute(s, ctx); this._fpAutoNote = d?.note || ''; if (d) TYPES.footprint.draw(s, d, scene, ctx); } catch (e) { console.error('footprint', e); }
     }
     // aus dem Options-Terminal angeklickter Strike / Level
     const lk = this._link;
@@ -1241,6 +1262,7 @@ export class App {
     if (!Object.keys(patch).length) return;
     const ord = this.state.indicators.filter(i => i.type === x.type).indexOf(x);
     this._patchLists(x.type, ord, patch, x);
+    this._patchShared(x.type, ord, patch);
     // an andere Fenster/Zellen gesammelt weitergeben (beim Ziehen am Farbregler nicht bei jedem Schritt)
     const k = x.type + '|' + ord;
     this._outPatch ||= new Map();
@@ -1289,16 +1311,183 @@ export class App {
       this.afterIndicatorChange(true);
     } else this._save();
   }
+  // ---------------------------------------------------------------- Indikatoren überall gleich (je Vorlage)
+  /** true: die Indikatoren einer Vorlage sind überall dieselben – jedes Symbol, jede Zelle, jedes Fenster. */
+  get indShare() { return this.state.symMem === false; }
+  _fixList(list) { return (list || []).filter(x => x && TYPES[x.type]).map(x => ({ ...x, uid: x.uid || U.uid(), s: U.mergeDefaults(TYPES[x.type].defaults, x.s) })); }
+  _sharedGet() { const v = U.storage.get(TPL_SHARED, null); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; }
+  /** Gemeinsame Liste einer Vorlage (oder null, wenn es keine gibt bzw. der Modus aus ist). */
+  _sharedList(key) {
+    if (!this.indShare || !key) return null;
+    const v = this._sharedGet()[key];
+    return v && Array.isArray(v.list) ? v.list : null;
+  }
+  /** Beim Start (und beim Einschalten): Schalter übernehmen, gemeinsame Liste der aktiven Vorlage laden bzw. anlegen. */
+  _initShared() {
+    const st = this.state;
+    const mode = U.storage.get(SYM_MODE, null);
+    if (mode && typeof mode.v === 'boolean' && mode.t > (st.symModeT || 0)) { st.symMem = mode.v; st.symModeT = mode.t; }
+    if (!this.indShare) return false;
+    st.sharedT ||= {};
+    const sh = this._sharedGet(), K = st.template;
+    if (!K || !Array.isArray(st.indicators)) return false;
+    // Vorlagen ohne gemeinsame Liste anlegen: der Haupt-Chart gibt sie vor (seine aktive Vorlage und seine gemerkten Vorlagen),
+    // danach dieser Chart – so kommen alle Fenster und Zellen zum selben Stand, egal welcher zuerst startet
+    const main = APP.key !== 'tqi-charts:v1' ? U.storage.get('tqi-charts:v1', null) : null;
+    const ok = (l) => Array.isArray(l) && l.length;
+    const seeds = [];
+    if (main) { if (main.template && ok(main.indicators)) seeds.push([main.template, main.indicators]); for (const [k, l] of Object.entries(main.tplState || {})) if (ok(l)) seeds.push([k, l]); }
+    seeds.push([K, st.indicators]);
+    for (const [k, l] of Object.entries(st.tplState || {})) if (ok(l)) seeds.push([k, l]);
+    let wrote = false;
+    for (const [k, l] of seeds) {
+      if (sh[k] && Array.isArray(sh[k].list)) continue;
+      sh[k] = { t: 1, list: U.deepClone(l), src: this._instId }; wrote = true;
+    }
+    if ((st.sharedT[K] || 0) > (sh[K]?.t || 0)) {
+      // dieser Stand ist neuer als der gemeinsame (z. B. nach „Sync PC ↔ Handy“): er wird der gemeinsame
+      sh[K] = { t: st.sharedT[K], list: U.deepClone(st.indicators), src: this._instId }; wrote = true;
+    }
+    if (wrote) U.storage.set(TPL_SHARED, sh);
+    return this._pullShared(false);
+  }
+  /** Geänderte gemeinsame Listen übernehmen (beim Start und live über das Speicher-Ereignis). true = aktueller Chart geändert. */
+  _pullShared(live) {
+    const st = this.state;
+    if (!this.indShare) return false;
+    const sh = this._sharedGet();
+    st.sharedT ||= {}; st.tplState ||= {};
+    const sig = (l) => JSON.stringify(l || []);
+    let next = null, any = false;
+    for (const [key, v] of Object.entries(sh)) {
+      if (!v || !Array.isArray(v.list) || !(v.t > (st.sharedT[key] || 0))) continue;
+      st.sharedT[key] = v.t; any = true;
+      const list = this._fixList(U.deepClone(v.list));
+      if (key !== st.template) st.tplState[key] = list;
+      else if (sig(list) !== sig(st.indicators)) next = list;
+    }
+    if (next) {
+      const keep = new Set(next.map(x => x.uid));
+      if (live) for (const uid of [...this.panes.keys()]) this.removePane(uid);
+      if (this.data) for (const uid of [...this.data.keys()]) if (!keep.has(uid)) this.data.delete(uid);
+      st.indicators = next;
+      if (live) { this._remote = true; try { this.afterIndicatorChange(true); } finally { this._remote = false; } }
+    } else if (any && live) this._save();
+    return !!next;
+  }
+  /** Eigene Änderung an der Indikator-Liste (dazu, weg, ein/aus, Einstellungen, Reihenfolge) für alle sichtbar machen. */
+  _pushShared() {
+    if (!this.indShare || this._remote || !this.state.template) return;
+    this._shKey = this.state.template;
+    clearTimeout(this._shT);
+    this._shT = setTimeout(() => this._flushShared(), 250);
+  }
+  _flushShared() {
+    clearTimeout(this._shT);
+    const K = this._shKey, st = this.state;
+    this._shKey = null;
+    if (!K || !this.indShare || K !== st.template || !Array.isArray(st.indicators)) return;
+    const sh = this._sharedGet();
+    const list = U.deepClone(st.indicators);
+    if (sh[K] && JSON.stringify(sh[K].list) === JSON.stringify(list)) return;
+    const t = Math.max(Date.now(), (sh[K]?.t || 0) + 1);
+    sh[K] = { t, list, src: this._instId };
+    if (!U.storage.set(TPL_SHARED, sh)) return;
+    (st.sharedT ||= {})[K] = t;
+    this._save();
+  }
+  /** Einstellungs-Änderung auch in den gemeinsamen Listen der anderen Vorlagen nachziehen (die aktive schreibt _pushShared). */
+  _patchShared(type, ord, patch) {
+    if (!this.indShare) return;
+    const sh = this._sharedGet(), st = this.state;
+    let ch = false, t = Date.now();
+    for (const [key, v] of Object.entries(sh)) {
+      if (key === st.template || !v || !Array.isArray(v.list)) continue;
+      const y = v.list.filter(i => i && i.type === type)[ord];
+      if (!y) continue;
+      y.s = { ...(y.s || {}), ...U.deepClone(patch) };
+      v.t = t = Math.max(t, (v.t || 0) + 1); v.src = this._instId; ch = true;
+      (st.sharedT ||= {})[key] = v.t;
+    }
+    if (ch) U.storage.set(TPL_SHARED, sh);
+  }
+  /** Schalter „Eigene Indikatoren je Symbol“ – gilt für alle Fenster und Zellen. Aus = Indikatoren überall gleich. */
+  setSymMode(on) {
+    const st = this.state;
+    this._flushShared();
+    st.symMem = !!on; st.symModeT = Date.now();
+    U.storage.set(SYM_MODE, { v: st.symMem, t: st.symModeT });
+    if (!on) {
+      // der Chart, in dem umgeschaltet wird, gibt die gemeinsame Liste vor
+      this._enterShare();
+      this._shKey = st.template; this._flushShared();
+    }
+    this._save();
+  }
+  _onSymMode() {
+    const was = this.state.symMem;
+    const mode = U.storage.get(SYM_MODE, null);
+    if (!mode || typeof mode.v !== 'boolean' || !(mode.t > (this.state.symModeT || 0)) || mode.v === was) return;
+    this.state.symModeT = mode.t;
+    if (mode.v) { this.state.symMem = true; this._save(); }
+    else this._enterShare();
+    this.ui?.renderTopbar?.();
+  }
+  /** In den gemeinsamen Modus wechseln, während der Chart läuft. */
+  _enterShare() {
+    const before = JSON.stringify(this.state.indicators || []);
+    this.state.symMem = false;
+    this._initShared();
+    if (JSON.stringify(this.state.indicators || []) !== before) {
+      for (const uid of [...this.panes.keys()]) this.removePane(uid);
+      this._remote = true; try { this.afterIndicatorChange(true); } finally { this._remote = false; }
+    } else this._save();
+  }
+  /**
+   * Gemeinsamer Modus: alle Symbole derselben Art teilen die Indikatoren. Nur beim Wechsel der Art (Coin ↔ NQ über ATAS)
+   * merkt sich jede Art ihre Vorlage und Chart-Art. Gibt true zurück, wenn die Liste gewechselt wurde.
+   */
+  _swapKindSet(market) {
+    const st = this.state;
+    const kOld = this._symKind(st.market), kNew = this._symKind(market || st.market);
+    if (kOld === kNew) return false;
+    this._flushShared();
+    st.tplState ||= {};
+    st.kindTpl = { ...(st.kindTpl || {}), [kOld]: { tpl: st.template, ct: st.chartType } };
+    if (st.template) st.tplState[st.template] = U.deepClone(st.indicators || []);
+    let next = st.kindTpl[kNew];
+    if (!next) {
+      // erster Wechsel: der zuletzt benutzte Satz dieser Art aus „Eigene Indikatoren je Symbol“, sonst die Standard-Vorlage
+      const old = Object.values(st.perSym || {}).filter(v => v && v.k === kNew).sort((a, b) => b.t - a.t)[0];
+      next = old ? { tpl: old.tpl, ct: old.ct, ind: old.ind } : { tpl: kNew === 'fut' && TEMPLATES.nq ? 'nq' : 'bild' };
+    }
+    const key = next.tpl || 'bild';
+    const user = (st.userTpls || []).find(t => t.id === key);
+    const list = this._sharedList(key) || st.tplState[key] || next.ind || user?.list || null;
+    for (const uid of [...this.panes.keys()]) this.removePane(uid);
+    st.template = key;
+    st.indicators = list ? this._fixList(U.deepClone(list)) : this.templateIndicators(key);
+    const ct = next.ct;
+    if (ct && ct !== st.chartType) {
+      if (ct === 'tpo') { st.lastType = st.chartType; st.lastTf = st.tf; st.chartType = 'tpo'; if (st.tpo?.block) st.tf = st.tpo.block; }
+      else if (st.chartType === 'tpo') { st.chartType = ct; if (st.lastTf) st.tf = st.lastTf; }
+      else st.chartType = ct;
+    }
+    this._shKey = key; this._flushShared();
+    return true;
+  }
+
   /** Vorlage wechseln. Der Stand der bisherigen Vorlage wird gemerkt und beim Zurückwechseln wiederhergestellt. */
   applyTemplate(key) {
     const st = this.state;
     st.tplState ||= {};
     const prev = st.template;
+    this._flushShared();
     if (prev) st.tplState[prev] = U.deepClone(st.indicators);
     for (const uid of [...this.panes.keys()]) this.removePane(uid);
     st.template = key;
     const user = (st.userTpls || []).find(t => t.id === key);
-    const saved = st.tplState[key];
+    const saved = this._sharedList(key) || st.tplState[key];
     const fix = (list) => list.filter(x => TYPES[x.type]).map(x => ({ ...x, uid: x.uid || U.uid(), s: U.mergeDefaults(TYPES[x.type].defaults, x.s) }));
     if (saved) st.indicators = fix(U.deepClone(saved));
     else if (user) st.indicators = fix(U.deepClone(user.list)).map(x => ({ ...x, uid: U.uid() }));
@@ -1456,6 +1645,7 @@ export class App {
     this.ui.toast(this.focus ? 'Fokus: nur Kerzen (Alt+K zum Zurückschalten)' : 'Fokus aus', 'info', 1600);
   }
   afterIndicatorChange(needData = false) {
+    this._pushShared();
     this._save();
     this.recordHistory();
     this.syncBigTrades();
@@ -1477,7 +1667,8 @@ export class App {
    */
   _swapSymbolSet(base, market) {
     const st = this.state;
-    if (st.symMem === false || !base) return false;
+    if (!base) return false;
+    if (st.symMem === false) return this._swapKindSet(market);
     const kOld = this._symKind(st.market), kNew = this._symKind(market || st.market);
     const keyOld = kOld + ':' + st.base, keyNew = kNew + ':' + base;
     if (keyOld === keyNew) return false;
@@ -1537,7 +1728,7 @@ export class App {
   syncBigTrades() {
     const ind = this.state.indicators.find(x => x.type === 'bigtrades' && x.visible);
     // Footprint (und Absorption ohne Kaufvolumen in den Kerzen) brauchen alle Trades
-    const fpOn = this.state.indicators.some(x => x.visible && (x.type === 'footprint' || TAPE_TYPES.includes(x.type) || (x.type === 'absorption' && !Number.isFinite(this.bars[this.bars.length - 1]?.bv))));
+    const fpOn = this.fpAutoOn() || this.state.indicators.some(x => x.visible && (x.type === 'footprint' || TAPE_TYPES.includes(x.type) || (x.type === 'absorption' && !Number.isFinite(this.bars[this.bars.length - 1]?.bv))));
     const key = `${this.state.market}|${this.state.base}`;
     if ((ind || fpOn) && this.bars.length) {
       // merken ab einem Viertel der kleinsten Auto-Schwelle (Schwach) bzw. der halben festen Mindestgröße
@@ -1554,7 +1745,29 @@ export class App {
   btHours() {
     let h = 0;
     for (const x of this.state.indicators) if (x.visible && (x.type === 'bigtrades' || x.type === 'footprint' || TAPE_TYPES.includes(x.type))) h = Math.max(h, +x.s.hours || (TAPE_TYPES.includes(x.type) ? 2 : 0));
+    if (this.fpAutoOn()) h = Math.max(h, +this._fpAutoSettings().hours || 2);
     return h;
+  }
+  // ---------------------------------------------------------------- Footprint beim Reinzoomen (wie ATAS)
+  /** Einstellungen dafür: der Footprint aus der Liste (auch ausgeblendet), sonst die eigenen Standardwerte bzw. die Werkseinstellung. */
+  _fpAutoSettings() {
+    const x = this.state.indicators.find(i => i.type === 'footprint');
+    return x ? x.s : U.mergeDefaults(TYPES.footprint.defaults, this.state.myDefaults?.footprint || {});
+  }
+  /**
+   * true, wenn der Footprint von allein gezeigt wird: Schalter an (Chart-Einstellungen), Kerzenchart bis zur höchsten
+   * Footprint-Zeiteinheit, weit genug hineingezoomt und kein sichtbarer Footprint-Indikator, der ohnehin zeichnet.
+   */
+  fpAutoOn() {
+    const st = this.state;
+    if (st.fpAuto === false || this.isTpo || this.focus || !this.chart || this.replay?.on) return false;
+    if (!['candles', 'hollow', 'bars', 'ha'].includes(st.chartType)) return false;
+    if (st.indicators.some(x => x.type === 'footprint' && x.visible && this.visOnTf(x))) return false;
+    const s = this._fpAutoSettings();
+    if (U.tfMs(st.tf) > U.tfMs(s.maxTf || '1h')) return false;
+    const sp = this.chart.timeScale().options().barSpacing || 0;
+    // an ab der Breite, ab der der Footprint zeichnet; erst etwas darunter wieder aus (kein Flackern an der Grenze)
+    return sp >= (s.minSpacing || 34) - (this._fpAuto ? 4 : 0);
   }
   /** TPO-Knopf: TPO im Kerzenchart ein/aus. Im eigenen TPO-Chart: zurück zum vorherigen Charttyp und zur vorherigen Zeiteinheit. */
   toggleTpo() {
@@ -1593,7 +1806,8 @@ export class App {
         const start = U.lowerBound(this.bars, s0);
         requestAnimationFrame(() => ts.setVisibleLogicalRange({ from: start - (this.ui.mobile ? 1.5 : perDay + 1), to: start + perDay + 1.5 }));
       }
-    } else ts.applyOptions({ barSpacing: 7, rightOffset: 12 });
+    } else if (APP.init?.sp > 0) ts.applyOptions({ barSpacing: Math.min(200, APP.init.sp), rightOffset: 4 });   // Footprint-Zelle: hineingezoomt starten
+    else ts.applyOptions({ barSpacing: 7, rightOffset: 12 });
   }
   setTheme(theme) { this.state.theme = theme; this._save(); this.applyTheme(); this.ui.renderAll(); }
 

@@ -1,4 +1,5 @@
 # Tests für Version 1.9: Eigene Indikatoren je Symbol (z. B. NQ nur das Wichtigste, Coins eigene), abschaltbar im Vorlagen-Menü.
+# Seit 1.9.6 ist „Indikatoren überall gleich“ der Standard; dieser Test schaltet den Satz je Symbol zuerst ein und prüft ihn dann wie bisher.
 # Aufruf: python3 test/v19.py  → Screenshots in test/out/v19_*.png
 import json, os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -34,6 +35,8 @@ def main():
             return p.evaluate(SET)
 
         R['default_on'] = p.evaluate("tqi.state.symMem")
+        p.evaluate("tqi.setSymMode(true)"); p.wait_for_timeout(400)
+        R['switched_on'] = p.evaluate("tqi.state.symMem")
         # BTC: VWAP + SFP
         p.evaluate("tqi.addIndicator('vwap'); tqi.addIndicator('sfp')"); p.wait_for_timeout(800)
         R['btc'] = p.evaluate(SET)
@@ -84,7 +87,7 @@ def main():
         browser.close()
     srv.shutdown()
     exp = {
-        'default_on': R['default_on'] is True,
+        'default_shared': R['default_on'] is False and R['switched_on'] is True,
         'btc': R['btc'] == 'sfp,vwap',
         'eth_first': R['eth_first'] == 'sfp,vwap',
         'eth_own': R['eth_own'] == 'keylevels,vwap',
