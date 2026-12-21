@@ -1,0 +1,144 @@
+// Alarm-Wächter: prüft die Alarm-Linien ALLER Symbole, nicht nur die des offenen Charts – du musst das Symbol nicht offen haben.
+// Genau ein Fenster bzw. eine Zelle je Browser ist Wächter (Herzschlag im Speicher, übernimmt automatisch, wenn es zugeht).
+// Kurse: ein gemeinsamer Bybit-Ticker-Stream (USDT-Perpetuals) für alle Coins mit Alarm, das ATAS-Symbol (z. B. NQ) über ATAS.
+// Ausgelöste Alarme werden in den Zeichnungen markiert, damit sie in keinem Fenster noch einmal klingeln.
+import { LiveSocket, MARKETS, ATAS_INFO } from './exchanges.js';
+import { claimOnce, uid } from './util.js';
+
+const LEAD = 'tqi-charts:alarm-leader';
+const DRAW = 'tqi-charts:draw:';
+const STALE = 90000; // Wächter gilt nach 90 s ohne Herzschlag als weg (Hintergrund-Tabs takten langsamer)
+export const WATCH_MARKET = 'bybit-perp';
+
+const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
+const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* Speicher voll */ } };
+
+/** Alle aktiven (noch nicht ausgelösten) Alarm-Linien aus allen Zeichnungs-Speichern: Basis → Liste. */
+export function allAlerts({ includeFired = false } = {}) {
+  const out = new Map();
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (!k || !k.startsWith(DRAW)) continue;
+    const list = read(k);
+    if (!Array.isArray(list)) continue;
+    const base = k.slice(DRAW.length).replace(/^s\d+:/, '');
+    for (const it of list) {
+      if (!it || it.type !== 'alert' || !Array.isArray(it.pts) || !(it.pts[0]?.p > 0)) continue;
+      if (it.fired && !includeFired) continue;
+      const l = out.get(base) || [];
+      let e = l.find(x => x.id === it.id);
+      if (!e) { e = { id: it.id, base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, keys: [] }; l.push(e); }
+      e.keys.push(k);
+      out.set(base, l);
+    }
+  }
+  return out;
+}
+
+/** Alarm in allen Speichern als ausgelöst markieren (er kann in mehreren Zellen/Fenstern als Kopie liegen). */
+export function markFired(id, keys, t = Date.now()) {
+  for (const k of new Set(keys)) {
+    const list = read(k);
+    if (!Array.isArray(list)) continue;
+    let hit = false;
+    for (const it of list) if (it && it.id === id && !it.fired) { it.fired = t; hit = true; }
+    if (hit) write(k, list);
+  }
+}
+
+export class AlertWatch {
+  constructor(app) {
+    this.app = app;
+    this.me = uid();
+    this.lead = false;
+    this.items = new Map();
+    this.prev = new Map();
+    this.sock = null; this.sockKey = '';
+    this.local = null; this.localKey = '';
+    this._t = 0;
+    this._beat();
+    setInterval(() => this._beat(), 5000);
+    window.addEventListener('storage', (e) => {
+      if (!e.key) return;
+      if (e.key.startsWith(DRAW)) this._soon();
+      else if (e.key === LEAD) this._readLead();
+    });
+    window.addEventListener('pagehide', () => { if (this.lead) { try { localStorage.removeItem(LEAD); } catch { /* egal */ } } });
+  }
+  /** Herzschlag: Wächter bleiben oder werden, wenn keiner (mehr) da ist. */
+  _beat() {
+    const l = read(LEAD), now = Date.now();
+    if (!l || l.id === this.me || now - (+l.t || 0) > STALE) write(LEAD, { id: this.me, t: now });
+    this._readLead();
+  }
+  _readLead() {
+    const l = read(LEAD);
+    const lead = !!l && l.id === this.me;
+    if (lead !== this.lead) { this.lead = lead; if (!lead) this._close(); }
+    if (this.lead) this._soon();
+  }
+  _soon() { clearTimeout(this._t); this._t = setTimeout(() => this.refresh(), 300); }
+  /** Liste der Alarme neu lesen und die Kurs-Verbindungen anpassen. */
+  refresh() {
+    if (!this.lead) return;
+    this.items = allAlerts();
+    const crypto = [], loc = ATAS_INFO && Object.values(MARKETS).find(m => m.local);
+    let localBase = null;
+    for (const b of this.items.keys()) {
+      if (loc && b === ATAS_INFO.symbol) localBase = b;
+      else if (!(ATAS_INFO && b === ATAS_INFO.symbol)) crypto.push(b);
+    }
+    for (const b of [...this.prev.keys()]) if (!this.items.has(b)) this.prev.delete(b);
+    // ein Bybit-Ticker-Stream für alle Coins mit Alarm
+    const mk = MARKETS[WATCH_MARKET];
+    const key = crypto.sort().join(',');
+    if (key !== this.sockKey) {
+      this.sock?.stop(); this.sock = null; this.sockKey = key;
+      if (crypto.length && mk) {
+        const byInst = new Map(crypto.map(b => [mk.inst(b), b]));
+        this.sock = new LiveSocket({
+          url: 'wss://stream.bybit.com/v5/public/linear', name: 'alarm-ticker',
+          ping: { ms: 20000, data: { op: 'ping' } },
+          onOpen: (s) => { for (let i = 0; i < byInst.size; i += 10) s.send({ op: 'subscribe', args: [...byInst.keys()].slice(i, i + 10).map(x => 'tickers.' + x) }); },
+          onMessage: (m) => {
+            if (!m || typeof m.topic !== 'string' || !m.topic.startsWith('tickers.') || !m.data) return;
+            const b = byInst.get(m.data.symbol || m.topic.slice(8));
+            const p = +m.data.lastPrice;
+            if (b && p > 0) this.check(b, p);
+          },
+        }).start();
+      }
+    }
+    // ATAS-Symbol (lokales Terminal): eigener Trade-Stream – außer der Chart zeigt es gerade selbst live
+    const lk = localBase && !(this.app.state.base === localBase && this.app.market?.local) ? localBase : '';
+    if (lk !== this.localKey) {
+      this.local?.stop(); this.local = null; this.localKey = lk;
+      if (lk && loc) this.local = loc.ad.tradeSocket(loc.inst(lk), (tr) => this.check(lk, tr.p), () => {});
+    }
+  }
+  /** Neuer Kurs eines Symbols: kreuzt er eine Alarm-Linie seit dem letzten Kurs? */
+  check(base, price) {
+    const prev = this.prev.get(base);
+    this.prev.set(base, price);
+    if (prev == null || prev === price) return;
+    const list = this.items.get(base);
+    if (!list) return;
+    for (const it of [...list]) {
+      const up = prev < it.p && price >= it.p, dn = prev > it.p && price <= it.p;
+      const c = it.cond;
+      if ((c === 'cross' && (up || dn)) || (c === 'up' && up) || (c === 'down' && dn)) this.fire(it, up, price);
+    }
+  }
+  fire(it, up, price) {
+    const list = this.items.get(it.base) || [];
+    this.items.set(it.base, list.filter(x => x !== it));
+    if (!claimOnce('alert|' + it.id, 30000)) return; // schon von einem Chart / einem anderen Fenster gemeldet
+    const t = Date.now();
+    markFired(it.id, it.keys, t);
+    // eigener Chart zeigt denselben Alarm: dort auch als ausgelöst markieren
+    const own = this.app.drawings?.items?.find(x => x.id === it.id);
+    if (own && !own.fired) { own.fired = t; this.app.drawings._changed(); }
+    this.app.alerts?.announce({ base: it.base, level: it.p, up, price, note: it.note });
+  }
+  _close() { this.sock?.stop(); this.sock = null; this.sockKey = ''; this.local?.stop(); this.local = null; this.localKey = ''; }
+}

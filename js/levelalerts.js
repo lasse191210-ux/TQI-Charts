@@ -1,7 +1,7 @@
 // Level-Alarme: Kurs berührt ein Level (pdVAH, nPOC, IBH, VWAP-Band …) oder läuft in eine Zone (Tails, Single Prints,
 // Absorption), neue Signale (Big Trades, Absorption) und Termine (CPI, FOMC …).
-// Meldung im Chart, Ton, System-Benachrichtigung und – wenn eingerichtet – aufs Handy über Discord oder Telegram.
-// Webhook und Bot-Token trägt der Nutzer selbst ein; sie bleiben nur in diesem Browser (nicht in Vorlagen oder Sync).
+// Meldung im Chart, Ton, System-Benachrichtigung und – wenn eingerichtet – aufs Handy über ntfy (App ohne Konto), Discord oder Telegram.
+// ntfy-Thema, Webhook und Bot-Token trägt der Nutzer selbst ein; sie bleiben nur in diesem Browser (nicht in Vorlagen oder Sync).
 import { fmtPrice, storage, zonedTime, fmtTime, MIN, claimOnce } from './util.js';
 import { ECON_EVENTS } from './config.js';
 
@@ -32,7 +32,7 @@ export class LevelAlerts {
   get cfg() { const c = this.app.state.levelAlerts || {}; return { ...LA_DEFAULT, ...c, groups: { ...LA_DEFAULT.groups, ...(c.groups || {}) } }; }
   get push() { return storage.get(PUSH_KEY, {}) || {}; }
   set push(v) { storage.set(PUSH_KEY, v); }
-  get pushReady() { const p = this.push; return !!(p.discord || (p.tgToken && p.tgChat)); }
+  get pushReady() { const p = this.push; return !!((p.ntfy && NTFY_RE.test(p.ntfy)) || p.discord || (p.tgToken && p.tgChat)); }
 
   reset() { this.cands = []; this.last = null; this.seen = { big: 0, abs: 0, init: false }; }
 
@@ -152,11 +152,16 @@ export class LevelAlerts {
   }
 
   /** Nur aufs Handy schicken (z. B. für gezeichnete Preis-Alarme), wenn Push eingerichtet und eingeschaltet ist. */
-  pushText(text) { if (this.cfg.push && this.pushReady) this.send('🔔 ' + text).catch(() => {}); }
+  pushText(text, { urgent = false } = {}) { if (this.cfg.push && this.pushReady) this.send('🔔 ' + text, { urgent }).catch(() => {}); }
 
   /** An Discord (Webhook) und/oder Telegram (Bot) schicken. Antwort ist bei „no-cors“ nicht lesbar. */
-  async send(text) {
+  async send(text, { urgent = false } = {}) {
     const p = this.push, jobs = [];
+    if (p.ntfy && NTFY_RE.test(p.ntfy)) {
+      // ntfy: einfache Anfrage (Text + Angaben in der Adresse), Preis-Alarme mit höchster Priorität (lauter Ton auf dem Handy)
+      const q = new URLSearchParams({ title: urgent ? 'TQI Charts · Alarm' : 'TQI Charts', priority: urgent ? '5' : '4', tags: urgent ? 'rotating_light' : 'bell' });
+      jobs.push(fetch(`https://ntfy.sh/${encodeURIComponent(p.ntfy)}?${q}`, { method: 'POST', body: text.slice(0, 3500), mode: 'no-cors' }));
+    }
     if (p.discord && DISCORD_RE.test(p.discord)) {
       const fd = new FormData();
       fd.append('content', text.slice(0, 1900));
@@ -182,6 +187,9 @@ export class LevelAlerts {
     return String(chat.id);
   }
 }
+export const NTFY_RE = /^[A-Za-z0-9_-]{8,64}$/;
+/** Neues, schwer zu ratendes ntfy-Thema (jeder, der das Thema kennt, könnte mitlesen). */
+export const newNtfyTopic = () => 'tqi-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), x => 'abcdefghijkmnpqrstuvwxyz23456789'[x % 32]).join('');
 export const DISCORD_RE = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
 export const TG_TOKEN_RE = /^\d{5,}:[\w-]{30,}$/;
 function fmtQ(x) { return x >= 100 ? Math.round(x).toLocaleString('de-DE') : x.toLocaleString('de-DE', { maximumFractionDigits: 2 }); }

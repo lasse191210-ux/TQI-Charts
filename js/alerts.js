@@ -1,7 +1,10 @@
-// Preis-Alarme: Alarm-Linien (Zeichenwerkzeug „Alarm“) werden bei jedem Trade geprüft.
-// Auslösung: Hinweis im Chart, Ton, Vibration und – wenn erlaubt – System-Benachrichtigung.
-// Funktioniert, solange die Seite geöffnet ist (Handy: App/Tab im Vordergrund).
+// Preis-Alarme: Alarm-Linien (Zeichenwerkzeug „Alarm“) werden bei jedem Trade geprüft – die des offenen Charts hier,
+// die aller anderen Symbole im Alarm-Wächter (alertwatch.js), damit du das Symbol nicht offen haben musst.
+// Auslösung: Wecker (klingelt bis zum Wegklicken), Hinweis im Chart, Vibration, System-Benachrichtigung und – wenn eingerichtet –
+// Nachricht aufs Handy (ntfy, Discord, Telegram). Funktioniert, solange TQI Charts offen ist (PC reicht, auch im Hintergrund).
 import { fmtPrice, claimOnce } from './util.js';
+import { APP } from './config.js';
+import { ringBell, bellCfg } from './alarmbell.js';
 
 export const ALERT_CONDS = [['cross', 'kreuzt'], ['up', 'steigt über'], ['down', 'fällt unter']];
 
@@ -45,15 +48,30 @@ export class Alerts {
     it.fired = Date.now();
     a.drawings._changed();
     if (!claimOnce('alert|' + it.id, 30000)) return; // schon in einer anderen Zelle / einem anderen Fenster gemeldet
-    const name = a.market.ticker(a.state.base);
-    const txt = `${name} ${up ? '↑' : '↓'} ${fmtPrice(it.pts[0].p, a.priceDec)}${it.note ? ' · ' + it.note : ''}`;
-    a.ui.toast('🔔 Alarm: ' + txt + ` (Kurs ${fmtPrice(price, a.priceDec)})`, 'alert', 12000);
-    a.lvAlerts?.pushText('Alarm: ' + txt + ` (Kurs ${fmtPrice(price, a.priceDec)})`);
-    this.beep();
-    try { navigator.vibrate?.([200, 100, 200]); } catch { /* egal */ }
+    this.announce({ base: a.state.base, level: it.pts[0].p, up, price, note: it.note, id: it.id });
+  }
+
+  /** Ausgelösten Preis-Alarm melden: Wecker, Hinweis, Vibration, System-Benachrichtigung, Handy. */
+  announce({ base, level, up, price, note, id }) {
+    const a = this.app;
+    const own = base === a.state.base;
+    const name = own ? a.market.ticker(base) : base;
+    const dec = own ? a.priceDec : undefined;
+    const txt = `${name} ${up ? '↑' : '↓'} ${fmtPrice(level, dec)}${note ? ' · ' + note : ''}`;
+    const full = txt + ` (Kurs ${fmtPrice(price, dec)})`;
+    a.ui.toast('🔔 Alarm: ' + full, 'alert', 12000);
+    a.lvAlerts?.pushText('Alarm: ' + full, { urgent: true });
+    const bell = bellCfg().bell;
+    if (bell) {
+      // im Mehrfach-Layout klingelt das Hauptfenster (dort ist der Ton sicher freigeschaltet)
+      if (APP.embed) { try { window.parent.postMessage({ type: 'tqi-alarm', text: full }, location.origin); } catch { ringBell(full); } } else ringBell(full);
+    } else {
+      this.beep();
+      try { navigator.vibrate?.([200, 100, 200]); } catch { /* egal */ }
+    }
     try {
       if ('Notification' in window && Notification.permission === 'granted') {
-        const n = new Notification('TQI Charts · Alarm', { body: txt, tag: 'tqi-' + it.id, renotify: true });
+        const n = new Notification('TQI Charts · Alarm', { body: full, tag: 'tqi-' + (id || base + level), renotify: true, requireInteraction: bell });
         n.onclick = () => { window.focus(); n.close(); };
       }
     } catch { /* manche Browser nur über Service Worker */ }

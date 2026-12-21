@@ -1,10 +1,12 @@
 # Tests für Version 1.9.2: Sternliste wie in TradingView (Stern vor dem Symbol, Sternliste oben in der Watchlist und Symbolsuche),
 # beim ersten Start einmal die Coins mit wenig BTC-Korrelation mit Stern. Webseite, lokales Terminal (127.0.0.1) und Handy.
+# Seit 1.9.5: ein Stern pro Coin, Sternliste immer auf Bybit Perp.
 # Aufruf: python3 test/v192.py  → Screenshots in test/out/v192_*.png
-import json, os, sys
+import json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from e2e import serve, OUT
 from v16 import ctx_for
+import v193b
 from playwright.sync_api import sync_playwright
 
 URL_LOCAL = 'http://127.0.0.1:8765/index.html'
@@ -15,6 +17,16 @@ SECS = "[...document.querySelectorAll('#rbody .wl-sec')].map(x => x.textContent.
 STARS = "JSON.parse(localStorage.getItem('tqi-charts:stars'))"
 
 
+def bybit_route(route):
+    """Bybit/Coinbase-Kerzen wie in v193b, dazu Bybit-Ticker für die Preise der Sternliste (seit 1.9.5 auf Bybit Perp)."""
+    url = route.request.url
+    if 'api.bybit.com/v5/market/tickers' in url:
+        sym = re.search(r'symbol=([A-Z0-9]+)', url).group(1)
+        body = {'retCode': 0, 'result': {'list': [{'symbol': sym, 'lastPrice': '12.5', 'price24hPcnt': '0.012', 'turnover24h': '1000000'}]}}
+        return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(body))
+    return v193b.other(route)
+
+
 def main():
     srv = serve()
     errors, R = [], {}
@@ -23,6 +35,7 @@ def main():
 
         def ctx_with(st, **kw):
             c = ctx_for(browser, st, **kw)
+            c.route(re.compile(r'https://(api\.bybit|api\.exchange\.coinbase)\.com.*'), bybit_route)  # 1.9.5: Sternliste auf Bybit Perp
             c.on('page', lambda pg: (pg.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None),
                                      pg.on('pageerror', lambda e: None if 'sessionStorage' in str(e) else errors.append(f'[pageerror] {e}'))))
             return c
@@ -56,7 +69,7 @@ def main():
         R['dlg_first'] = p.evaluate("[...new Set([...document.querySelectorAll('#symList .sym-row')].map(r => r.dataset.b))].slice(0, 8)")
         R['dlg_on'] = p.evaluate("[...document.querySelectorAll('#symList .sym-row')].filter(r => r.querySelector('.sym-star.on')).length > 0")
         p.screenshot(path=os.path.join(OUT, 'v192_02_symbolsuche.png'))
-        p.click('#symList .sym-row[data-b="SOL"] .sym-star'); p.wait_for_timeout(300)
+        p.click('#symList .sym-row[data-b="SOL"] button.sym-star'); p.wait_for_timeout(300)
         R['dlg_sol'] = p.evaluate(STARS)
         R['dlg_open'] = p.evaluate("!!document.querySelector('#symList')")
         R['rows_after_dlg'] = p.evaluate(ROWS)
@@ -94,17 +107,17 @@ def main():
     w0 = [b + '*' for b in LOW] + ['BTC', 'ETH', 'SOL']
     exp = {
         'default_stars': R['stars0'] == LOW,
-        'sternliste_oben': R['rows0'] == w0 and R['secs0'] == ['Sternliste', 'Watchlist'],
+        'sternliste_oben': R['rows0'] == w0 and R['secs0'] == ['Sternliste · Bybit Perp', 'Watchlist'],
         'prices': R['prices0'] is True,
         'toggle': R['stars1'] == [b for b in LOW if b != 'ZEC'] + ['BTC'] and R['rows1'] == [b + '*' for b in LOW if b != 'ZEC'] + ['BTC*', 'ETH', 'SOL'],
         'star_click_no_switch': R['base_after_star'] == 'BTC',
         'reload': R['rows_reload'] == R['rows1'],
-        'open_from_star': R['open_hype'] == 'binance-perp HYPE',
+        'open_from_star': R['open_hype'] == 'bybit-perp HYPE',
         'dialog_first': R['dlg_first'][:7] == [b for b in LOW if b != 'ZEC'] + ['BTC'] and R['dlg_on'] is True,
         'dialog_toggle': R['dlg_sol'][-1] == 'SOL' and R['dlg_open'] is True and 'SOL*' in R['rows_after_dlg'],
         'dialog_term': all(b in R['dlg_term'][:2] for b in ['PAXG', 'ALGO']) or R['dlg_term'][0] in LOW,
-        'local': R['local_rows'][-1] == 'NQ@atas-cme' and all(x.endswith('@binance-perp*') for x in R['local_rows'][:-1]) and len(R['local_rows']) == len(LOW) + 1,
-        'mobile': R['m_secs'] == ['Sternliste', 'Watchlist'] and R['m_rows'][:len(LOW)] == [b + '*' for b in LOW],
+        'local': R['local_rows'][-1] == 'NQ@atas-cme' and all(x.endswith('@bybit-perp*') for x in R['local_rows'][:-1]) and len(R['local_rows']) == len(LOW) + 1,
+        'mobile': R['m_secs'] == ['Sternliste · Bybit Perp', 'Watchlist'] and R['m_rows'][:len(LOW)] == [b + '*' for b in LOW],
         'mobile_toggle': 'ETH*' in R['m_eth'] and R['m_base'] == 'BTC',
         'no_errors': not errors,
     }

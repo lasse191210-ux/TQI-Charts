@@ -107,7 +107,7 @@ def main():
             R[f"{w['days']}D"] = dict(app=round(w['now'], 2), drei_boersen=round(exp, 2), nur_binance=round(one, 2), rel_fehler=rel)
             if rel > 1e-9: bad.append(f"{w['days']}D: {w['now']:.4f} ≠ erwartet {exp:.4f} (nur Binance wäre {one:.4f})")
         # Standardabweichungs-Bänder ±2σ an, nur 30 Tage sichtbar (wie im Video)
-        p.evaluate("(() => { const i = tqi.state.indicators.find(x => x.uid === 'r1'); tqi.updateIndicator(i.uid, {...i.s, dev: true, devM: 2, w1: false, w2: false, w4: false}); })()")
+        p.evaluate("(() => { const i = tqi.state.indicators.find(x => x.uid === 'r1'); tqi.updateIndicator(i.uid, {...i.s, sd2: true, w1: false, w2: false, w4: false}); })()")
         p.wait_for_timeout(2500)
         L = p.evaluate("tqi.overlay.scene.lines.filter(l => l.label).map(l => l.label)")
         R['linien_mit_baendern'] = L

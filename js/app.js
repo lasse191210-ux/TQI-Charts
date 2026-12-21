@@ -12,6 +12,7 @@ import { OptionsData, GexMapData } from './options.js';
 import { AtasBridge } from './atas.js';
 import { AtasPanels } from './atasui.js';
 import { Alerts } from './alerts.js';
+import { AlertWatch } from './alertwatch.js';
 import { Trader } from './trader.js';
 import { Replay } from './replay.js';
 import { LevelAlerts } from './levelalerts.js';
@@ -46,6 +47,9 @@ function paneSig(v, upto) {
   }
   return c + ':' + Math.round(sum * 1000) + ':' + h;
 }
+
+/** Gemeinsames Protokoll geänderter Indikator-Einstellungen (alle Fenster, Zellen und Symbole übernehmen sie). */
+const IND_PATCH = 'tqi-charts:ind-patch';
 
 export class App {
   constructor(root) {
@@ -126,6 +130,12 @@ export class App {
     window.addEventListener('pagehide', () => this.bt.save());
     this.alerts = new Alerts(this);
     this.lvAlerts = new LevelAlerts(this);
+    // Alarm-Linien aller Symbole überwachen (ein Fenster je Browser übernimmt das)
+    this.alertWatch = new AlertWatch(this);
+    // Indikator-Einstellungen gelten überall: Änderungen aus anderen Fenstern / Zellen übernehmen
+    this._instId = U.uid();
+    this._applyIndPatches(false);
+    window.addEventListener('storage', (e) => { if (e.key === IND_PATCH) this._applyIndPatches(true); });
     this.tpoSel = null;
     // Daten anderer Börsen (Indikator-Einstellung „Daten von“): alle 30 s abgleichen
     setInterval(() => this.refreshFeeds(), 30000);
@@ -134,7 +144,7 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 2; st.rvwapV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 2; st.rvwapV = 1; st.bandsV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
     if ((saved.tplV || 0) < 2) {
       // Standard-Vorlage = Einstellung vom PC (26.11.). War sie aus Versehen in „Nur Key Levels“ (2. Vorlage) gebaut,
       // wird sie von dort 1:1 in die Standard-Vorlage verschoben und „Nur Key Levels“ wieder auf Werkseinstellung gesetzt.
@@ -201,6 +211,15 @@ export class App {
         l.splice(at + 1, 0, { uid: U.uid(), type: 'tvwap', visible: true, s: U.deepClone(TYPES.tvwap.defaults) });
       }
       st.tvwapV = 1;
+    }
+    if ((saved.bandsV || 0) < 1) {
+      // 1.9.5: Rolling VWAP mit Bändern 1/2/3 einzeln (sd1–sd3) statt eines Multiplikators (dev/devM aus 1.9.3)
+      const rawCur = new Map((saved.indicators || []).filter(x => x?.type === 'rvwap').map(x => [x.uid, x.s || {}]));
+      const conv = (s0, s1) => { if (s0?.dev) { const m = Math.min(3, Math.max(1, Math.round(+s0.devM || 1))); s1['sd' + m] = true; } };
+      for (const x of st.indicators) if (x.type === 'rvwap' && rawCur.has(x.uid)) conv(rawCur.get(x.uid), x.s);
+      const raw = [...Object.values(st.tplState || {}), ...Object.values(st.perSym || {}).map(v => v?.ind), ...(st.userTpls || []).map(t => t?.list)].filter(Array.isArray);
+      for (const l of raw) for (const x of l) if (x?.type === 'rvwap' && x.s) { conv(x.s, x.s); delete x.s.dev; delete x.s.devM; }
+      st.bandsV = 1;
     }
     if ((saved.tvwapV || 0) < 2) {
       // 1.9.4: Zeitbasierte VWAPs in einer Farbe wie bei WEB3 Vince (statt vier Farben, keine Liste aller Quartale);
@@ -1202,12 +1221,73 @@ export class App {
     const x = this.state.indicators.find(i => i.uid === uid);
     if (x) { x.visible = !x.visible; this.afterIndicatorChange(); }
   }
-  updateIndicator(uid, s) {
+  updateIndicator(uid, s, { local = false } = {}) {
     const x = this.state.indicators.find(i => i.uid === uid);
     if (!x) return;
+    const old = x.s;
     x.s = s;
+    if (!local) this._shareIndSettings(x, old, s);
     if (TYPES[x.type].pane === 'own') this.removePane(uid);
     this.afterIndicatorChange(true);
+  }
+  /**
+   * Wie TradingView: eine geänderte Einstellung (z. B. Farbe Schwarz) gilt für diesen Indikator überall – bei jedem Symbol,
+   * in jeder Vorlage, in jeder Zelle und jedem Fenster. Übertragen werden nur die geänderten Werte; gleiche Indikatoren
+   * werden nach ihrer Reihenfolge zugeordnet (1. VWAP ↔ 1. VWAP).
+   */
+  _shareIndSettings(x, old, s) {
+    const patch = {};
+    for (const k of Object.keys(s || {})) if (JSON.stringify(s[k]) !== JSON.stringify(old?.[k])) patch[k] = U.deepClone(s[k]);
+    if (!Object.keys(patch).length) return;
+    const ord = this.state.indicators.filter(i => i.type === x.type).indexOf(x);
+    this._patchLists(x.type, ord, patch, x);
+    // an andere Fenster/Zellen gesammelt weitergeben (beim Ziehen am Farbregler nicht bei jedem Schritt)
+    const k = x.type + '|' + ord;
+    this._outPatch ||= new Map();
+    this._outPatch.set(k, { type: x.type, ord, patch: { ...(this._outPatch.get(k)?.patch || {}), ...patch } });
+    clearTimeout(this._outPatchT);
+    this._outPatchT = setTimeout(() => this._flushIndPatches(), 400);
+  }
+  _flushIndPatches() {
+    const out = [...(this._outPatch || new Map()).values()];
+    this._outPatch = new Map();
+    if (!out.length) return;
+    const log = (U.storage.get(IND_PATCH, []) || []).slice(-(150 - out.length));
+    let t = Math.max(Date.now(), ...log.map(p => p.t + 1));
+    for (const o of out) log.push({ ...o, t: t++, src: this._instId });
+    U.storage.set(IND_PATCH, log);
+    this.state.indPatchT = t - 1;
+    this._save();
+  }
+  /** Einen Patch auf alle Indikator-Listen dieses Fensters anwenden; true, wenn der aktuelle Chart betroffen ist. */
+  _patchLists(type, ord, patch, skip) {
+    const st = this.state;
+    const lists = [st.indicators, ...Object.values(st.tplState || {}), ...Object.values(st.perSym || {}).map(v => v?.ind), ...(st.userTpls || []).map(t => t?.list)].filter(Array.isArray);
+    let cur = false;
+    for (const l of lists) {
+      const y = l.filter(i => i && i.type === type)[ord];
+      if (!y || y === skip) continue;
+      y.s = { ...(y.s || {}), ...U.deepClone(patch) };
+      if (l === st.indicators) cur = true;
+    }
+    if (ord === 0) (st.myDefaults ||= {})[type] = { ...(st.myDefaults?.[type] || {}), ...U.deepClone(patch) };
+    return cur;
+  }
+  /** Änderungen anderer Fenster übernehmen (beim Start und live über das Speicher-Ereignis). */
+  _applyIndPatches(live) {
+    const log = U.storage.get(IND_PATCH, []) || [];
+    const t0 = this.state.indPatchT || 0;
+    const todo = log.filter(p => p && p.t > t0 && p.src !== this._instId && TYPES[p.type] && p.patch);
+    if (!todo.length) return;
+    let cur = false;
+    for (const p of todo) cur = this._patchLists(p.type, p.ord, p.patch, null) || cur;
+    this.state.indPatchT = Math.max(t0, ...todo.map(p => p.t));
+    if (cur) this.state.indicators = this.state.indicators.map(x => ({ ...x, s: U.mergeDefaults(TYPES[x.type].defaults, x.s) }));
+    if (!live) return;
+    if (cur) {
+      for (const x of this.state.indicators) if (TYPES[x.type].pane === 'own') this.removePane(x.uid);
+      this.afterIndicatorChange(true);
+    } else this._save();
   }
   /** Vorlage wechseln. Der Stand der bisherigen Vorlage wird gemerkt und beim Zurückwechseln wiederhergestellt. */
   applyTemplate(key) {

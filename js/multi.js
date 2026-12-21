@@ -4,6 +4,7 @@
 // Zeichnungen sind je Zelle getrennt; „Zeichnungen koppeln“ legt sie wieder in einen gemeinsamen Speicher je Coin.
 import { ICON } from './icons.js';
 import { storage } from './util.js';
+import { ringBell } from './alarmbell.js';
 
 export const LAYOUTS = [['2h', '2 nebeneinander', 2, 1], ['2v', '2 übereinander', 1, 2], ['3', '3 (1 groß + 2)', 2, 2], ['4', '4 (2 × 2)', 2, 2], ['of', 'Orderflow wie ATAS: Heatmap · Footprint · Orderbuch + Tape', 2, 2], ['of4', 'Chart + Orderflow: Chart · Heatmap · Footprint · Orderbuch + Tape', 2, 2]];
 /** Zellen des Orderflow-Layouts (eigener Speicher je Zelle, beim ersten Öffnen mit passender Vorlage). */
@@ -39,6 +40,8 @@ const KEY = 'tqi-charts:multi';
 export function hostMulti(lay) {
   const L = LAYOUTS.find(x => x[0] === lay) || LAYOUTS[3];
   const cfg = { xhair: true, sym: false, draw: false, ...(storage.get(KEY, {}) || {}), lay: L[0] };
+  // 1.9.5: jede Zelle behält ihr eigenes Symbol (HYPE, SEI, BTC, ENA gleichzeitig) – „Symbol koppeln“ einmal aus
+  if (!cfg.v5) { cfg.sym = false; cfg.v5 = 1; }
   storage.set(KEY, cfg);
   const isOf = L[0] === 'of' || L[0] === 'of4';
   const n = L[0] === '3' || L[0] === 'of' ? 3 : L[2] * L[3];
@@ -56,7 +59,7 @@ export function hostMulti(lay) {
       ${LAYOUTS.map(([k, l]) => `<button class="tb ${k === L[0] ? 'on' : ''}" data-lay="${k}" title="${l}">${layIcon(k)}</button>`).join('')}
       <span class="sep"></span>
       <label class="chk"><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz koppeln</span></label>
-      <label class="chk"><input type="checkbox" data-c="sym" ${cfg.sym ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
+      <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="sym" ${cfg.sym ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
       <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin."><input type="checkbox" data-c="draw" ${cfg.draw ? 'checked' : ''}><i></i><span>Zeichnungen koppeln</span></label>
       <div class="grow"></div>
       <span class="muted" id="mhMsg" style="font-size:12px"></span>
@@ -90,6 +93,8 @@ export function hostMulti(lay) {
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
     const m = e.data;
+    // Preis-Alarm aus einer Zelle: hier im Hauptfenster klingeln (Ton ist hier sicher freigeschaltet)
+    if (m.type === 'tqi-alarm' && typeof m.text === 'string') { ringBell(m.text.slice(0, 200)); return; }
     if (m.type === 'tqi-xhair' && !cfg.xhair) return;
     if (m.type === 'tqi-sym' && !cfg.sym) return;
     if (m.type !== 'tqi-xhair' && m.type !== 'tqi-sym') return;

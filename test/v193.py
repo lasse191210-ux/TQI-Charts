@@ -87,38 +87,7 @@ def main():
                              letzter_wert=round(x['lastV'], 2), laufend=round(x['cur']['vwap'], 2) if x['cur'] else None)
             if err > 1e-9 or errs > 1e-6: bad.append(f"{x['k']}: Abweichung {err:.2e} / {errs:.2e}")
             if x['cur'] and abs(x['lastV'] - x['cur']['vwap']) > 1e-6: bad.append(f"{x['k']}: letzte Kerze {x['lastV']} ≠ laufend {x['cur']['vwap']}")
-        # 3) Szene: Boxen über jeder Periode mit den Werten der Periode davor, frühere Quartale als Linien ab 2025, Beschriftungen
-        S = p.evaluate(f"""(() => {{
-          const d = tqi.data.get('{uid}'), sc = tqi.overlay.scene, cols = d.per.map(x => x.col.slice(0, 7).toLowerCase());
-          const hexOf = (c) => {{ const m = /rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)/.exec(c || ''); return m ? '#' + [m[1], m[2], m[3]].map(v => (+v).toString(16).padStart(2, '0')).join('') : String(c).slice(0, 7).toLowerCase(); }};
-          const boxes = sc.boxes.filter(b => cols.includes(hexOf(b.fill)));
-          const q = d.per.find(x => x.P.kind === 'quarter'), m = d.per.find(x => x.P.kind === 'month');
-          const lastQ = q.prev[q.prev.length - 1];
-          const qBox = sc.boxes.find(b => Math.abs(b.top - (lastQ.vwap + lastQ.sd)) < 1e-9 && Math.abs(b.bottom - (lastQ.vwap - lastQ.sd)) < 1e-9);
-          const labels = sc.levels.filter(l => l.label).map(l => l.label);
-          const lines = sc.lines.filter(l => l.label).map(l => l.label);
-          // jede Monats-Box liegt genau in der Periode nach ihren Werten
-          let mOk = 0, mN = 0;
-          for (const b of sc.boxes) {{
-            const k = m.prev.findIndex(pp => Math.abs(b.top - (pp.vwap + pp.sd)) < 1e-9);
-            if (k < 0) continue; mN++;
-            const nxt = k + 1 < m.prev.length ? m.prev[k + 1].start : (m.cur ? m.cur.start : null);
-            if (nxt != null && b.from === nxt) mOk++;
-          }}
-          return {{ boxes: boxes.length, qBoxFrom: qBox ? qBox.from : null, qCur: q.cur ? q.cur.start : null, mBoxes: mN, mBoxesOk: mOk,
-                    oldQ: labels.filter(t => /^Q\\d \\d\\d (VAH|VWAP|VAL)$/.test(t)), pLabels: labels.filter(t => /^p[WMQY] /.test(t)), lines }};
-        }})()""")
-        R['szene'] = {k: v for k, v in S.items() if k != 'lines'}; R['linien'] = S['lines']
-        if S['qBoxFrom'] is None or S['qBoxFrom'] != S['qCur']: bad.append(f"Quartals-Box nicht über dem aktuellen Quartal: {S['qBoxFrom']} vs {S['qCur']}")
-        if S['mBoxes'] < 3 or S['mBoxesOk'] != S['mBoxes']: bad.append(f"Monats-Boxen falsch platziert: {S['mBoxesOk']}/{S['mBoxes']}")
-        want_old = {f'Q4 25 {n}' for n in ('VAH', 'VWAP', 'VAL')}
-        if not want_old <= set(S['oldQ']): bad.append('Frühere Quartale fehlen: ' + str(S['oldQ']))
-        if any(t.startswith('Q3 26') for t in S['oldQ']): bad.append('Letztes Quartal doppelt (Box und Linie)')
-        for t in ('pW VAH', 'pM VWAP', 'pQ VAL'):
-            if t not in S['pLabels']: bad.append('Beschriftung fehlt: ' + t)
-        for t in ('W VWAP', 'M VWAP', 'Q VWAP', 'Y VWAP'):
-            if t not in S['lines']: bad.append('Linie fehlt: ' + t)
-        p.screenshot(path=os.path.join(OUT, 'v193_01_1h_hell.png'))
+        # 3) Szene: seit 1.9.4 neues Design wie WEB3 Vince (eine Farbe, Kasten nur für die Vorperiode, keine Liste früherer Quartale) – geprüft in test/v194.py
         # 4) Zeiteinheiten: Woche aus 15m (feiner als Chart), Box über der aktuellen Woche, keine Fehler
         for tf in ('5m', '15m', '4h', '1D'):
             p.evaluate(f"tqi.setTf('{tf}')")

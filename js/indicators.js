@@ -217,13 +217,19 @@ function tvBox(sc, s, p, tag, from, to, labels) {
   sc.level({ p: hi, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAH'), lc: hex });
   sc.level({ p: p.vwap, from, to, color: rgba(hex, 0.95), dash: 'dashed', width: 1, label: lab('VWAP'), lc: hex });
   sc.level({ p: lo, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAL'), lc: hex });
+  // weitere Bänder der Vorperiode (2. und 3. Standardabweichung)
+  for (const m of [2, 3]) {
+    if (!s['b' + m]) continue;
+    sc.level({ p: p.vwap + m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('+' + m + 'σ'), lc: hex });
+    sc.level({ p: p.vwap - m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('−' + m + 'σ'), lc: hex });
+  }
 }
 const tvwap = {
   type: 'tvwap', name: 'Zeitbasierte VWAPs W / M / Q / Y', cat: 'tqi', pane: 'main',
   desc: 'Wie bei WEB3 Vince: je Woche, Monat, Quartal und Jahr der Developing VWAP ab Periodenbeginn mit ±1σ (VAH / VAL) als Zone, über jeder Periode der Kasten der Periode davor (VAH, VWAP, VAL). Alles in einer Farbe.',
   defaults: {
     w: true, m: true, q: true, y: true, source: 'ohlc4',
-    line: true, band: true, zoneAlpha: 0.045, width: 1,
+    line: true, band: true, zoneAlpha: 0.045, width: 1, b2: false, b3: false,
     box: true, boxAlpha: 0.025, boxLabels: true, boxN: 1000,
     labels: true, axis: true, color: TV_COLOR,
   },
@@ -237,8 +243,10 @@ const tvwap = {
     { k: 'color', label: 'Farbe (eine für alles)', t: 'color' },
     { sec: 'Developing VWAP (laufende Periode, ganze Historie)' },
     { k: 'line', label: 'VWAP', t: 'bool', width: 'width' },
-    { k: 'band', label: 'VAH / VAL (±1σ) als Zone', t: 'bool' },
+    { k: 'band', label: '1. Band: VAH / VAL (±1σ) als Zone', t: 'bool' },
     { k: 'zoneAlpha', label: 'Deckkraft der Zone', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['band', false] },
+    { k: 'b2', label: '2. Band (±2σ) – auch im Kasten der Vorperiode', t: 'bool' },
+    { k: 'b3', label: '3. Band (±3σ) – auch im Kasten der Vorperiode', t: 'bool' },
     { sec: 'Kasten der Vorperiode (Previous VAH / VWAP / VAL)' },
     { k: 'box', label: 'Über jeder Periode der Kasten der Periode davor', t: 'bool' },
     { k: 'boxAlpha', label: 'Deckkraft des Kastens', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['box', false] },
@@ -282,6 +290,12 @@ const tvwap = {
         sc.line(b.up, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAH` : null, lc: hex });
         sc.line(b.dn, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAL` : null, lc: hex });
       }
+      for (const m of [2, 3]) {
+        if (!s['b' + m]) continue;
+        const b = bandArrays(x.vwap, x.sd, m);
+        sc.line(b.up, { color: rgba(hex, 0.38), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} +${m}σ` : null, lc: hex });
+        sc.line(b.dn, { color: rgba(hex, 0.38), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} −${m}σ` : null, lc: hex });
+      }
       if (s.line) {
         sc.line(x.vwap, { color: rgba(hex, 0.95), width: s.width, breaks: x.breaks, label: s.labels ? `${P.tag} VWAP` : null, lc: hex });
         if (s.axis) sc.axisLabel(x.vwap[last], null, hex, '#fff');
@@ -295,7 +309,7 @@ const tvwap = {
 const pvwap = {
   type: 'pvwap', name: 'Previous VWAPs pW / pM / pQ / pY', cat: 'tqi', pane: 'main',
   desc: 'Nur die Vorperioden wie bei WEB3 Vince: Previous Week, Previous Month, Previous Quarter und Previous Year – VAH, VWAP und VAL (±1σ) der letzten Periode als Kasten über der laufenden Periode. Eine Farbe.',
-  defaults: { w: true, m: true, q: true, y: true, source: 'ohlc4', boxAlpha: 0.025, labels: true, color: TV_COLOR },
+  defaults: { w: true, m: true, q: true, y: true, source: 'ohlc4', b2: false, b3: false, boxAlpha: 0.025, labels: true, color: TV_COLOR },
   schema: [
     { sec: 'Vorperioden' },
     { k: 'w', label: 'Previous Week (pW VAH / VWAP / VAL)', t: 'bool' },
@@ -303,6 +317,9 @@ const pvwap = {
     { k: 'q', label: 'Previous Quarter (pQ)', t: 'bool' },
     { k: 'y', label: 'Previous Year (pY)', t: 'bool' },
     { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
+    { sec: 'Bänder der Vorperiode' },
+    { k: 'b2', label: '2. Band (±2σ)', t: 'bool' },
+    { k: 'b3', label: '3. Band (±3σ)', t: 'bool' },
     { sec: 'Darstellung', tab: 'style' },
     { k: 'color', label: 'Farbe (eine für alles)', t: 'color' },
     { k: 'boxAlpha', label: 'Deckkraft des Kastens (0 = nur Linien)', t: 'num', min: 0, max: 1, step: 0.01 },
@@ -346,7 +363,7 @@ function rvFeeds(s, c) {
   if (s.feed && c && s.feed !== c.marketId && c.feedOk(s.feed)) return [s.feed];
   return null;
 }
-const rvwapDefaults = { source: 'ohlc4', feed: 'agg', resMode: 'vince', maxBars: 1000, band: 0.05, bandOpacity: 0.18, dev: false, devM: 1, dotted: true, labels: true, axis: true, table: true, sessionAligned: false, color: '#787b86', width: 1 };
+const rvwapDefaults = { source: 'ohlc4', feed: 'agg', resMode: 'vince', maxBars: 1000, band: 0.05, bandOpacity: 0.18, sd1: false, sd2: false, sd3: false, dotted: true, labels: true, axis: true, table: true, sessionAligned: false, color: '#787b86', width: 1 };
 [[true, 365], [true, 90], [false, 30], [true, 7], [false, 14], [false, 1]].forEach(([on, d], i) => { rvwapDefaults['w' + (i + 1)] = on; rvwapDefaults['d' + (i + 1)] = d; });
 const rvwap = {
   type: 'rvwap', name: 'Rolling VWAP (RVWAP)', cat: 'tqi', pane: 'main',
@@ -362,8 +379,9 @@ const rvwap = {
     { sec: 'Fenster' },
     ...RV_SLOTS.flatMap(i => [{ k: 'w' + i, label: `Fenster ${i} an`, t: 'bool' }, { k: 'd' + i, label: `Fenster ${i}: Tage`, t: 'int', min: 1, max: 3650 }]),
     { sec: 'Darstellung' },
-    { k: 'dev', label: 'Standardabweichungs-Bänder (Linien ±σ)', t: 'bool' },
-    { k: 'devM', label: 'Bänder: Standardabweichung (1 = ±1σ, 2 = ±2σ)', t: 'num', min: 0.1, max: 5, step: 0.1, offIf: ['dev', false] },
+    { k: 'sd1', label: '1. Band (±1σ, Linien)', t: 'bool' },
+    { k: 'sd2', label: '2. Band (±2σ)', t: 'bool' },
+    { k: 'sd3', label: '3. Band (±3σ)', t: 'bool' },
     { k: 'band', label: 'Band (× Standardabweichung, 0 = aus)', t: 'num', min: 0, max: 5, step: 0.01 },
     { k: 'bandOpacity', label: 'Deckkraft Band', t: 'num', min: 0, max: 1, step: 0.02 },
     { k: 'dotted', label: 'Linien gepunktet', t: 'bool' },
@@ -420,10 +438,11 @@ const rvwap = {
         const b = bandArrays(w.vwap, w.sd, s.band);
         sc.fill(b.up, b.dn, { color: rgba(s.color, s.bandOpacity) });
       }
-      if (s.dev && s.devM > 0) {
-        const b = bandArrays(w.vwap, w.sd, s.devM);
-        sc.line(b.up, { color: rgba(s.color, 0.8), width: 1, dash: 'dashed', label: s.labels ? `${w.label} +${n2(s.devM)}σ` : null });
-        sc.line(b.dn, { color: rgba(s.color, 0.8), width: 1, dash: 'dashed', label: s.labels ? `${w.label} −${n2(s.devM)}σ` : null });
+      for (const m of [1, 2, 3]) {
+        if (!s['sd' + m]) continue;
+        const b = bandArrays(w.vwap, w.sd, m);
+        sc.line(b.up, { color: rgba(s.color, m === 1 ? 0.8 : m === 2 ? 0.6 : 0.45), width: 1, dash: 'dashed', label: s.labels ? `${w.label} +${m}σ` : null });
+        sc.line(b.dn, { color: rgba(s.color, m === 1 ? 0.8 : m === 2 ? 0.6 : 0.45), width: 1, dash: 'dashed', label: s.labels ? `${w.label} −${m}σ` : null });
       }
       sc.line(w.vwap, { color: s.color, width: s.width, dash: s.dotted ? 'dotted' : null, label: s.labels ? w.label : null });
       if (s.axis) sc.axisLabel(w.vwap[last], null, c.theme.dark ? '#4a4d57' : '#9598a1', '#fff');

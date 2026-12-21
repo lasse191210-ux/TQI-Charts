@@ -6,7 +6,9 @@ import { TYPES, REGISTRY, CATEGORIES } from './indicators.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { APP, COINS, COIN_NAME, TEMPLATES, CANDLE_STYLES } from './config.js';
 import { ALERT_CONDS } from './alerts.js';
-import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE } from './levelalerts.js';
+import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE, NTFY_RE, newNtfyTopic } from './levelalerts.js';
+import { allAlerts } from './alertwatch.js';
+import { bellCfg, setBellCfg, ringBell } from './alarmbell.js';
 import { LAYOUTS, layIcon, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
 import { stars, STARS_KEY } from './stars.js';
@@ -593,9 +595,14 @@ export class UI {
     const a = this.app, al = a.alerts;
     const list = al.list().sort((x, y) => y.pts[0].p - x.pts[0].p);
     const perm = al.permission;
+    const own = new Set(list.map(x => x.id));
+    const others = [...allAlerts().values()].flat().filter(o => !own.has(o.id)).sort((x, y) => x.base.localeCompare(y.base) || y.p - x.p);
+    const pp = a.lvAlerts.push, push = [pp.ntfy && NTFY_RE.test(pp.ntfy) ? 'ntfy' : '', pp.discord ? 'Discord' : '', pp.tgToken && pp.tgChat ? 'Telegram' : ''].filter(Boolean).join(', ');
     const body = el(`<div class="setdlg"><div class="alert-list">${list.length ? list.map(it => `<div class="al-row ${it.fired ? 'fired' : ''}" data-id="${it.id}"><b>${esc(a.fmt(it.pts[0].p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === (it.cond || 'cross')) || ALERT_CONDS[0])[1])}${it.note ? ' · ' + esc(it.note) : ''}</span><span class="muted">${it.fired ? 'ausgelöst ' + esc(fmtDateTime(it.fired, a.tz)) : 'aktiv'}</span>${it.fired ? '<button class="tb" data-arm>aktivieren</button>' : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`).join('') : '<div class="muted pad">Noch keine Alarme. Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
-      <div class="info-box">Alarme werden geprüft, solange die Seite offen ist (Handy: im Vordergrund). Ton und Vibration bei Auslösung${perm === 'granted' ? ', System-Benachrichtigung ist erlaubt.' : perm === 'denied' ? '. System-Benachrichtigungen sind im Browser blockiert.' : '.'}</div>
-      <button class="row-btn" id="alLevels">${ICON.layers}<span>Level-Alarme und Handy-Push (Discord / Telegram)</span><b>${a.state.levelAlerts?.on ? 'an' : 'aus'}</b></button>
+      <div class="f-row f-chk" style="margin:8px 0 2px;padding:0 18px"><label class="chk"><input type="checkbox" id="alBell" ${bellCfg().bell ? 'checked' : ''}><i></i><span>Wecker: klingelt, bis du ihn wegklickst</span></label><button class="tb sm" id="alBellTest">Ton testen</button></div>
+      ${others.length ? `<div class="wl-sec" style="margin-top:8px">Alarme anderer Symbole – werden mit überwacht</div><div class="alert-list">${others.map(o => `<div class="al-row" data-oid="${esc(o.id)}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}</span><span class="muted">aktiv</span><button class="tb icon" data-odel title="Löschen">${ICON.trash}</button></div>`).join('')}</div>` : ''}
+      <div class="info-box">Alarme <b>aller Symbole</b> werden geprüft, solange TQI Charts offen ist – auch im Hintergrund und auch, wenn gerade ein anderes Symbol offen ist (PC reicht; das Handy bekommt die Nachricht).${perm === 'granted' ? ' System-Benachrichtigung ist erlaubt.' : perm === 'denied' ? ' System-Benachrichtigungen sind im Browser blockiert.' : ''} Handy: ${push ? '<b>eingerichtet</b> (' + esc(push) + ')' : '<b>noch nicht eingerichtet</b> – unten „Handy-Nachricht“ öffnen'}.</div>
+      <button class="row-btn" id="alLevels">${ICON.layers}<span>Handy-Nachricht (ntfy / Discord / Telegram) und Level-Alarme</span><b>${push ? 'Handy an' : 'Handy aus'}</b></button>
       <div class="dlg-foot">${perm === 'default' ? '<button class="tb" id="alPerm">Benachrichtigungen erlauben</button>' : ''}<button class="tb" id="alNew">${ICON.alert}<span>Alarm beim aktuellen Kurs</span></button><div class="grow"></div><button class="tb primary" id="alOk">Fertig</button></div></div>`);
     const close = this.modal('Alarme · ' + a.market.ticker(a.state.base), body);
     $$('.al-row', body).forEach(row => {
@@ -618,6 +625,17 @@ export class UI {
     };
     $('#alOk', body).onclick = close;
     $('#alLevels', body).onclick = () => { close(); this.openLevelAlerts(); };
+    $('#alBell', body).onchange = (e) => setBellCfg({ bell: e.target.checked });
+    $('#alBellTest', body).onclick = () => { ringBell('Test: so klingt der Wecker'); };
+    $$('[data-oid]', body).forEach(row => {
+      $('[data-odel]', row).onclick = () => {
+        const o = others.find(x => x.id === row.dataset.oid);
+        if (!o) return;
+        // aus allen Speichern löschen, in denen dieser Alarm liegt
+        for (const k of new Set(o.keys)) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); localStorage.setItem(k, JSON.stringify(l.filter(x => x && x.id !== o.id))); } catch { /* egal */ } }
+        a.alertWatch?.refresh(); close(); this.openAlerts();
+      };
+    });
   }
 
   /** Sync zwischen PC und Handy über ein privates GitHub Gist (Token trägt der Nutzer selbst ein). */
@@ -675,17 +693,19 @@ export class UI {
       { k: 'events', label: 'Termine (CPI, FOMC, NFP …) vorher melden', t: 'bool' },
       { k: 'eventsMin', label: 'Minuten vorher', t: 'int', min: 1, max: 240, offIf: ['events', false] },
       { sec: 'Aufs Handy' },
-      { k: 'push', label: 'Alarme auch an Discord / Telegram schicken', t: 'bool' },
+      { k: 'push', label: 'Alarme auch aufs Handy schicken (ntfy / Discord / Telegram)', t: 'bool' },
     ];
     const body = el(`<div class="setdlg"><div class="form"><div id="laForm">${formHtml(schema, cur)}</div>
       <div class="push-form">
+        <div class="f-row"><label for="pNt">ntfy-Thema (am einfachsten)</label><span class="f-ctl"><input id="pNt" type="text" autocomplete="off" spellcheck="false" placeholder="z. B. tqi-…" value="${esc(push.ntfy || '')}"><button class="tb sm" id="pNtNew" title="Neues, zufälliges Thema erzeugen">neu</button></span></div>
+        <div class="info-box"><b>ntfy (ohne Konto):</b> 1. App „ntfy“ aufs Handy laden (Android / iPhone). 2. Hier „neu“ drücken. 3. In der App auf „+“ und genau dieses Thema eintragen: <b id="pNtShow">${esc(push.ntfy || '–')}</b>. 4. „Test senden“. Preis-Alarme kommen mit höchster Dringlichkeit (lauter Ton). Das Thema ist wie ein Passwort – nicht weitergeben.</div>
         <div class="f-row"><label for="pDc">Discord Webhook-URL</label><span class="f-ctl"><input id="pDc" type="password" autocomplete="off" spellcheck="false" placeholder="https://discord.com/api/webhooks/…" value="${esc(push.discord || '')}"></span></div>
         <div class="f-row"><label for="pTgT">Telegram Bot-Token</label><span class="f-ctl"><input id="pTgT" type="password" autocomplete="off" spellcheck="false" placeholder="123456:ABC…" value="${esc(push.tgToken || '')}"></span></div>
         <div class="f-row"><label for="pTgC">Telegram Chat-ID</label><span class="f-ctl"><input id="pTgC" type="text" autocomplete="off" spellcheck="false" placeholder="z. B. 123456789" value="${esc(push.tgChat || '')}"><button class="tb sm" id="pTgGet" title="Chat-ID holen (vorher dem Bot /start schreiben)">holen</button></span></div>
         <div class="info-box">Webhook und Bot-Token trägst du selbst ein. Sie bleiben nur in diesem Browser, gehen nur an Discord bzw. Telegram und landen nicht in Vorlagen, Links oder dem Sync. <b>Discord:</b> Kanal → Integrationen → Webhooks → „Neuer Webhook“ → URL kopieren. <b>Telegram:</b> bei @BotFather „/newbot“ → Token kopieren, deinem Bot „/start“ schreiben, dann „holen“. Alarme laufen, solange TQI Charts offen ist (PC reicht – die Meldung kommt aufs Handy).</div>
       </div></div>
       <div class="dlg-foot"><button class="tb" id="pTest">Test senden</button><button class="tb" id="pClear">Zugangsdaten löschen</button><div class="grow"></div><button class="tb primary" id="laOk">Fertig</button></div></div>`);
-    const close = this.modal('Level-Alarme', body, { wide: true });
+    const close = this.modal('Handy-Nachricht und Level-Alarme', body, { wide: true });
     const save = () => {
       const o = { ...cur, groups: {} };
       for (const [k] of LA_GROUPS) { o.groups[k] = !!cur['g_' + k]; delete o['g_' + k]; }
@@ -696,25 +716,31 @@ export class UI {
     };
     this.bindForm($('#laForm', body), cur, () => save());
     const savePush = () => {
-      const dc = $('#pDc', body).value.trim(), tk = $('#pTgT', body).value.trim(), ch = $('#pTgC', body).value.trim();
+      const dc = $('#pDc', body).value.trim(), tk = $('#pTgT', body).value.trim(), ch = $('#pTgC', body).value.trim(), nt = $('#pNt', body).value.trim();
+      if (nt && !NTFY_RE.test(nt)) { this.toast('ntfy: Thema nur aus Buchstaben, Zahlen, - und _ (8–64 Zeichen)', 'error'); return false; }
       if (dc && !DISCORD_RE.test(dc)) { this.toast('Discord: das sieht nicht wie eine Webhook-URL aus', 'error'); return false; }
       if (tk && !TG_TOKEN_RE.test(tk)) { this.toast('Telegram: das sieht nicht wie ein Bot-Token aus', 'error'); return false; }
       if (ch && !/^-?\d{3,}$|^@\w{4,}$/.test(ch)) { this.toast('Telegram: Chat-ID ist eine Zahl (oder @kanal)', 'error'); return false; }
-      la.push = { discord: dc, tgToken: tk, tgChat: ch };
+      la.push = { ntfy: nt, discord: dc, tgToken: tk, tgChat: ch };
+      $('#pNtShow', body).textContent = nt || '–';
       return true;
     };
-    for (const id of ['#pDc', '#pTgT', '#pTgC']) $(id, body).addEventListener('change', savePush);
+    for (const id of ['#pNt', '#pDc', '#pTgT', '#pTgC']) $(id, body).addEventListener('change', savePush);
+    $('#pNtNew', body).onclick = () => {
+      if ($('#pNt', body).value.trim() && !confirm('Neues Thema erzeugen? Das Handy muss dann das neue Thema abonnieren.')) return;
+      $('#pNt', body).value = newNtfyTopic(); savePush();
+    };
     $('#pTgGet', body).onclick = async () => {
       try { const idv = await la.telegramChatId($('#pTgT', body).value.trim()); $('#pTgC', body).value = idv; savePush(); this.toast('Chat-ID gefunden: ' + idv, 'info'); }
       catch (e) { this.toast('Telegram: ' + (e.message || e), 'error', 6000); }
     };
     $('#pTest', body).onclick = async () => {
       if (!savePush()) return;
-      if (!la.pushReady) { this.toast('Erst Discord-Webhook oder Telegram-Token und Chat-ID eintragen', 'error'); return; }
-      const r = await la.send(`✅ TQI Charts: Test-Alarm (${a.market.ticker(a.state.base)} ${a.fmt(a.bars[a.bars.length - 1]?.c || 0)})`);
+      if (!la.pushReady) { this.toast('Erst ein ntfy-Thema (oder Discord / Telegram) eintragen', 'error'); return; }
+      const r = await la.send(`✅ TQI Charts: Test-Alarm (${a.market.ticker(a.state.base)} ${a.fmt(a.bars[a.bars.length - 1]?.c || 0)})`, { urgent: true });
       this.toast(r.failed ? 'Senden fehlgeschlagen – Internet oder Angaben prüfen' : 'Gesendet – kommt die Nachricht auf dem Handy an?', r.failed ? 'error' : 'info', 4000);
     };
-    $('#pClear', body).onclick = () => { if (confirm('Webhook und Bot-Token aus diesem Browser löschen?')) { la.push = {}; for (const id of ['#pDc', '#pTgT', '#pTgC']) $(id, body).value = ''; } };
+    $('#pClear', body).onclick = () => { if (confirm('ntfy-Thema, Webhook und Bot-Token aus diesem Browser löschen?')) { la.push = {}; for (const id of ['#pNt', '#pDc', '#pTgT', '#pTgC']) $(id, body).value = ''; $('#pNtShow', body).textContent = '–'; } };
     $('#laOk', body).onclick = () => { if (savePush()) close(); };
   }
 
@@ -1019,8 +1045,8 @@ export class UI {
   }
 
   /** Eine Watchlist-Zeile: Stern, Coin, letzter Kurs, Änderung; rm = Knopf „Entfernen“ (nur Watchlist, nicht Sternliste). */
-  wlRowHtml(b, badge, rm) {
-    const st = this.app.state, t = this.wl.get(b), on = stars.has(b), m = this.wlMarket(b);
+  wlRowHtml(b, badge, rm, star = false) {
+    const st = this.app.state, t = this.wl.get(b), on = stars.has(b), m = star ? this.starMarket(b) : this.wlMarket(b);
     return `<div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${esc(b)}" data-m="${m}">
           <span class="wl-sym"><button class="wl-star ${on ? 'on' : ''}" data-star="${esc(b)}" title="${on ? 'Stern entfernen' : 'Stern setzen – kommt oben in die Sternliste'}">${on ? ICON.starFill : ICON.star}</button>${coinBadge(b, badge)}<b>${esc(MARKETS[m].ticker(b))}</b></span>
           <span class="wl-px">${t?.last != null ? fmtPrice(t.last) : '…'}</span>
@@ -1032,7 +1058,7 @@ export class UI {
   wlListHtml(badge, rm) {
     const fav = stars.list(), rest = this.app.state.watchlist.filter(b => !fav.includes(b));
     if (!fav.length) return rest.map(b => this.wlRowHtml(b, badge, rm)).join('');
-    return `<div class="wl-sec star-sec">${ICON.starFill}<span>Sternliste</span></div>` + fav.map(b => this.wlRowHtml(b, badge, false)).join('')
+    return `<div class="wl-sec star-sec">${ICON.starFill}<span>Sternliste · Bybit Perp</span></div>` + fav.map(b => this.wlRowHtml(b, badge, false, true)).join('')
       + (rest.length ? `<div class="wl-sec">Watchlist</div>` + rest.map(b => this.wlRowHtml(b, badge, rm)).join('') : '');
   }
 
@@ -1048,13 +1074,20 @@ export class UI {
     return cur;
   }
 
+  /** Markt der Sternliste: ein Stern je Coin, immer das Bybit-Perpetual (das ATAS-Symbol über ATAS). */
+  starMarket(b) {
+    const loc = ATAS_INFO && Object.values(MARKETS).find(m => m.local);
+    if (loc && b === ATAS_INFO.symbol) return loc.id;
+    return MARKETS['bybit-perp'] ? 'bybit-perp' : this.wlMarket(b);
+  }
+
   async loadWatchlist() {
     const a = this.app, st = a.state;
     if (!(st.rightOpen && st.rightPanel === 'watch') && !this._mWatch) return;
     if (document.visibilityState !== 'visible') return;
     const syms = [...new Set([...stars.list(), ...st.watchlist])];
     await Promise.allSettled(syms.map(async (b) => {
-      const m = MARKETS[this.wlMarket(b)];
+      const m = MARKETS[stars.has(b) ? this.starMarket(b) : this.wlMarket(b)];
       if (!m?.ad?.fetchTicker) return;
       try { const t = await m.ad.fetchTicker(m.inst(b)); this.wl.set(b, t); } catch { /* nicht auf dieser Börse */ }
     }));
@@ -1457,8 +1490,11 @@ export class UI {
       const rows = [];
       // ATAS-Markt nur mit dem Symbol aus ATAS, Krypto-Börsen ohne es
       for (const [b, n] of coins.slice(0, 60)) for (const m of mks) { if (ATAS_INFO && (m.local ? b !== ATAS_INFO.symbol : b === ATAS_INFO.symbol)) continue; rows.push({ b, n, m }); }
+      // ein Stern je Coin: in der Zeile von Bybit Perp (sonst in der ersten Zeile des Coins)
+      const starRow = new Map();
+      for (const r of rows) if (!starRow.has(r.b) || (r.m.id === this.starMarket(r.b) && starRow.get(r.b).m.id !== r.m.id)) starRow.set(r.b, r);
       $('#symList', body).innerHTML = rows.slice(0, 240).map(r => `<div class="sym-row ${r.b === st.base && r.m.id === st.market ? 'on' : ''}" data-b="${r.b}" data-m="${r.m.id}">
-        <button class="sym-star ${fav.includes(r.b) ? 'on' : ''}" data-star="${esc(r.b)}" title="${fav.includes(r.b) ? 'Stern entfernen' : 'Stern setzen – kommt oben in die Sternliste'}">${fav.includes(r.b) ? ICON.starFill : ICON.star}</button>${coinBadge(r.b, 24)}<b>${esc(r.m.ticker(r.b))}</b><span class="nm">${esc(r.n)}</span><span class="grow"></span><span class="mk">${esc(r.m.desc)}</span><span class="ex">${r.m.badge}</span></div>`).join('') || '<div class="muted pad">Nichts gefunden</div>';
+        ${starRow.get(r.b) === r ? `<button class="sym-star ${fav.includes(r.b) ? 'on' : ''}" data-star="${esc(r.b)}" title="${fav.includes(r.b) ? 'Stern entfernen' : 'Stern setzen – kommt oben in die Sternliste (Bybit Perp)'}">${fav.includes(r.b) ? ICON.starFill : ICON.star}</button>` : '<span class="sym-star" style="visibility:hidden">' + ICON.star + '</span>'}${coinBadge(r.b, 24)}<b>${esc(r.m.ticker(r.b))}</b><span class="nm">${esc(r.n)}</span><span class="grow"></span><span class="mk">${esc(r.m.desc)}</span><span class="ex">${r.m.badge}</span></div>`).join('') || '<div class="muted pad">Nichts gefunden</div>';
     };
     q.oninput = render;
     $('#symMk', body).onclick = (e) => { const c = e.target.closest('[data-mk]'); if (!c) return; mk = c.dataset.mk; $$('#symMk .chip', body).forEach(x => x.classList.toggle('on', x === c)); render(); };
