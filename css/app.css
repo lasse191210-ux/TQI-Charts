@@ -130,6 +130,8 @@ body.right-closed .right { display: none; }
 .selbar.on { display: flex; }
 .selbar .sw { width: 20px; height: 20px; border-radius: 50%; background: var(--c); border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--border2); }
 .selbar .sw.on { box-shadow: 0 0 0 2px var(--accent); }
+.selbar .tb.pc { display: inline-flex; align-items: center; gap: 6px; }
+.selbar .tb.pc i { width: 12px; height: 12px; border-radius: 3px; background: var(--c); box-shadow: 0 0 0 1px var(--border2); }
 .selbar .wbtn { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border-radius: 4px; }
 .selbar .wbtn i { width: 16px; background: var(--text2); border-radius: 2px; }
 .selbar .wbtn.on { background: var(--accentw); }

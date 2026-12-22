@@ -36,8 +36,12 @@ export const STYLE_KEYS = {
   rect: ['color', 'width', 'dash', 'bgOn', 'bg'], fib: ['color', 'ext'], text: ['color', 'fs', 'bgOn', 'bg', 'bdOn', 'bd'],
   avwap: ['color', 'width', 'src', 'bands'], alert: ['color', 'width', 'cond'], ftpo: ['color', 'mode', 'block', 'vaPct', 'clip'], fvp: ['color', 'mode', 'rows', 'wf'],
   channel: ['color', 'width', 'dash', 'ext', 'extL', 'bgOn', 'bg', 'mid'], arrow: ['color', 'width', 'dash'], note: ['color', 'fs', 'bg', 'bdOn', 'bd'],
-  measure: [], prange: [], drange: [], long: [], short: [],
+  measure: [], prange: [], drange: [], long: ['tc', 'sc'], short: ['tc', 'sc'],
 };
+/** Long-/Short-Position: Farben für Ziel (tc) und Stop (sc), Fläche mit Deckkraft – einstellbar ab 1.9.8. */
+export const POS_COLORS = { tc: '#26a69a33', sc: '#ef535033' };
+/** Helle Farbe? Dann dunkle Schrift auf dem Schild. */
+const isLight = (hex) => { const n = parseInt(String(hex).replace('#', '').slice(0, 6), 16); return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.62; };
 const dashOf = (d, hr) => (d === 'dashed' ? [6 * hr, 4 * hr] : d === 'dotted' ? [1.5 * hr, 3 * hr] : []);
 
 export class Drawings {
@@ -537,7 +541,7 @@ export class Drawings {
         const p = this._fvp(it);
         if (p) { add(p.poc, '#f0961e'); add(p.vah, '#5b7fe0'); add(p.val, '#5b7fe0'); }
       } else if (it === this.sel) {
-        if (it.type === 'long' || it.type === 'short') { add(it.pts[0].p, '#2962ff'); add(it.stop, '#ef5350'); add(it.target, '#26a69a'); }
+        if (it.type === 'long' || it.type === 'short') { add(it.pts[0].p, '#2962ff'); add(it.stop, splitColor(it.sc || POS_COLORS.sc).hex); add(it.target, splitColor(it.tc || POS_COLORS.tc).hex); }
         else if (it.type === 'note') add(it.pts[0].p, splitColor(it.bg || '#2962ff').hex);
         else if (it.type !== 'vline' && it.type !== 'text') { add(it.pts[0].p, splitColor(it.color || '#2962ff').hex); add(it.pts[1].p, splitColor(it.color || '#2962ff').hex); }
       }
@@ -902,18 +906,20 @@ export class Drawings {
             if (g.x1 == null || g.x2 == null) break;
             const ye = Y(g.y1), ys = Y(this.pToY(it.stop)), yt = Y(this.pToY(it.target));
             const l = X(Math.min(g.x1, g.x2)), w = X(Math.abs(g.x2 - g.x1));
-            ctx.fillStyle = rgba('#26a69a', 0.2); ctx.fillRect(l, Math.min(ye, yt), w, Math.abs(yt - ye));
-            ctx.fillStyle = rgba('#ef5350', 0.2); ctx.fillRect(l, Math.min(ye, ys), w, Math.abs(ys - ye));
+            // Flächen in den eingestellten Farben (Einstellungen → Farben); Schilder in derselben Farbe, deckend
+            const tc = it.tc || POS_COLORS.tc, sc = it.sc || POS_COLORS.sc;
+            ctx.fillStyle = rgba(tc); ctx.fillRect(l, Math.min(ye, yt), w, Math.abs(yt - ye));
+            ctx.fillStyle = rgba(sc); ctx.fillRect(l, Math.min(ye, ys), w, Math.abs(ys - ye));
             ctx.strokeStyle = th.dark ? '#d1d4dc' : '#131722'; ctx.lineWidth = Math.max(1, hr);
             ctx.beginPath(); ctx.moveTo(l, Math.round(ye) + 0.5); ctx.lineTo(l + w, Math.round(ye) + 0.5); ctx.stroke();
             const e = it.pts[0].p, risk = Math.abs(e - it.stop), rew = Math.abs(it.target - e);
             const rr = risk > 0 ? rew / risk : 0;
             ctx.font = font(11, 600); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
             const cx = l + w / 2;
-            const tag = (txt, y, bg) => { const tw = ctx.measureText(txt).width + 12 * hr; ctx.fillStyle = bg; roundRect(ctx, cx - tw / 2, y - 9 * vr, tw, 18 * vr, 3 * hr); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(txt, cx, y); };
+            const tag = (txt, y, bg) => { const tw = ctx.measureText(txt).width + 12 * hr; ctx.fillStyle = bg; roundRect(ctx, cx - tw / 2, y - 9 * vr, tw, 18 * vr, 3 * hr); ctx.fill(); ctx.fillStyle = isLight(bg) ? '#131722' : '#fff'; ctx.fillText(txt, cx, y); };
             const dir = it.type === 'long' ? 1 : -1;
-            tag(`Ziel ${this.app.fmt(it.target)} (${fmtPct(dir * (it.target - e) / e * 100)})`, yt + (yt < ye ? -12 : 12) * vr, '#089981');
-            tag(`Stop ${this.app.fmt(it.stop)} (${fmtPct(dir * (it.stop - e) / e * 100)})`, ys + (ys < ye ? -12 : 12) * vr, '#f23645');
+            tag(`Ziel ${this.app.fmt(it.target)} (${fmtPct(dir * (it.target - e) / e * 100)})`, yt + (yt < ye ? -12 : 12) * vr, tc === POS_COLORS.tc ? '#089981' : splitColor(tc).hex);
+            tag(`Stop ${this.app.fmt(it.stop)} (${fmtPct(dir * (it.stop - e) / e * 100)})`, ys + (ys < ye ? -12 : 12) * vr, sc === POS_COLORS.sc ? '#f23645' : splitColor(sc).hex);
             tag(`${it.type === 'long' ? 'Long' : 'Short'} · R:R ${nf(2).format(rr)}`, ye + (yt < ye ? 12 : -12) * vr, '#2962ff');
             handles.push([g.x1, g.y1], [g.x1, this.pToY(it.stop)], [g.x1, this.pToY(it.target)], [g.x2, g.y1]);
             break;

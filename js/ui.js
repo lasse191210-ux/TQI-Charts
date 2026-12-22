@@ -1,7 +1,7 @@
 // Oberfläche: Toolbar, Zeichenleiste, Legende, Z-Tabelle, Panels rechts (Watchlist, Trades, Orderbuch),
 // Dialoge (Symbol, Indikatoren, Einstellungen), Handy-Leiste.
 import { ICON, TOOL_ICON, CHART_TYPES, coinBadge } from './icons.js';
-import { TOOLS, COLORS, LINE_TYPES, STYLE_KEYS, TOOL_GROUPS, TOOL_KEYS } from './render/drawings.js';
+import { TOOLS, COLORS, LINE_TYPES, STYLE_KEYS, TOOL_GROUPS, TOOL_KEYS, POS_COLORS } from './render/drawings.js';
 import { TYPES, REGISTRY, CATEGORIES } from './indicators.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { APP, COINS, COIN_NAME, TEMPLATES, CANDLE_STYLES } from './config.js';
@@ -336,6 +336,7 @@ export class UI {
     bar.innerHTML = (isPos ? '' : COLORS.map(c => `<button class="sw ${sel[ck] === c ? 'on' : ''}" data-c="${c}" style="--c:${c}"></button>`).join('') + (sel.type === 'note' || sel.type === 'text' ? '' : '<span class="vsep"></span>' +
       [1, 2, 3].map(w => `<button class="wbtn ${sel.width === w ? 'on' : ''}" data-w="${w}"><i style="height:${w}px"></i></button>`).join(''))) +
       (sel.type === 'fib' ? `<button class="tb ${sel.ext ? 'on' : ''}" data-ext="1" title="nach rechts verlängern">→</button>` : '') +
+      (sel.type === 'long' || sel.type === 'short' ? ['tc', 'sc'].map(k => `<button class="tb pc" data-pc="${k}" title="Farbe ${k === 'tc' ? 'Ziel' : 'Stop'} ändern"><i style="--c:${splitColor(sel[k] || POS_COLORS[k]).hex}"></i>${k === 'tc' ? 'Ziel' : 'Stop'}</button>`).join('') : '') +
       (sel.type === 'avwap' ? `<span class="vsep"></span><button class="tb" data-bands="1" title="Bänder: aus / ±1σ / ±1σ ±2σ / ±1σ ±2σ ±3σ">σ ${['aus', '1', '1 2', '1 2 3'][sel.bands || 0]}</button><button class="tb" data-src="1" title="Quelle">${(sel.src || 'hlc3').toUpperCase()}</button>` : '') +
       `<span class="vsep"></span><button class="tb icon" data-set="1" title="Einstellungen (auch Rechtsklick / Doppelklick)">${ICON.gear}</button><button class="tb icon" data-del="1" title="Löschen">${ICON.trash}</button>`;
     bar.classList.add('on');
@@ -344,6 +345,7 @@ export class UI {
     $$('[data-c]', bar).forEach(b => b.onclick = () => { sel[ck] = b.dataset.c; if (ck === 'bg') sel.color = ['#ffffff', '#f0a93b'].includes(b.dataset.c) ? '#131722' : '#ffffff'; d._changed(); this.onDrawingSelect(sel); });
     $$('[data-w]', bar).forEach(b => b.onclick = () => { sel.width = +b.dataset.w; d._changed(); });
     $('[data-ext]', bar)?.addEventListener('click', () => { sel.ext = !sel.ext; d._changed(); });
+    $$('[data-pc]', bar).forEach(b => b.onclick = () => { const k = b.dataset.pc; this.openColorPicker(b, sel[k] || POS_COLORS[k], (c) => { sel[k] = c; d._changed(); $('i', b).style.setProperty('--c', splitColor(c).hex); }); });
     $('[data-bands]', bar)?.addEventListener('click', () => { sel.bands = ((sel.bands || 0) + 1) % 4; d._changed(); });
     $('[data-src]', bar)?.addEventListener('click', () => { const l = ['hlc3', 'ohlc4', 'close']; sel.src = l[(l.indexOf(sel.src || 'hlc3') + 1) % l.length]; d._changed(); });
     $('[data-del]', bar).onclick = () => d.remove(sel);
@@ -543,6 +545,7 @@ export class UI {
       color: ty === 'hline' || ty === 'hray' ? '#7c3aed' : ty === 'alert' || ty === 'ftpo' ? '#131722' : ty === 'text' ? (a.theme.dark ? '#e8e6e1' : '#131722') : ty === 'note' ? '#ffffff' : '#2962ff',
       width: ty === 'alert' || ty === 'ftpo' ? 1 : 2, dash: 'solid', ext: false, extL: false, axis: true, bgOn: ty !== 'text', bg: ty === 'note' ? '#2962ff' : null, mid: true,
       fs: 13, bdOn: false, bd: '#787b86', src: 'hlc3', bands: 1, cond: 'cross', mode: ty === 'ftpo' ? 'letters' : 'volume', block: '30m', vaPct: 68, clip: false, rows: 0, wf: 0.4,
+      tc: POS_COLORS.tc, sc: POS_COLORS.sc,
     };
     const hexOf = (c) => splitColor(c || '#2962ff').hex;
     const read = () => ({
@@ -551,6 +554,7 @@ export class UI {
       mid: it.mid !== false, vMin: it.vis?.min !== false, vHour: it.vis?.hour !== false, vDay: it.vis?.day !== false, vWeek: it.vis?.week !== false,
       ext: !!it.ext, extL: !!it.extL, axis: it.axis !== false, text: it.text || '', fs: it.fs || 13, bdOn: !!it.bdOn, bd: it.bd || '#787b86', locked: !!it.locked,
       src: it.src || 'hlc3', bands: it.bands ?? 1, cond: it.cond || 'cross', note: it.note || '',
+      tc: it.tc || POS_COLORS.tc, sc: it.sc || POS_COLORS.sc,
       mode: it.mode || FACTORY.mode, block: it.block || '30m', vaPct: it.vaPct || 68, clip: !!it.clip, rows: it.rows || 0, wf: it.wf || 0.4,
       p0: +(+it.pts[0].p).toFixed(a.priceDec), p1: +(+it.pts[1].p).toFixed(a.priceDec), stop: it.stop != null ? +(+it.stop).toFixed(a.priceDec) : 0, target: it.target != null ? +(+it.target).toFixed(a.priceDec) : 0,
     });
@@ -582,6 +586,8 @@ export class UI {
     if (ty === 'alert') schema.push({ sec: 'Alarm' }, { k: 'cond', label: 'Bedingung', t: 'select', opts: ALERT_CONDS.map(c => [c[0], c[1]]) }, { k: 'note', label: 'Notiz', t: 'text' });
     if (ty === 'ftpo') schema.push({ sec: 'TPO' }, { k: 'mode', label: 'Darstellung', t: 'select', opts: [['letters', 'Buchstaben'], ['blocks', 'Blöcke']] }, { k: 'block', label: 'Zeit pro Buchstabe', t: 'select', opts: [['5m', '5 Min.'], ['15m', '15 Min.'], ['30m', '30 Min.'], ['1h', '1 Std.']] }, { k: 'vaPct', label: 'Value Area %', t: 'select', opts: [[68, '68 %'], [70, '70 %'], [80, '80 %']] }, { k: 'clip', label: 'Nur im gezogenen Preisbereich zählen', t: 'bool' });
     if (ty === 'fvp') schema.push({ sec: 'Volume Profile' }, { k: 'mode', label: 'Anzeige', t: 'select', opts: [['volume', 'Volumen'], ['bidask', 'Kauf / Verkauf'], ['delta', 'Delta']] }, { k: 'rows', label: 'Zeilenhöhe (0 = automatisch)', t: 'num', min: 0, max: 1e6, step }, { k: 'wf', label: 'Breite des Profils', t: 'num', min: 0.1, max: 1, step: 0.05 });
+    // Long-/Short-Position: Farben für Ziel und Stop (Fläche mit Deckkraft, das Schild nimmt dieselbe Farbe deckend)
+    if (isPos) schema.push({ sec: 'Farben' }, { k: 'tc', label: 'Ziel', t: 'color' }, { k: 'sc', label: 'Stop', t: 'color' });
     if (!isRange) {
       schema.push({ sec: 'Koordinaten' });
       if (isPos) schema.push({ k: 'p0', label: 'Entry', t: 'num', step, min: 0 }, { k: 'stop', label: 'Stop', t: 'num', step, min: 0 }, { k: 'target', label: 'Ziel', t: 'num', step, min: 0 });
@@ -596,7 +602,7 @@ export class UI {
     const close = this.modal(NAME[ty] || 'Zeichnung', body);
     const has = (k) => schema.some(f => f.k === k || f.color === k);
     const apply = () => {
-      for (const k of ['color', 'width', 'dash', 'ext', 'extL', 'axis', 'fs', 'locked', 'src', 'cond', 'mode', 'block', 'clip', 'rows', 'wf', 'bgOn', 'bg', 'bdOn', 'bd', 'mid']) if (has(k)) it[k] = cur[k];
+      for (const k of ['color', 'width', 'dash', 'ext', 'extL', 'axis', 'fs', 'locked', 'src', 'cond', 'mode', 'block', 'clip', 'rows', 'wf', 'bgOn', 'bg', 'bdOn', 'bd', 'mid', 'tc', 'sc']) if (has(k)) it[k] = cur[k];
       const vis = { min: !!cur.vMin, hour: !!cur.vHour, day: !!cur.vDay, week: !!cur.vWeek };
       if (Object.values(vis).every(Boolean)) delete it.vis; else it.vis = vis;
       if (has('bands')) it.bands = +cur.bands;
