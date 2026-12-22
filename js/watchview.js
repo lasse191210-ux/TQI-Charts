@@ -2,13 +2,14 @@
 // Sie bekommt die Preis-Alarme vom PC (über ein eigenes ntfy-Thema), prüft die Kurse rund um die Uhr über den
 // Ticker-Stream von Bybit (USDT-Perpetuals) und schickt die Handy-Nachricht – auch wenn der PC aus ist.
 // Der Kopplungs-Code (enthält das ntfy-Thema bzw. den Webhook fürs Handy) wird hier eingefügt und bleibt nur in diesem Browser.
-import { LiveSocket, MARKETS } from './exchanges.js';
+import { MARKETS } from './exchanges.js';
+import { tickerStream, TICKER_MARKET } from './tickerstream.js';
 import { WV_KEY, parseCode, publish, poll, unseen, condOf } from './remoteproto.js';
 import { sendPush, pushNames, pushReady } from './push.js';
 import { APP } from './config.js';
 import { fmtPrice, fmtDateTime, fmtTime, escapeHtml as esc, nf, localTz } from './util.js';
 
-const POLL_MS = 15000, GRACE_MS = 5000, STATE_MS = 6 * 3600e3, MARKET = 'bybit-perp';
+const POLL_MS = 15000, GRACE_MS = 5000, STATE_MS = 6 * 3600e3, MARKET = TICKER_MARKET, NO_PX_MS = 20000;
 const read = () => { try { return JSON.parse(localStorage.getItem(WV_KEY) || 'null') || {}; } catch { return {}; } };
 
 export function hostWatch(root) {
@@ -17,7 +18,7 @@ export function hostWatch(root) {
   const save = () => { try { localStorage.setItem(WV_KEY, JSON.stringify(S)); } catch { /* Speicher voll */ } };
   const R = {
     since: Date.now(), sock: null, sockKey: '', sockSt: 'off', lastTick: 0, prev: new Map(), parts: new Map(),
-    syncT: 0, syncErr: null, pushErr: null, pongT: 0, stateT: 0, pending: new Map(), locked: null, pollBusy: false,
+    syncT: 0, syncErr: null, pushErr: null, pongT: 0, stateT: 0, pending: new Map(), locked: null, pollBusy: false, tickT: 0, noPx: new Set(),
   };
   document.title = 'TQI Alarm-Wächter';
   document.body.classList.add('flow-host');
@@ -55,17 +56,24 @@ export function hostWatch(root) {
     }
     const act = active(), now = Date.now();
     const stale = act.length && R.lastTick && now - R.lastTick > 60000;
+    // Coins, für die Bybit keinen Kurs liefert (dort unbekannt, umbenannt oder ausgelistet): diese Alarme prüft niemand
+    // (einmal je Coin ins Protokoll; gemerkt, solange es den Alarm gibt und kein Kurs kommt – auch über ein Neu-Verbinden)
+    const actB = new Set(act.map(o => o.base));
+    for (const b of R.sock?.missing ? R.sock.missing(NO_PX_MS) : []) if (actB.has(b) && !R.noPx.has(b)) { R.noPx.add(b); log(`${b}: Bybit liefert keinen Kurs (Coin dort unbekannt, umbenannt oder ausgelistet) – dieser Alarm wird hier nicht geprüft`, 'err'); }
+    for (const b of [...R.noPx]) if (!actB.has(b) || R.sock?.seen?.(b)) R.noPx.delete(b);
+    const miss = R.noPx;
+    const nMiss = act.filter(o => miss.has(o.base)).length;
     const rows = act.slice().sort((a, b) => a.base.localeCompare(b.base) || b.p - a.p).map(o => {
       const px = R.prev.get(o.base), d = px > 0 ? (o.p / px - 1) * 100 : null;
-      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(o.p))}</span><span class="muted">${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : '…'}</span><span class="wv-d">${d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
+      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(o.p))}</span><span class="muted">${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : miss.has(o.base) ? '' : '…'}</span><span class="wv-d ${miss.has(o.base) ? 'warn' : ''}">${miss.has(o.base) ? 'kein Kurs' : d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
     }).join('');
     main.innerHTML = `<div class="wv-card">
-        <div class="wv-kv"><span>Kurse</span><b class="${R.sockSt === 'live' && !stale ? 'ok' : act.length ? 'warn' : ''}">${!act.length ? 'keine Alarme – nichts zu prüfen' : R.sockSt === 'live' && !stale ? 'live (Bybit Perp)' + (R.lastTick ? ' · letzter Kurs ' + esc(fmtTime(R.lastTick, tz, true)) : '') : 'verbinde …'}</b></div>
+        <div class="wv-kv"><span>Kurse</span><b class="${R.sockSt === 'live' && !stale && !nMiss ? 'ok' : act.length ? 'warn' : ''}">${!act.length ? 'keine Alarme – nichts zu prüfen' : R.sockSt === 'live' && !stale ? 'live (Bybit Perp)' + (R.lastTick ? ' · letzter Kurs ' + esc(fmtTime(R.lastTick, tz, true)) : '') + (nMiss ? ` · ${nMiss} ${nMiss === 1 ? 'Alarm' : 'Alarme'} ohne Kurs` : '') : 'verbinde …'}</b></div>
         <div class="wv-kv"><span>Abgleich mit dem PC</span><b class="${R.syncErr ? 'warn' : 'ok'}">${R.syncErr ? esc(R.syncErr) : R.syncT ? 'zuletzt ' + esc(fmtTime(R.syncT, tz, true)) : 'läuft …'}</b></div>
         <div class="wv-kv"><span>Handy</span><b class="${pushReady(S.push) && !R.pushErr ? 'ok' : 'warn'}">${R.pushErr ? 'letzte Nachricht ging nicht raus: ' + esc(R.pushErr) : pushReady(S.push) ? esc(pushNames(S.push)) : 'nicht eingerichtet – am PC „Handy einrichten“ und neu koppeln'}</b></div>
         <div class="wv-kv"><span>Läuft seit</span><b>${esc(fmtDateTime(R.since, tz))}</b></div>
         <div class="wv-row"><button class="tb" id="wvTest">Test aufs Handy</button><button class="tb" id="wvUnpair">Entkoppeln</button><span class="muted" id="wvMsg"></span></div></div>
-      <div class="wv-card"><h3>Aktive Alarme <small>${act.length}</small></h3>${rows ? `<div class="wv-al head"><b>Coin</b><span>Alarm</span><span>Notiz</span><span class="wv-d">Kurs</span><span class="wv-d">Abstand</span></div>` + rows : '<p class="muted">Noch keine. Am PC einen Alarm setzen – er erscheint hier nach wenigen Sekunden.</p>'}
+      <div class="wv-card"><h3>Aktive Alarme <small>${act.length}</small></h3>${rows ? `<div class="wv-al head"><b>Coin</b><span>Alarm</span><span>Notiz</span><span class="wv-d">Kurs</span><span class="wv-d">Abstand</span></div>` + rows : '<p class="muted">Noch keine. Am PC einen Alarm setzen – er erscheint hier nach spätestens einer Minute.</p>'}
         <p class="muted">Nur Coins (Kurse der USDT-Perpetuals von Bybit). Alarme für NQ und Level-Alarme prüft weiter der PC.</p></div>
       <div class="wv-card"><h3>Protokoll</h3>${(S.log || []).length ? S.log.slice(0, 40).map(l => `<div class="wv-log ${l.k || ''}"><span class="muted">${esc(fmtDateTime(l.t, tz))}</span><span>${esc(l.x)}</span></div>`).join('') : '<p class="muted">leer</p>'}</div>`;
     $('#wvTest').onclick = async () => {
@@ -77,8 +85,8 @@ export function hostWatch(root) {
     };
     $('#wvUnpair').onclick = () => { if (!confirm('Entkoppeln? Der Wächter prüft dann keine Alarme mehr.')) return; S = { topic: '', push: {}, items: [], fired: {}, lastT: 0, ids: [], listT: 0, log: S.log, px: {} }; save(); connect(); render(); };
     const st = $('#wvStat');
-    st.className = 'status ' + (act.length ? (R.sockSt === 'live' && !stale ? 'ok' : 'warn') : 'off');
-    st.querySelector('span').textContent = act.length ? `${act.length} ${act.length === 1 ? 'Alarm' : 'Alarme'} überwacht` : 'bereit';
+    st.className = 'status ' + (act.length ? (R.sockSt === 'live' && !stale && !nMiss ? 'ok' : 'warn') : 'off');
+    st.querySelector('span').textContent = act.length ? `${act.length - nMiss} ${act.length - nMiss === 1 ? 'Alarm' : 'Alarme'} überwacht` + (nMiss ? ` · ${nMiss} ohne Kurs` : '') : 'bereit';
     document.title = (act.length ? `● ${act.length} ` : '') + 'TQI Alarm-Wächter';
   }
 
@@ -93,17 +101,11 @@ export function hostWatch(root) {
     if (!bases.length || !mk) { R.sockSt = 'off'; return; }
     // letzter bekannter Kurs von vor dem Neustart (höchstens 6 Stunden alt): ein Durchbruch in der Pause löst beim ersten Kurs aus
     for (const b of bases) { const s = S.px?.[b]; if (!R.prev.has(b) && s && Date.now() - s[1] < 6 * 3600e3) R.prev.set(b, s[0]); }
-    const byInst = new Map(bases.map(b => [mk.inst(b), b]));
-    R.sock = new LiveSocket({
-      url: 'wss://stream.bybit.com/v5/public/linear', name: 'watcher-ticker',
-      ping: { ms: 20000, data: { op: 'ping' } },
-      onStatus: (st) => { R.sockSt = st; },
-      onOpen: (s) => { for (let i = 0; i < byInst.size; i += 10) s.send({ op: 'subscribe', args: [...byInst.keys()].slice(i, i + 10).map(x => 'tickers.' + x) }); },
-      onMessage: (m) => {
-        if (!m || typeof m.topic !== 'string' || !m.topic.startsWith('tickers.') || !m.data) return;
-        const b = byInst.get(m.data.symbol || m.topic.slice(8)), p = +m.data.lastPrice;
-        if (b && p > 0) check(b, p);
-      },
+    R.sock = tickerStream({
+      name: 'watcher-ticker', bases, onPrice: check, onStatus: (st) => { R.sockSt = st; },
+      // Fenster im Hintergrund: Browser lassen wiederholte Zeitgeber nur noch einmal je Minute laufen, Nachrichten der
+      // Börse kommen aber sofort – der Abgleich mit dem PC hängt deshalb zusätzlich an den Kursen
+      onAny: () => { if (Date.now() - R.tickT > POLL_MS + 3000) tick(); },
     }).start();
   }
   function check(base, price) {
@@ -181,6 +183,7 @@ export function hostWatch(root) {
   }
   async function tick(now = false) {
     if (R.locked === false) return;
+    R.tickT = Date.now();
     if (paired()) {
       await sync();
       connect();

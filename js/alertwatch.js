@@ -2,13 +2,14 @@
 // Genau ein Fenster bzw. eine Zelle je Browser ist Wächter (Herzschlag im Speicher, übernimmt automatisch, wenn es zugeht).
 // Kurse: ein gemeinsamer Bybit-Ticker-Stream (USDT-Perpetuals) für alle Coins mit Alarm, das ATAS-Symbol (z. B. NQ) über ATAS.
 // Ausgelöste Alarme werden in den Zeichnungen markiert, damit sie in keinem Fenster noch einmal klingeln.
-import { LiveSocket, MARKETS, ATAS_INFO } from './exchanges.js';
+import { MARKETS, ATAS_INFO } from './exchanges.js';
+import { tickerStream, TICKER_MARKET } from './tickerstream.js';
 import { claimOnce, uid } from './util.js';
 
 const LEAD = 'tqi-charts:alarm-leader';
 const DRAW = 'tqi-charts:draw:';
 const STALE = 90000; // Wächter gilt nach 90 s ohne Herzschlag als weg (Hintergrund-Tabs takten langsamer)
-export const WATCH_MARKET = 'bybit-perp';
+export const WATCH_MARKET = TICKER_MARKET;
 
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* Speicher voll */ } };
@@ -27,7 +28,7 @@ export function allAlerts({ includeFired = false } = {}) {
       if (it.fired && !includeFired) continue;
       const l = out.get(base) || [];
       let e = l.find(x => x.id === it.id);
-      if (!e) { e = { id: it.id, base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, keys: [] }; l.push(e); }
+      if (!e) { e = { id: it.id, base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, rearm: it.rearm || 0, keys: [] }; l.push(e); }
       e.keys.push(k);
       out.set(base, l);
     }
@@ -95,18 +96,7 @@ export class AlertWatch {
     if (key !== this.sockKey) {
       this.sock?.stop(); this.sock = null; this.sockKey = key;
       if (crypto.length && mk) {
-        const byInst = new Map(crypto.map(b => [mk.inst(b), b]));
-        this.sock = new LiveSocket({
-          url: 'wss://stream.bybit.com/v5/public/linear', name: 'alarm-ticker',
-          ping: { ms: 20000, data: { op: 'ping' } },
-          onOpen: (s) => { for (let i = 0; i < byInst.size; i += 10) s.send({ op: 'subscribe', args: [...byInst.keys()].slice(i, i + 10).map(x => 'tickers.' + x) }); },
-          onMessage: (m) => {
-            if (!m || typeof m.topic !== 'string' || !m.topic.startsWith('tickers.') || !m.data) return;
-            const b = byInst.get(m.data.symbol || m.topic.slice(8));
-            const p = +m.data.lastPrice;
-            if (b && p > 0) this.check(b, p);
-          },
-        }).start();
+        this.sock = tickerStream({ name: 'alarm-ticker', bases: crypto, onPrice: (b, p) => this.check(b, p) }).start();
       }
     }
     // ATAS-Symbol (lokales Terminal): eigener Trade-Stream – außer der Chart zeigt es gerade selbst live
@@ -138,7 +128,7 @@ export class AlertWatch {
     // eigener Chart zeigt denselben Alarm: dort auch als ausgelöst markieren
     const own = this.app.drawings?.items?.find(x => x.id === it.id);
     if (own && !own.fired) { own.fired = t; this.app.drawings._changed(); }
-    this.app.alerts?.announce({ base: it.base, level: it.p, up, price, note: it.note });
+    this.app.alerts?.announce({ base: it.base, level: it.p, up, price, note: it.note, id: it.id });
   }
   _close() { this.sock?.stop(); this.sock = null; this.sockKey = ''; this.local?.stop(); this.local = null; this.localKey = ''; }
 }

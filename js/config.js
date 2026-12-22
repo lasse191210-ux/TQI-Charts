@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.6', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.7', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -14,7 +14,7 @@ export const COINS = [
   ['ARB', 'Arbitrum'], ['OP', 'Optimism'], ['PEPE', 'Pepe'], ['WIF', 'dogwifhat'], ['ENA', 'Ethena'], ['AAVE', 'Aave'],
   ['UNI', 'Uniswap'], ['INJ', 'Injective'], ['TIA', 'Celestia'], ['SEI', 'Sei'], ['FET', 'Fetch.ai'], ['ETC', 'Ethereum Classic'],
   ['FIL', 'Filecoin'], ['ATOM', 'Cosmos'], ['XLM', 'Stellar'], ['HBAR', 'Hedera'], ['ONDO', 'Ondo'], ['TAO', 'Bittensor'],
-  ['ZEC', 'Zcash'], ['PAXG', 'PAX Gold'], ['ALGO', 'Algorand'],
+  ['ZEC', 'Zcash'], ['PAXG', 'PAX Gold'], ['ALGO', 'Algorand'], ['GRAM', 'Gram (früher Toncoin)'],
 ];
 if (ATAS_INFO) {
   const fut = { NQ: 'E-mini Nasdaq-100', MNQ: 'Micro E-mini Nasdaq-100', ES: 'E-mini S&P 500', MES: 'Micro E-mini S&P 500', YM: 'E-mini Dow', RTY: 'E-mini Russell 2000', CL: 'Crude Oil', GC: 'Gold' };
@@ -133,6 +133,15 @@ export const TEMPLATES = {
       { type: 'speedtape' },
     ],
   },
+  coinheat: {
+    name: 'Orderflow · Heatmap für Coins', theme: 'dark', look: { candles: 'sw', grid: false },
+    desc: 'Orderbuch-Heatmap aus dem öffentlichen Buch der Börse (Asks lila, Bids grün) hinter den Kerzen, rechts das aktuelle Orderbuch als Balken, große Market-Orders als Kreise, Volumen unten. Beginnt, sobald der Chart offen ist – die Börsen liefern keine Historie des Orderbuchs.',
+    list: [
+      { type: 'liqheat', s: { palette: 'deepdom', bubbles: false } },
+      { type: 'bigtrades', s: { buy: '#22d3ee73', sell: '#e040fb73', bBuy: '#22d3eef2', bSell: '#e040fbf2' } },
+      { type: 'volume' },
+    ],
+  },
   leer: { name: 'Nur Kerzen', desc: 'Keine Indikatoren', list: [] },
   clean: {
     name: 'Übersichtlich (hell)', theme: 'light', look: { candles: 'sw', grid: false },
@@ -176,6 +185,9 @@ export const DEFAULT_STATE = {
   wlFold: {}, tabs: [], tabsOn: true,
   // Footprint kommt beim Reinzoomen von allein (wie ATAS), ohne dass der Indikator in der Liste sein muss
   fpAuto: true,
+  // ab 1.9.7: Spalten und Sortierung der Watchlist, Scanner (Level / Mover)
+  wlCols: { rho: true, px: true, chg: true, vol: false, fund: false, lvl: false }, wlSort: null,
+  scan: { tab: 'level', near: 0.3, w: true, m: true, q: true, y: true, npoc: true, crypto: true, stock: false, other: false, minVol: 10 },
   display: { labelSize: 10, labelOffset: 3, labelNoOverlap: true, labelBg: false, labelMerge: true, levelRange: 0 },
   tpoRow: 0, log: false, pct: false, autoScale: true,
   magnet: false, drawLock: false, drawHide: false,

@@ -19,6 +19,9 @@ if (multi && window.top === window) {
   // nur Orderbuch + Smart Tape (Zelle im Layout „Orderflow wie ATAS“)
   if (q.get('embed') === '1') document.body.classList.add('embed');
   import('./tapeview.js').then(m => { window.tqiTape = m.hostTape(document.getElementById('app')); });
+} else if (q.get('view') === 'watch') {
+  // Alarm-Wächter ohne Chart (z. B. im Browser des VPS): prüft die Alarme vom PC rund um die Uhr
+  import('./watchview.js').then(m => { window.tqiWatch = m.hostWatch(document.getElementById('app')); });
 } else if (q.get('view') === 'flow') {
   // Tape + Orderbuch einer Börse ohne Chart (Zelle im Layout „Coin-Orderflow“)
   if (q.get('embed') === '1') document.body.classList.add('embed');

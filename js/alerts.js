@@ -5,6 +5,7 @@
 import { fmtPrice, claimOnce } from './util.js';
 import { APP } from './config.js';
 import { ringBell, bellCfg } from './alarmbell.js';
+import { logAlarm } from './alarmlog.js';
 
 export const ALERT_CONDS = [['cross', 'kreuzt'], ['up', 'steigt über'], ['down', 'fällt unter']];
 
@@ -52,15 +53,19 @@ export class Alerts {
   }
 
   /** Ausgelösten Preis-Alarm melden: Wecker, Hinweis, Vibration, System-Benachrichtigung, Handy. */
-  announce({ base, level, up, price, note, id }) {
+  announce({ base, level, up, price, note, id, push }) {
     const a = this.app;
     const own = base === a.state.base;
     const name = own ? a.market.ticker(base) : base;
     const dec = own ? a.priceDec : undefined;
     const txt = `${name} ${up ? '↑' : '↓'} ${fmtPrice(level, dec)}${note ? ' · ' + note : ''}`;
     const full = txt + ` (Kurs ${fmtPrice(price, dec)})`;
+    logAlarm({ k: 'p', b: base, x: full, id });
     a.ui.toast('🔔 Alarm: ' + full, 'alert', 12000);
-    a.lvAlerts?.pushText('Alarm: ' + full, { urgent: true });
+    // Alarme ohne PC: hat der Wächter auf dem VPS schon gemeldet, keine zweite Handy-Nachricht; sonst dem Wächter Bescheid geben
+    const viaVps = !!id && !!a.remoteWatch?.firedRemotely(id);
+    if (push !== false && !viaVps) a.lvAlerts?.pushText('Alarm: ' + full, { urgent: true });
+    if (id && !viaVps) a.remoteWatch?.onLocalFire({ id, base });
     const bell = bellCfg().bell;
     if (bell) {
       // im Mehrfach-Layout klingelt das Hauptfenster (dort ist der Ton sicher freigeschaltet)

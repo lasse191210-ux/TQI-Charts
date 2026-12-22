@@ -85,7 +85,7 @@ export class Drawings {
     if (list == null && this.key !== this.sharedKey) { list = storage.get(this.sharedKey, []); if (list.length) storage.set(this.key, list); }
     this.items = (list || []).filter(x => x && x.type && Array.isArray(x.pts)); this.sel = null; this.pending = null; this._changed(false); this.app.recordHistory?.();
   }
-  save() { storage.set(this.key, this.items); this.app.sync?.dirty(); }
+  save() { storage.set(this.key, this.items); this.app.sync?.dirty(); this.app.remoteWatch?.soon(); }
   clearAll() { this.items = []; this.sel = null; this._changed(); }
   remove(it) { this.items = this.items.filter(x => x !== it); if (this.sel === it) this.sel = null; this._changed(); }
   /** Zeichnung kopieren (wie TradingView „Klonen“): leicht versetzt, damit man sie sieht. */

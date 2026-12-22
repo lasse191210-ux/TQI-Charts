@@ -12,6 +12,8 @@ export const LIQ_PALETTES = {
   atas: ['#0b1c45', '#0f3a8f', '#1260c4', '#0b9bd6', '#19c7a5', '#7fe04a', '#f4e23a', '#ff9f1c', '#ff4a1c', '#fff4e6'],
   feuer: ['#2a0700', '#5c1200', '#9a2300', '#d64000', '#ff7300', '#ffaa00', '#ffdd55', '#ffffff'],
   grau: ['#0e0e10', '#2a2a2e', '#4a4a50', '#707078', '#9a9aa2', '#c8c8ce', '#ffffff'],
+  // für das helle Design: wenig Liquidität fast durchsichtig, Wände kräftig (Asks pink/violett, Bids grün)
+  hell: { ask: ['#fbf1f7', '#f5d9e9', '#eab5d5', '#dc88bb', '#c9579d', '#ad2e80', '#841661', '#560a3e'], bid: ['#f0f9f3', '#d6f0e0', '#aee3c4', '#7bd0a0', '#48b87b', '#229a5b', '#107440', '#064a27'] },
 };
 
 function hexRgb(h) {
@@ -106,8 +108,10 @@ export function drawLiqHeat(ctx, o, env) {
   // sichtbare Spalten (mit etwas Rand)
   let i0 = Math.max(0, lowerBound(cols, t0 - resMs) - 1), i1 = Math.min(cols.length - 1, lowerBound(cols, t1 + resMs));
   if (i1 < i0) return;
+  // Coins: Größen stehen in Dollar (h.unit = Dollar je Einheit), die Einstellungen in Tsd. $
+  const uk = h.unit > 0 ? 1000 / h.unit : 1;
   // Skala: Auto = 99,5 %-Wert der sichtbaren Zellen (Histogramm der Bytes, schnell)
-  let sMax = +s.maxSize || 300;
+  let sMax = (+s.maxSize || 300) * uk;
   if (s.auto !== false) {
     const hist = new Uint32Array(256);
     let n = 0;
@@ -124,9 +128,9 @@ export function drawLiqHeat(ctx, o, env) {
     sMax = Math.pow(1.1, Math.round(Math.log(Math.max(1, sMax)) / Math.log(1.1)));
   }
   const pal = LIQ_PALETTES[s.palette] || LIQ_PALETTES.deepdom;
-  const lutKey = `${s.palette}|${sMax.toFixed(1)}|${s.minSize}|${s.opacity}|${s.gamma}|${s.floor}`;
+  const lutKey = `${s.palette}|${sMax.toFixed(1)}|${s.minSize}|${uk}|${s.opacity}|${s.gamma}|${s.floor}`;
   if (!o._lutB || o._lutKey !== lutKey) {
-    const op = Math.max(0.05, Math.min(1, +s.opacity || 0.95)), gm = +s.gamma || 0.75, mn = +s.minSize || 0;
+    const op = Math.max(0.05, Math.min(1, +s.opacity || 0.95)), gm = +s.gamma || 0.75, mn = (+s.minSize || 0) * uk;
     const fl = Number.isFinite(+s.floor) ? Math.max(0, Math.min(1, +s.floor)) : 0.3;
     o._lutB = makeLut(Array.isArray(pal) ? pal : pal.bid, sMax, mn, op, gm, fl);
     o._lutA = Array.isArray(pal) ? o._lutB : makeLut(pal.ask, sMax, mn, op, gm, fl);
@@ -139,7 +143,8 @@ export function drawLiqHeat(ctx, o, env) {
   if (!img) { img = buildImage(h, i0, i1, o._lutB, o._lutA, lutKey); b0 = i0; }
   if (!img) return;
 
-  const rowStep = h.step, tk = rowStep / h.g;
+  // ATAS: Zeilen liegen um einen halben Tick versetzt (Tick-Mitte); Coins: Zeile k = [k · Höhe, (k + 1) · Höhe)
+  const rowStep = h.step, tk = h.exact ? 0 : rowStep / h.g;
   const priceTop = (img.hi * rowStep) + rowStep - tk / 2, priceBot = img.lo * rowStep - tk / 2;
   // dunkler Hintergrund wie in ATAS (nur, wo es Daten gibt)
   const xFirst = xOf(fracH(cols[0].t) - 0.5);
@@ -219,7 +224,7 @@ export function drawDomBars(ctx, o, env) {
     if (s.domLabels !== false && hgt >= 8 * vr2 && q >= ref * 0.5) {
       ctx.globalAlpha = 1;
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(String(Math.round(q)), W - 3 * hr, y);
+      ctx.fillText(d.fmt ? d.fmt(q) : String(Math.round(q)), W - 3 * hr, y);
     }
   }
   ctx.restore();

@@ -5,15 +5,20 @@
 import { ICON } from './icons.js';
 import { storage } from './util.js';
 import { ringBell } from './alarmbell.js';
+import { listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout } from './layouts.js';
 
 export const LAYOUTS = [['2h', '2 nebeneinander', 2, 1], ['2v', '2 übereinander', 1, 2], ['3', '3 (1 groß + 2)', 2, 2], ['4', '4 (2 × 2)', 2, 2], ['cf', 'Coin-Orderflow: Chart mit deinen Leveln · Tape + Orderbuch · Footprint wie ATAS', 2, 2], ['of', 'Orderflow wie ATAS: Heatmap · Footprint · Orderbuch + Tape', 2, 2], ['of4', 'Chart + Orderflow: Chart · Heatmap · Footprint · Orderbuch + Tape', 2, 2]];
 /**
  * Coin-Orderflow (ab 1.9.6): links groß dein normaler Chart, rechts oben Tape + Orderbuch der Börse, rechts unten ein
  * Footprint-Chart wie ATAS (1 Min., hineingezoomt). Die beiden rechten Felder folgen immer dem Coin des großen Charts.
  */
-const cfCells = (b, m, theme) => ({
-  src: ['index.html?slot=1&embed=1', `index.html?view=flow&embed=1&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`, `index.html?slot=8&embed=1&tpl=atasfp&th=${theme === 'light' ? 'light' : 'dark'}&tf=1m&sp=64&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`],
-  titles: ['Chart', 'Tape und Orderbuch', 'Footprint'],
+const cfCells = (b, m, theme, third = 'fp') => ({
+  src: ['index.html?slot=1&embed=1', `index.html?view=flow&embed=1&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`,
+    third === 'heat'
+      // Heatmap: Orderbuch der Börse hinter den Kerzen (eigener Speicher 9, Vorlage „Heatmap für Coins“)
+      ? `index.html?slot=9&embed=1&tpl=coinheat&tf=1m&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`
+      : `index.html?slot=8&embed=1&tpl=atasfp&th=${theme === 'light' ? 'light' : 'dark'}&tf=1m&sp=64&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`],
+  titles: ['Chart', 'Tape und Orderbuch', third === 'heat' ? 'Heatmap' : 'Footprint'],
 });
 /** Zellen des Orderflow-Layouts (eigener Speicher je Zelle, beim ersten Öffnen mit passender Vorlage). */
 const OF_CELLS = (sym) => [
@@ -65,19 +70,22 @@ export function hostMulti(lay) {
   // Coin-Orderflow: Coin des Haupt-Charts (steht der auf NQ über ATAS, starten die Coin-Felder mit BTC auf Bybit Perp)
   const mainSt = storage.get('tqi-charts:v1', {}) || {};
   const cur = String(mainSt.market || '').startsWith('atas') || !mainSt.base ? { base: 'BTC', market: 'bybit-perp' } : { base: mainSt.base, market: mainSt.market || 'bybit-perp' };
-  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light') : null;
+  const third = cfg.cf3 === 'heat' ? 'heat' : 'fp';
+  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : null;
   document.body.innerHTML = `
     <header class="mh-bar">
       <a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}<span>TQI <b>Charts</b></span></a>
       <span class="sep"></span>
       ${LAYOUTS.map(([k, l]) => `<button class="tb ${k === L[0] ? 'on' : ''}" data-lay="${k}" title="${l}">${layIcon(k)}</button>`).join('')}
       ${canFlip ? `<button class="tb ${cfg.flip ? 'on' : ''}" id="mhFlip" title="Seiten tauschen: großer Chart rechts, die zwei kleinen Felder links (noch einmal klicken: wieder zurück)"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h17M18 6l4 4-4 4M23 18H6M10 14l-4 4 4 4"/></svg></button>` : ''}
+      ${isCf ? `<span class="fv-seg mh-seg" title="Feld unten: Footprint wie ATAS oder Orderbuch-Heatmap (Buch der Börse, beginnt beim Öffnen)"><button data-cf3="fp" class="${third === 'fp' ? 'on' : ''}">Footprint</button><button data-cf3="heat" class="${third === 'heat' ? 'on' : ''}">Heatmap</button></span>` : ''}
       <span class="sep"></span>
       <label class="chk"><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz koppeln</span></label>
       <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="sym" ${cfg.sym ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
       <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin."><input type="checkbox" data-c="draw" ${cfg.draw ? 'checked' : ''}><i></i><span>Zeichnungen koppeln</span></label>
       <div class="grow"></div>
       <span class="muted" id="mhMsg" style="font-size:12px"></span>
+      <div class="mh-lay"><button class="tb ws" id="mhLay" title="Layouts speichern und laden">${ICON.save}<span>Layouts</span></button><div class="menu mh-menu" id="mhLayMenu" hidden></div></div>
       <button class="tb ws" id="mhOpt" title="TQI Terminal (Options) auf dem anderen Bildschirm öffnen">${ICON.grid}<span>Options auf 2. Bildschirm</span></button>
       <a class="tb" href="./">${ICON.close}<span>Ein Chart</span></a>
     </header>
@@ -105,6 +113,30 @@ export function hostMulti(lay) {
   };
   new ResizeObserver(fit).observe(document.querySelector('.mh-grid'));
   fit();
+  document.querySelectorAll('[data-cf3]').forEach(b => b.onclick = () => { if (cfg.cf3 === b.dataset.cf3 || (!cfg.cf3 && b.dataset.cf3 === 'fp')) return; cfg.cf3 = b.dataset.cf3; storage.set(KEY, cfg); location.reload(); });
+  // gespeicherte Layouts: speichern, laden, löschen
+  const layBtn = document.getElementById('mhLay'), layMenu = document.getElementById('mhLayMenu');
+  const esc = (x) => String(x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const drawLayMenu = () => {
+    const list = listLayouts();
+    layMenu.innerHTML = `<div class="mi act" data-lsave="1">${ICON.plus}<span>Dieses Layout speichern …</span></div>${list.length ? '<div class="msep">Gespeicherte Layouts</div>' + list.map(x => `<div class="mi tpl" data-lload="${x.id}" title="Laden"><b>${esc(x.name)}</b><small>${esc(layoutInfo(x))}</small><button class="tb icon del" data-ldel="${x.id}" title="Löschen">${ICON.trash}</button></div>`).join('') : '<div class="mi muted"><span>Noch nichts gespeichert. Coins, Zeiteinheiten und Vorlagen der Zellen einstellen, dann speichern.</span></div>'}`;
+  };
+  layBtn.onclick = (e) => { e.stopPropagation(); drawLayMenu(); layMenu.hidden = !layMenu.hidden; };
+  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.mh-lay')) layMenu.hidden = true; });
+  window.addEventListener('blur', () => { layMenu.hidden = true; });
+  layMenu.onclick = (e) => {
+    const del = e.target.closest('[data-ldel]');
+    if (del) { e.stopPropagation(); const x = listLayouts().find(y => y.id === del.dataset.ldel); if (x && confirm(`Layout „${x.name}“ löschen?`)) { deleteLayout(x.id); drawLayMenu(); } return; }
+    if (e.target.closest('[data-lsave]')) {
+      const name = prompt('Name für dieses Layout (z. B. „4 Coins“ oder „BTC Orderflow“)', '');
+      if (!name || !name.trim()) return;
+      const it = saveLayout(name, snapshotLayout(L[0], {}, cfg));
+      document.getElementById('mhMsg').textContent = it ? `Layout „${it.name}“ gespeichert` : 'Speichern nicht möglich';
+      layMenu.hidden = true; return;
+    }
+    const ld = e.target.closest('[data-lload]');
+    if (ld) { const x = listLayouts().find(y => y.id === ld.dataset.lload); if (x) { const url = loadLayout(x); if (url === location.search) location.reload(); else location.href = url; } }
+  };
   const flipBtn = document.getElementById('mhFlip');
   if (flipBtn) flipBtn.onclick = () => {
     cfg.flip = !cfg.flip; storage.set(KEY, cfg);

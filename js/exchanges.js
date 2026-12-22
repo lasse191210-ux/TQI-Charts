@@ -16,7 +16,7 @@ async function slot(host) {
   if (wait > 0) await sleep(wait);
   return () => { st.active--; const n = st.queue.shift(); if (n) n(); };
 }
-async function getJson(url, { timeout = 15000, retries = 1 } = {}) {
+export async function getJson(url, { timeout = 15000, retries = 1 } = {}) {
   let lastErr;
   const host = new URL(url).host;
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -243,10 +243,15 @@ function binanceBase(perp) {
         yield { trades: parse(j), pace };
       }
     },
-    async fetchTicker(symbol) {
+    /** Ticker; funding = true: bei Perpetuals zusätzlich die aktuelle Funding-Rate in % (eigene Abfrage). */
+    async fetchTicker(symbol, { funding = false } = {}) {
       const path = perp ? '/fapi/v1/ticker/24hr' : '/api/v3/ticker/24hr';
-      const j = await getJson(`${this.hosts[0]}${path}?symbol=${symbol}`, { retries: 0 });
-      return { last: +j.lastPrice, chg: +j.priceChangePercent, vol: +j.quoteVolume };
+      const [j, f] = await Promise.all([
+        getJson(`${this.hosts[0]}${path}?symbol=${symbol}`, { retries: 0 }),
+        perp && funding ? getJson(`${this.hosts[0]}/fapi/v1/premiumIndex?symbol=${symbol}`, { retries: 0 }).catch(() => null) : null,
+      ]);
+      const fr = f && f.lastFundingRate !== undefined && f.lastFundingRate !== '' ? +f.lastFundingRate * 100 : NaN;
+      return { last: +j.lastPrice, chg: +j.priceChangePercent, vol: +j.quoteVolume, fund: fr, fundH: 0 };
     },
   };
 }
@@ -375,12 +380,14 @@ function bybitBase(category) {
         },
       }).start();
     },
-    depthSocket(symbol, onBook, onStatus) {
+    /** depth: Tiefe des Buchs je Seite – 200 (Standard, schnell) oder 1000 (Perpetuals, für die Heatmap). */
+    depthSocket(symbol, onBook, onStatus, { depth = 200 } = {}) {
       const book = { b: new Map(), a: new Map() };
+      const lv = category === 'linear' && depth >= 1000 ? 1000 : 200;
       return new LiveSocket({
         url: `wss://stream.bybit.com/v5/public/${category}`, name: 'depth', onStatus,
         ping: { ms: 20000, data: { op: 'ping' } },
-        onOpen: (s) => { book.b.clear(); book.a.clear(); s.send({ op: 'subscribe', args: [`orderbook.200.${symbol}`] }); },
+        onOpen: (s) => { book.b.clear(); book.a.clear(); s.send({ op: 'subscribe', args: [`orderbook.${lv}.${symbol}`] }); },
         onMessage: (m) => {
           if (!m.topic || !m.topic.startsWith('orderbook') || !m.data) return;
           if (m.type === 'snapshot') { book.b.clear(); book.a.clear(); }
@@ -405,7 +412,8 @@ function bybitBase(category) {
       const j = await getJson(`https://api.bybit.com/v5/market/tickers?category=${category}&symbol=${symbol}`, { retries: 0 });
       const x = j.result?.list?.[0];
       if (!x) throw new Error('kein Ticker');
-      return { last: +x.lastPrice, chg: +x.price24hPcnt * 100, vol: +x.turnover24h };
+      const fr = category === 'linear' && x.fundingRate !== undefined && x.fundingRate !== '' ? +x.fundingRate * 100 : NaN;
+      return { last: +x.lastPrice, chg: +x.price24hPcnt * 100, vol: +x.turnover24h, fund: fr, fundH: +x.fundingIntervalHour || 0 };
     },
   };
 }

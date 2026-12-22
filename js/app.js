@@ -16,6 +16,10 @@ import { AlertWatch } from './alertwatch.js';
 import { Trader } from './trader.js';
 import { Replay } from './replay.js';
 import { LevelAlerts } from './levelalerts.js';
+import { Scanner } from './scanner.js';
+import { CoinHeat } from './coinheat.js';
+import { takePending } from './layouts.js';
+import { RemoteWatch } from './remotewatch.js';
 import { Journal } from './journal.js';
 import { Sync } from './sync.js';
 import { buildDayProfiles, autoRowSize, firstTouch } from './calc/profile.js';
@@ -141,6 +145,18 @@ export class App {
     this.lvAlerts = new LevelAlerts(this);
     // Alarm-Linien aller Symbole überwachen (ein Fenster je Browser übernimmt das)
     this.alertWatch = new AlertWatch(this);
+    // Orderbuch-Heatmap für Coins: schreibt das Buch der Börse mit, solange der Indikator im Chart ist
+    this.coinHeat = new CoinHeat();
+    this.coinHeat.on('change', () => {
+      if (document.visibilityState === 'visible') this.overlay?.requestUpdate?.();
+      // erste Spalte da: Legende („mitgeschrieben seit …“) auffrischen
+      if (this.coinHeat.raw.length === 1) this._recompute();
+    });
+    // Alarme ohne PC: Alarm-Liste an den Wächter auf dem VPS schicken, seine Meldungen übernehmen
+    this.remoteWatch = new RemoteWatch(this);
+    // Scanner: Level der Watchlist-Coins (wie im Chart gerechnet) und Mover über alle Bybit-Perps
+    this.scan = new Scanner(this);
+    this.scan.on('change', () => this.ui?.onScanChange?.());
     // Indikator-Einstellungen gelten überall: Änderungen aus anderen Fenstern / Zellen übernehmen
     this._applyIndPatches(false);
     window.addEventListener('storage', (e) => {
@@ -329,6 +345,7 @@ export class App {
     this.hub.on('resync', (store) => { if (store === this.chartStore) this.fullRender(); else this._recompute(); });
     this.ui.renderAll();
     await this.loadSymbol();
+    this.applyPendingLayout();
     this.sync.start();
     if (this.trader.open) this.trader.start();
     // Vorlage per Link (#tpl=TQI1....) übernehmen – beim Öffnen und wenn der Link in der offenen Seite eingefügt wird
@@ -343,6 +360,22 @@ export class App {
     setInterval(() => this.refreshExt(false), 60000);
     setInterval(() => { this.ui.tickClock(); this.ui.checkPaneLayout(); }, 1000);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.onWake(); });
+  }
+
+  /** Gespeichertes Layout wurde geladen: diese Zelle stellt Vorlage, Coin, Zeiteinheit und Chart-Art darauf um. */
+  applyPendingLayout() {
+    const c = takePending(APP.slot);
+    if (!c) return false;
+    const st = this.state;
+    try {
+      if (c.template && c.template !== st.template && (TEMPLATES[c.template] || (st.userTpls || []).some(t => t.id === c.template))) this.applyTemplate(c.template);
+      if (c.chartType && c.chartType !== st.chartType && c.chartType !== 'tpo') this.setChartType(c.chartType);
+      const mk = c.market && MARKETS[c.market] ? c.market : st.market;
+      if (c.base && (c.base !== st.base || mk !== st.market)) this.setSymbol(c.base, mk);
+      if (c.chartType === 'tpo' && !this.isTpo) this.setChartType('tpo');
+      else if (c.tf && c.tf !== this.state.tf && U.TIMEFRAMES.some(x => x.id === c.tf)) this.setTf(c.tf);
+    } catch (e) { console.error('Layout', e); }
+    return true;
   }
 
   templateIndicators(key) {
@@ -784,6 +817,7 @@ export class App {
       options: (cur, maxAge, src) => this.opt.get(cur, maxAge, src),
       gexmap: (sym, from) => this.gexm.get(sym, from),
       atas: this.atas,
+      coinHeat: this.coinHeat,
       liqs: () => (rp ? this.liqList.filter(x => x.t < cut) : this.liqList),
     };
   }
@@ -1725,7 +1759,14 @@ export class App {
     if (t === 'tpo' || wasTpo) this.recompute(true);
   }
   /** Big Trades: Historie/Live nur, wenn der Indikator da ist; anderes Symbol → neu. */
+  /** Orderbuch der Börse mitschreiben, solange die Heatmap im Chart eines Coins sichtbar ist. */
+  syncCoinHeat() {
+    const on = !this.market.local && this.market.dom && !this.replay?.on && this.state.indicators.some(x => x.type === 'liqheat' && x.visible && this.visOnTf(x));
+    if (on) this.coinHeat.start(this.state.market, this.state.base);
+    else if (this.coinHeat.key) this.coinHeat.stop();
+  }
   syncBigTrades() {
+    this.syncCoinHeat();
     const ind = this.state.indicators.find(x => x.type === 'bigtrades' && x.visible);
     // Footprint (und Absorption ohne Kaufvolumen in den Kerzen) brauchen alle Trades
     const fpOn = this.fpAutoOn() || this.state.indicators.some(x => x.visible && (x.type === 'footprint' || TAPE_TYPES.includes(x.type) || (x.type === 'absorption' && !Number.isFinite(this.bars[this.bars.length - 1]?.bv))));

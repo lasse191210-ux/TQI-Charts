@@ -1352,16 +1352,16 @@ const gexHeatInd = {
 // ============================================================================ Orderflow: Orderbuch-Heatmap & DOM (ATAS)
 const atasBook = (c) => !!(ATAS_INFO && ATAS_INFO.book && c.atas && c.base === ATAS_INFO.book.sym);
 const liqHeatInd = {
-  type: 'liqheat', name: 'Orderbuch-Heatmap & DOM (ATAS)', cat: 'of', pane: 'main',
-  desc: 'Wie die Heatmap in ATAS: Limit-Orders (Liquidität) je Preis über die Zeit hinter den Kerzen – je heller, desto mehr Kontrakte. Rechts das aktuelle Orderbuch als Balken (Asks rot, Bids grün). Kommt jede Sekunde aus deinem ATAS-Orderbuch (Rithmic), nur auf diesem PC. Auf Wunsch große Orders aus dem Smart Tape als Blasen.',
-  defaults: { palette: 'deepdom', auto: true, contrast: 1, maxSize: 300, minSize: 0, gamma: 0.75, floor: 0.3, opacity: 0.95, dark: true, bg: '#050309', bgAlpha: 0.94, dom: true, domW: 110, domAlpha: 0.8, bidCol: '#2bd17e', askCol: '#b05cff', domLabels: true, bubbles: true, bubMin: 0, bubBuy: '#22d3ee', bubSell: '#e040fb', hint: true },
+  type: 'liqheat', name: 'Orderbuch-Heatmap & DOM', cat: 'of', pane: 'main',
+  desc: 'Wie die Heatmap in ATAS: Limit-Orders (Liquidität) je Preis über die Zeit hinter den Kerzen – je kräftiger, desto mehr. Rechts das aktuelle Orderbuch als Balken. NQ: jede Sekunde aus deinem ATAS-Orderbuch (Rithmic), nur auf diesem PC, mit großen Orders aus dem Smart Tape als Blasen. Coins (ab 1.9.7): aus dem öffentlichen Orderbuch der Börse, im Browser mitgeschrieben – beginnt, sobald der Chart offen ist (keine Historie), und reicht so weit, wie die Börse das Buch herausgibt (Bybit Perp: 1000 Stufen je Seite). Größen bei Coins in Dollar.',
+  defaults: { palette: 'auto', auto: true, contrast: 1, maxSize: 300, minSize: 0, gamma: 0.75, floor: 0.3, opacity: 0.95, dark: true, bg: '#050309', bgAlpha: 0.94, dom: true, domW: 110, domAlpha: 0.8, bidCol: '#2bd17e', askCol: '#b05cff', domLabels: true, bubbles: true, bubMin: 0, bubBuy: '#22d3ee', bubSell: '#e040fb', hint: true },
   schema: [
     { sec: 'Heatmap' },
-    { k: 'palette', label: 'Farben', t: 'select', opts: [['deepdom', 'DeepDOM (Asks lila, Bids grün)'], ['bookmap', 'Bookmap (Lila → Gelb)'], ['atas', 'ATAS (Blau → Gelb → Rot)'], ['feuer', 'Feuer'], ['grau', 'Grau']] },
+    { k: 'palette', label: 'Farben', t: 'select', opts: [['auto', 'Automatisch (dunkles Design: DeepDOM · helles Design: helle Farben ohne dunklen Hintergrund)'], ['hell', 'Hell (Asks pink, Bids grün – für helles Design)'], ['deepdom', 'DeepDOM (Asks lila, Bids grün)'], ['bookmap', 'Bookmap (Lila → Gelb)'], ['atas', 'ATAS (Blau → Gelb → Rot)'], ['feuer', 'Feuer'], ['grau', 'Grau']] },
     { k: 'auto', label: 'Skala automatisch (größte 0,5 % = volle Farbe)', t: 'bool' },
     { k: 'contrast', label: 'Kontrast (höher = kleinere Orders heller)', t: 'num', min: 0.3, max: 5, step: 0.1 },
-    { k: 'maxSize', label: 'Volle Farbe ab Kontrakten (wenn nicht automatisch)', t: 'num', min: 1, max: 100000, step: 1 },
-    { k: 'minSize', label: 'Kleiner als … Kontrakte ausblenden', t: 'num', min: 0, max: 10000, step: 1 },
+    { k: 'maxSize', label: 'Volle Farbe ab Kontrakten – Coins: ab Tsd. $ (wenn nicht automatisch)', t: 'num', min: 1, max: 100000, step: 1 },
+    { k: 'minSize', label: 'Kleiner als … Kontrakte ausblenden – Coins: Tsd. $', t: 'num', min: 0, max: 10000, step: 1 },
     { k: 'gamma', label: 'Verlauf (klein = mehr Mittelfarben)', t: 'num', min: 0.2, max: 1.5, step: 0.05 },
     { k: 'floor', label: 'Grundton kleiner Orders (0 = ausblenden, ruhiger)', t: 'num', min: 0, max: 0.6, step: 0.02 },
     { k: 'opacity', label: 'Deckkraft', t: 'num', min: 0.1, max: 1, step: 0.05 },
@@ -1383,6 +1383,11 @@ const liqHeatInd = {
   title() { return 'Orderbuch-Heatmap'; },
   needs() { return []; },
   compute(s, c) {
+    // Coins: öffentliches Orderbuch der Börse, im Browser mitgeschrieben
+    if (c.market && !c.market.local && c.coinHeat) {
+      if (!c.market.dom) return { note: `${c.market.label} hat kein öffentliches Orderbuch – z. B. Bybit Perp oder Binance Perp wählen` };
+      return { on: true, coin: true, note: c.coinHeat.note(c.tz) };
+    }
     if (!ATAS_INFO) return { note: 'nur in der lokalen Version mit ATAS (127.0.0.1:47800/charts)' };
     if (!ATAS_INFO.book) return { note: 'ATAS: im TQI-Indikator „Orderbuch, Heatmap & Smart Tape senden“ einschalten, dann Seite neu laden' };
     if (!atasBook(c)) return { note: 'nur ' + ATAS_INFO.book.sym + ' (Orderbuch aus ATAS)' };
@@ -1399,8 +1404,15 @@ const liqHeatInd = {
     }
     return { on: true, bubbles, note: err ? 'Heatmap: ' + err : `ATAS-Orderbuch · ${res ? 'je ' + res : 'lädt …'}${h.g > 1 ? ' · ' + h.g + ' Ticks je Zeile' : ''}` };
   },
-  draw(s, d, sc, c) {
+  draw(s0, d, sc, c) {
     if (!d.on) return;
+    // „Automatisch“: im hellen Design helle Farben ohne dunklen Hintergrund (schwarze Kerzen bleiben lesbar)
+    const s = s0.palette === 'auto' ? { ...s0, palette: c.theme.dark ? 'deepdom' : 'hell', ...(c.theme.dark ? {} : { dark: false, bidCol: s0.bidCol === '#2bd17e' ? '#229a5b' : s0.bidCol, askCol: s0.askCol === '#b05cff' ? '#c9579d' : s0.askCol }) } : s0;
+    if (d.coin) {
+      sc.liq({ src: c.coinHeat, s, tick: c.coinHeat.step0 || 1 });
+      if (s.dom) sc.domBars({ src: c.coinHeat, s });
+      return;
+    }
     sc.liq({ src: c.atas, s, tick: ATAS_INFO.book.tick });
     if (s.dom) sc.domBars({ src: c.atas, s });
     if (d.bubbles && d.bubbles.length) {

@@ -4,6 +4,8 @@
 // ntfy-Thema, Webhook und Bot-Token trägt der Nutzer selbst ein; sie bleiben nur in diesem Browser (nicht in Vorlagen oder Sync).
 import { fmtPrice, storage, zonedTime, fmtTime, MIN, claimOnce } from './util.js';
 import { ECON_EVENTS } from './config.js';
+import { PUSH_KEY, NTFY_RE, DISCORD_RE, TG_TOKEN_RE, newNtfyTopic, pushReady, sendPush } from './push.js';
+import { logAlarm } from './alarmlog.js';
 
 export const LA_GROUPS = [
   ['keylevels', 'Key Levels (pdVAH, pdVAL, pdPOC, pw … )', ['keylevels', 'htfvwap', 'va', 'inst']],
@@ -17,7 +19,6 @@ export const LA_DEFAULT = {
   on: false, groups: { keylevels: true, naked: true, ib: true, vwap: false, sessions: false, options: false },
   zones: true, bigtrades: false, absorption: true, hvb: true, events: true, eventsMin: 15, cooldown: 30, push: true,
 };
-const PUSH_KEY = 'tqi-charts:push';
 
 export class LevelAlerts {
   constructor(app) {
@@ -32,7 +33,7 @@ export class LevelAlerts {
   get cfg() { const c = this.app.state.levelAlerts || {}; return { ...LA_DEFAULT, ...c, groups: { ...LA_DEFAULT.groups, ...(c.groups || {}) } }; }
   get push() { return storage.get(PUSH_KEY, {}) || {}; }
   set push(v) { storage.set(PUSH_KEY, v); }
-  get pushReady() { const p = this.push; return !!((p.ntfy && NTFY_RE.test(p.ntfy)) || p.discord || (p.tgToken && p.tgChat)); }
+  get pushReady() { return pushReady(this.push); }
 
   reset() { this.cands = []; this.last = null; this.seen = { big: 0, abs: 0, init: false }; }
 
@@ -136,9 +137,10 @@ export class LevelAlerts {
     this.notify(text, 'Level-Alarm');
   }
 
-  /** Meldung überall hin: Chart, Ton, System-Benachrichtigung, Handy (Discord / Telegram). */
+  /** Meldung überall hin: Chart, Ton, System-Benachrichtigung, Handy (Discord / Telegram), Alarm-Verlauf. */
   notify(text, title = 'Alarm', { push = true } = {}) {
     const a = this.app;
+    logAlarm({ k: title === 'Level-Alarm' ? 'l' : 's', b: a.state.base, x: text });
     a.ui.toast('🔔 ' + text, 'alert', 12000);
     a.alerts?.beep();
     try { navigator.vibrate?.([200, 100, 200]); } catch { /* egal */ }
@@ -154,25 +156,16 @@ export class LevelAlerts {
   /** Nur aufs Handy schicken (z. B. für gezeichnete Preis-Alarme), wenn Push eingerichtet und eingeschaltet ist. */
   pushText(text, { urgent = false } = {}) { if (this.cfg.push && this.pushReady) this.send('🔔 ' + text, { urgent }).catch(() => {}); }
 
-  /** An Discord (Webhook) und/oder Telegram (Bot) schicken. Antwort ist bei „no-cors“ nicht lesbar. */
-  async send(text, { urgent = false } = {}) {
-    const p = this.push, jobs = [];
-    if (p.ntfy && NTFY_RE.test(p.ntfy)) {
-      // ntfy: einfache Anfrage (Text + Angaben in der Adresse), Preis-Alarme mit höchster Priorität (lauter Ton auf dem Handy)
-      const q = new URLSearchParams({ title: urgent ? 'TQI Charts · Alarm' : 'TQI Charts', priority: urgent ? '5' : '4', tags: urgent ? 'rotating_light' : 'bell' });
-      jobs.push(fetch(`https://ntfy.sh/${encodeURIComponent(p.ntfy)}?${q}`, { method: 'POST', body: text.slice(0, 3500), mode: 'no-cors' }));
-    }
-    if (p.discord && DISCORD_RE.test(p.discord)) {
-      const fd = new FormData();
-      fd.append('content', text.slice(0, 1900));
-      jobs.push(fetch(p.discord, { method: 'POST', body: fd, mode: 'no-cors' }));
-    }
-    if (p.tgToken && TG_TOKEN_RE.test(p.tgToken) && p.tgChat) {
-      const body = new URLSearchParams({ chat_id: String(p.tgChat), text: text.slice(0, 3500), disable_web_page_preview: 'true' });
-      jobs.push(fetch(`https://api.telegram.org/bot${p.tgToken}/sendMessage`, { method: 'POST', body, mode: 'no-cors' }));
-    }
-    const r = await Promise.allSettled(jobs);
-    return { sent: jobs.length, failed: r.filter(x => x.status === 'rejected').length };
+  /**
+   * Aufs Handy schicken (ntfy, Discord, Telegram). Das Ergebnis des letzten Versands bleibt in lastPush stehen:
+   * { t, failed, errors } – die Alarm-Leiste zeigt damit, wenn eine Nachricht nicht rausging.
+   */
+  async send(text, opts = {}) {
+    const r = await sendPush(this.push, text, opts);
+    this.lastPush = { t: Date.now(), ...r };
+    try { localStorage.setItem('tqi-charts:push-last', JSON.stringify({ t: this.lastPush.t, failed: r.failed, errors: r.errors })); } catch { /* Speicher voll */ }
+    if (r.failed) console.warn('Handy-Nachricht', r.errors.join(' · '));
+    return r;
   }
 
   /** Telegram: Chat-ID aus den letzten Nachrichten an den Bot lesen (vorher dem Bot „/start“ schreiben). */
@@ -187,9 +180,5 @@ export class LevelAlerts {
     return String(chat.id);
   }
 }
-export const NTFY_RE = /^[A-Za-z0-9_-]{8,64}$/;
-/** Neues, schwer zu ratendes ntfy-Thema (jeder, der das Thema kennt, könnte mitlesen). */
-export const newNtfyTopic = () => 'tqi-' + Array.from(crypto.getRandomValues(new Uint8Array(12)), x => 'abcdefghijkmnpqrstuvwxyz23456789'[x % 32]).join('');
-export const DISCORD_RE = /^https:\/\/(?:ptb\.|canary\.)?discord(?:app)?\.com\/api\/webhooks\/\d+\/[\w-]+$/;
-export const TG_TOKEN_RE = /^\d{5,}:[\w-]{30,}$/;
+export { NTFY_RE, DISCORD_RE, TG_TOKEN_RE, newNtfyTopic };
 function fmtQ(x) { return x >= 100 ? Math.round(x).toLocaleString('de-DE') : x.toLocaleString('de-DE', { maximumFractionDigits: 2 }); }
