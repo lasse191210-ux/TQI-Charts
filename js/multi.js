@@ -192,6 +192,7 @@ export function linkSlot(app, slot) {
     const m = e.data;
     if (m.type === 'tqi-xhair') {
       remote = true;
+      app._tapCross = null;   // das Kreuz der anderen Zelle ersetzt ein hier angetipptes
       try {
         if (m.t == null || !app.bars.length) app.chart.clearCrosshairPosition();
         else {

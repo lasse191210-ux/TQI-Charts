@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.9', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.10', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -23,6 +23,9 @@ if (ATAS_INFO) {
 export const COIN_NAME = Object.fromEntries(COINS);
 
 /** Vorlagen: welche Indikatoren mit welchen Abweichungen von den Standardwerten. */
+/** Hellgrau der Vorlage „Footprint weiß“: hell, aber dunkel genug, dass weiße Zahlen darauf lesbar bleiben. */
+const FP_GREY = '#a3a6af';
+
 export const TEMPLATES = {
   nqt: {
     name: 'NQ-Template (wie Aleks Rosme)', theme: 'dark', look: { candles: 'sw', grid: false },
@@ -121,6 +124,15 @@ export const TEMPLATES = {
       { type: 'volume' },
     ],
   },
+  fpweiss: {
+    name: 'Footprint weiß (Delta + Tape)', theme: 'light', look: { candles: 'sw', grid: false, tape: { up: FP_GREY, dn: '#000000' } },
+    // fertige Ansicht: beim Auswählen auf 1 Min. (falls über 5 Min.), hineingezoomt; am PC das Tape daneben
+    zoom: { tf: '1m', maxTf: '5m', sp: 64, spMobile: 52 }, panel: 'tape',
+    desc: 'Weißer Chart mit Footprint: Delta je Preisstufe – positives Delta hellgrau, negatives schwarz, Zahlen weiß. Das Tape in denselben Farben (Käufe hellgrau, Verkäufe schwarz). Stellt beim Auswählen auf 1 Min. und zoomt hinein.',
+    list: [
+      { type: 'footprint', s: { mode: 'delta', fill: 'deltaSolid', posCol: FP_GREY, negCol: '#000000', askCol: FP_GREY, bidCol: '#000000', txtOwn: true, txtCol: '#ffffff', stacked: false, pocCol: '#5d606b', numSpacing: 48, hours: 6 } },
+    ],
+  },
   deepfp: {
     name: 'Orderflow · DeepCharts-Stil (wie Aleks)', theme: 'dark', look: { candles: 'sw', grid: false },
     desc: 'Aufbau wie bei Aleks Rosme in DeepCharts: Footprint Bid × Ask + Delta (Kauf türkis, Verkauf pink, Überhang eingefärbt) mit Statistik unten, Deep Effort Zones mit EMA 21 (grün = Weg des geringsten Widerstands nach oben, lila = nach unten), Big Trades, Speed of Tape als Histogramm und als Markierung, dazu die Options-Level (Call Resistance, Put Support, HVL, Tagesspanne, 0DTE – bei BTC/ETH von Deribit).',
@@ -193,7 +205,7 @@ export const DEFAULT_STATE = {
   magnet: false, drawLock: false, drawHide: false,
   tapeMin: 0, domStep: 0, legendOpen: true,
   myDefaults: {}, recentColors: [], countdown: true, symLabel: true,
-  chartCol: { up: 'auto', down: 'auto', borderUp: 'auto', borderDown: 'auto', wickUp: 'auto', wickDown: 'auto', borderVis: true, bg: 'auto', grid: 'auto', gridV: true, gridH: true, text: 'auto', crosshair: 'auto', crossStyle: 'large', border: 'auto', priceLine: true },
+  chartCol: { up: 'auto', down: 'auto', borderUp: 'auto', borderDown: 'auto', wickUp: 'auto', wickDown: 'auto', borderVis: true, bg: 'auto', grid: 'auto', gridV: true, gridH: true, text: 'auto', crosshair: 'auto', crossStyle: 'large', border: 'auto', priceLine: true, tapeUp: 'auto', tapeDn: 'auto' },
   trader: { env: 'demo', risk: 50, lev: 0, type: 'limit', fees: true, slip: 0.05, keepLines: false, lines: true },
   levelAlerts: null, toolPick: {},
 };

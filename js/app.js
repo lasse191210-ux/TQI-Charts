@@ -87,7 +87,7 @@ export class App {
         // Zelle im Coin-Orderflow: Design wie der große Chart statt des Designs der Vorlage
         if (ini.theme === 'light' || ini.theme === 'dark') this.state.theme = ini.theme;
         if (T.look?.candles) this.state.candles = T.look.candles;
-        if (T.look) this.state.chartCol = { ...(this.state.chartCol || {}), gridV: !!T.look.grid, gridH: !!T.look.grid };
+        if (T.look) this.state.chartCol = { ...(this.state.chartCol || {}), gridV: !!T.look.grid, gridH: !!T.look.grid, ...(T.look.tape ? { tapeUp: T.look.tape.up, tapeDn: T.look.tape.dn } : {}) };
         if (T.chart === 'line') this.state.chartType = 'line';
         this.state.lineCol = T.look?.line || null;
       }
@@ -476,6 +476,9 @@ export class App {
       localization: { locale: 'de-DE', timeFormatter: (t) => this.crossTime(t * 1000) },
       handleScale: { axisPressedMouseMove: { time: true, price: true } },
       kineticScroll: { touch: true, mouse: false },
+      // Handy: ein Finger verschiebt immer den Chart – langes Drücken greift nicht mehr das Fadenkreuz (es hing sonst am
+      // Finger und blieb bis zum nächsten Antippen hängen). Das Kreuz setzt jetzt das Antippen, siehe tapCross unten.
+      trackingMode: { longTap: false },
     });
     this.overlay = new OverlayPrimitive(this);
     this.makeMainSeries();
@@ -488,10 +491,68 @@ export class App {
     // TPO-Chart: Profil antippen → auswählen (zusammenfügen / teilen)
     this.chart.subscribeClick((p) => {
       if (!this.isTpo || !p || p.logical == null || !p.point) return;
+      if (this._ptrType === 'touch' && !this._cleanTap(p)) return;   // Handy: nicht nach dem Zoomen oder wenn das Chart-Menü aufging
       if (this.drawings && (this.drawings.tool !== 'cursor' || this.drawings.sel)) return;
       this.selectTpo(Math.round(p.logical));
     });
+    // Handy: Antippen setzt das Fadenkreuz an diese Stelle (zum Ablesen), dieselbe Stelle noch einmal = wieder weg.
+    // Ziehen verschiebt nur den Chart – das Kreuz bleibt stehen, statt wie früher am Finger zu hängen.
+    // Merker je Berührung: wo sie begann, ob ein zweiter Finger dazukam (Zoomen) oder das Chart-Menü aufging (langes Drücken, Android).
+    el.addEventListener('pointerdown', (e) => {
+      this._ptrType = e.pointerType;
+      if (e.pointerType !== 'touch') { this._touch = null; return; }
+      if (e.isPrimary || !this._touch) this._touch = { x: e.clientX, y: e.clientY, multi: false, menu: false };
+      else this._touch.multi = true;
+    }, true);
+    el.addEventListener('contextmenu', () => { if (this._touch) this._touch.menu = true; }, true);
+    el.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && this._tapCross) this._tapCross = null; }, true);   // Maus übernimmt das Kreuz
+    const tapCross = (p) => {
+      if (!this._cleanTap(p) || !p.point || p.logical == null || !this.series || !this.bars.length) return;
+      if (this.drawings && (this.drawings.tool !== 'cursor' || this.drawings.sel)) return;   // beim Zeichnen führt die Zeichen-Ebene das Kreuz; eine angetippte Zeichnung wird nur ausgewählt
+      const pane = p.paneIndex || 0;
+      const last = this._tapCross;
+      if (last && last.pane === pane && Math.hypot(last.x - p.point.x, last.y - p.point.y) < 22) { this.clearTapCross(); return; }
+      // Preis an der angetippten Höhe: im Chart-Feld über die Kerzen, in einem Indikator-Feld über dessen Reihe an der rechten Skala
+      let ser = null, price = null;
+      for (const s of this._paneSeries(pane)) {
+        let v = null;
+        try { v = s.coordinateToPrice(p.point.y); } catch { /* egal */ }
+        if (v != null && Number.isFinite(v)) { ser = s; price = v; break; }
+      }
+      if (!ser) return;
+      const i = Math.max(0, Math.min(this.bars.length - 1, Math.round(p.logical)));
+      try { this.chart.setCrosshairPosition(price, this.bars[i].t / 1000, ser); } catch { return; }
+      this._tapCross = { x: p.point.x, y: p.point.y, pane };
+      this.crossIdx = i;
+      this.ui.updateLegend();
+    };
+    this.chart.subscribeClick(tapCross);
+    this.chart.subscribeDblClick(tapCross);   // zweimal schnell auf das Kreuz getippt zählt als Doppeltipp: auch dann ausblenden
     new ResizeObserver(() => this.ui.placePaneLegends()).observe(el);
+  }
+  /** Handy: war das wirklich ein Antippen? Nicht nach dem Zoomen mit zwei Fingern, nicht wenn das Chart-Menü aufging (langes
+   *  Drücken, Android) und nicht, wenn der Finger gewandert ist. */
+  _cleanTap(p) {
+    const t = this._touch, ev = p && p.sourceEvent;
+    if (this._ptrType !== 'touch' || !t || t.multi || t.menu) return false;
+    return !ev || !Number.isFinite(ev.clientX) || Math.hypot(ev.clientX - t.x, ev.clientY - t.y) < 14;
+  }
+  /** Reihen eines Chart-Felds, an denen sich die Höhe in einen Wert umrechnen lässt: im Kerzen-Feld die Kerzen, sonst zuerst
+   *  die Reihen an der rechten Skala (an ihr richtet die Chart-Bibliothek die waagerechte Linie des Kreuzes aus). */
+  _paneSeries(pane) {
+    let list = [];
+    try { list = this.chart.panes()[pane]?.getSeries() || []; } catch { /* egal */ }
+    if (list.includes(this.series)) return [this.series];
+    const right = (s) => { try { return (s.options().priceScaleId || 'right') === 'right'; } catch { return false; } };
+    return [...list.filter(right), ...list.filter(s => !right(s))];
+  }
+  /** Handy: das angetippte Fadenkreuz wieder ausblenden. */
+  clearTapCross() {
+    if (!this._tapCross) return;
+    this._tapCross = null;
+    try { this.chart.clearCrosshairPosition(); } catch { /* egal */ }
+    this.crossIdx = null;
+    this.ui.updateLegend();
   }
 
   crossTime(t) {
@@ -554,6 +615,7 @@ export class App {
   applyTheme() {
     const th = this.theme;
     document.documentElement.dataset.theme = this.state.theme;
+    U.applyTapeVars(U.tapeColors(this.state));
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', th.dark ? '#141413' : '#ffffff');
     this.chart.applyOptions({
       layout: { background: { type: 'solid', color: th.bg }, textColor: th.text, panes: { separatorColor: th.border } },
@@ -625,6 +687,7 @@ export class App {
     this.alerts?.reset();
     this.lvAlerts?.reset();
     this.tpoSel = null; this.crossIdx = null;
+    if (this._tapCross) { this._tapCross = null; try { this.chart.clearCrosshairPosition(); } catch { /* egal */ } }
     this.trader?.onSymbol();
     for (const uid of [...this.panes.keys()]) this.removePane(uid);
     if (this.chartStoreOff) this.chartStoreOff();
@@ -1514,7 +1577,7 @@ export class App {
   }
 
   /** Vorlage wechseln. Der Stand der bisherigen Vorlage wird gemerkt und beim Zurückwechseln wiederhergestellt. */
-  applyTemplate(key) {
+  applyTemplate(key, { user: picked = false } = {}) {
     const st = this.state;
     st.tplState ||= {};
     const prev = st.template;
@@ -1539,17 +1602,47 @@ export class App {
     else if (st.chartType === 'line') this.series?.applyOptions({ color: st.lineCol || '#2962ff', lineWidth: st.lineCol ? 1.5 : 2 });
     // Vorlagen mit eigenem Aussehen (Übersichtlich hell / dunkel): Design, Kerzen schwarz/weiß, ohne Gitter
     const T = TEMPLATES[key];
+    // Tape-Farben gehören zu der Vorlage, die sie mitbringt („Footprint weiß“): beim Wechsel in eine Vorlage ohne eigene
+    // Tape-Farben gilt wieder das Design – außer du hast sie inzwischen selbst geändert
+    const pt = TEMPLATES[prev]?.look?.tape;
+    if (pt && !T?.look?.tape && st.chartCol?.tapeUp === pt.up && st.chartCol?.tapeDn === pt.dn) {
+      st.chartCol = { ...st.chartCol, tapeUp: 'auto', tapeDn: 'auto' };
+      this._save();
+      U.applyTapeVars(null);
+    }
     if (T?.theme || T?.look) {
       if (T.theme) st.theme = T.theme;
       if (T.look) {
         st.candles = T.look.candles || st.candles;
-        const auto = { up: 'auto', down: 'auto', borderUp: 'auto', borderDown: 'auto', wickUp: 'auto', wickDown: 'auto', bg: 'auto', grid: 'auto', text: 'auto', crosshair: 'auto', border: 'auto' };
-        st.chartCol = { ...st.chartCol, ...auto, borderVis: true, gridV: !!T.look.grid, gridH: !!T.look.grid };
+        const auto = { up: 'auto', down: 'auto', borderUp: 'auto', borderDown: 'auto', wickUp: 'auto', wickDown: 'auto', bg: 'auto', grid: 'auto', text: 'auto', crosshair: 'auto', border: 'auto', tapeUp: 'auto', tapeDn: 'auto' };
+        st.chartCol = { ...st.chartCol, ...auto, borderVis: true, gridV: !!T.look.grid, gridH: !!T.look.grid, ...(T.look.tape ? { tapeUp: T.look.tape.up, tapeDn: T.look.tape.dn } : {}) };
       }
       this._save();
       this.applyTheme();
       this.ui.renderAll();
     }
+    // in der Liste ausgewählt: Vorlagen mit fertiger Ansicht stellen Zeiteinheit, Zoom und Tape gleich mit ein
+    if (picked && T) this._templateView(T);
+  }
+  /** Fertige Ansicht einer Vorlage (z. B. „Footprint weiß“): passende Zeiteinheit, hineinzoomen, am PC das Tape daneben. */
+  _templateView(T) {
+    const st = this.state;
+    if (T.panel && !this.ui.mobile && !APP.embed && !(st.rightOpen && st.rightPanel === T.panel)) {
+      st.rightOpen = true; st.rightPanel = T.panel;
+      this._save();
+      this.ui.renderAll();
+    }
+    const z = T.zoom;
+    if (!z || this.isTpo) return;
+    if (z.tf && U.tfMs(st.tf) > U.tfMs(z.maxTf || z.tf)) { this.setTf(z.tf); return; }   // nach dem Laden zoomt applySpacing hinein
+    const ts = this.chart.timeScale(), zz = this._tplZoom();
+    if (zz && (ts.options().barSpacing || 0) < zz.barSpacing) { ts.applyOptions(zz); ts.scrollToRealTime(); }
+  }
+  /** Zoom einer Vorlage mit fertiger Ansicht (Kerzenabstand, Platz rechts) – am Handy schmaler, damit mehr Kerzen ins Bild passen. */
+  _tplZoom() {
+    const z = TEMPLATES[this.state.template]?.zoom;
+    if (!z || this.isTpo || U.tfMs(this.state.tf) > U.tfMs(z.maxTf || '1h')) return null;
+    return this.ui.mobile ? { barSpacing: z.spMobile || z.sp, rightOffset: 1 } : { barSpacing: z.sp, rightOffset: 4 };
   }
   /** Aktuelle Indikatoren als eigene Vorlage sichern (oder eine eigene Vorlage überschreiben). */
   saveUserTemplate(name, id = null) {
@@ -1850,6 +1943,8 @@ export class App {
         requestAnimationFrame(() => ts.setVisibleLogicalRange({ from: start - (this.ui.mobile ? 1.5 : perDay + 1), to: start + perDay + 1.5 }));
       }
     } else if (APP.init?.sp > 0) ts.applyOptions({ barSpacing: Math.min(200, APP.init.sp), rightOffset: 4 });   // Footprint-Zelle: hineingezoomt starten
+    // Vorlage mit fertiger Ansicht („Footprint weiß“): auch nach Coin- oder Zeiteinheit-Wechsel hineingezoomt, sonst wäre der Footprint weg
+    else if (this._tplZoom()) ts.applyOptions(this._tplZoom());
     else ts.applyOptions({ barSpacing: 7, rightOffset: 12 });
   }
   setTheme(theme) { this.state.theme = theme; this._save(); this.applyTheme(); this.ui.renderAll(); }

@@ -2219,7 +2219,7 @@ const footprintInd = {
   schema: [
     { sec: '1 · Darstellung' },
     { k: 'mode', label: 'Anzeige', t: 'select', opts: [['bidask', 'Bid × Ask (wie ATAS BidAsk)'], ['bidaskDelta', 'Bid × Ask + Delta je Stufe'], ['profile', 'Bid × Ask mit Volumen-Balken (wie ATAS Cluster)'], ['delta', 'Delta je Preisstufe'], ['deltaProfile', 'Delta-Profil (Balken links − / rechts +)'], ['volume', 'Volumen je Preisstufe']] },
-    { k: 'fill', label: 'Zellen einfärben nach', t: 'select', opts: [['auto', 'automatisch (passend zur Anzeige)'], ['delta', 'Delta der Stufe'], ['dominance', 'Kauf/Verkauf-Überhang in %'], ['volume', 'Volumen (grau)'], ['volumeBar', 'Volumen als Balken (grau)'], ['profile', 'Volumen-Balken, Farbe nach Überhang'], ['none', 'gar nicht']] },
+    { k: 'fill', label: 'Zellen einfärben nach', t: 'select', opts: [['auto', 'automatisch (passend zur Anzeige)'], ['delta', 'Delta der Stufe'], ['deltaSolid', 'Delta der Stufe, volle Farbe (ohne Abstufung)'], ['dominance', 'Kauf/Verkauf-Überhang in %'], ['volume', 'Volumen (grau)'], ['volumeBar', 'Volumen als Balken (grau)'], ['profile', 'Volumen-Balken, Farbe nach Überhang'], ['none', 'gar nicht']] },
     { k: 'row', label: 'Preisstufe (0 = automatisch nach Zoom)', t: 'num', min: 0, max: 100000, step: 0.01 },
     { k: 'width', label: 'Breite der Kerze (% des Abstands)', t: 'int', min: 40, max: 100 },
     { k: 'candle', label: 'Schmale Kerze links (Docht + Körper)', t: 'bool' },

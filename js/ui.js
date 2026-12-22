@@ -1931,7 +1931,7 @@ export class UI {
         return;
       }
       const it = e.target.closest('[data-tpl]');
-      if (it) { done(); a.applyTemplate(it.dataset.tpl); this.toast('Vorlage: ' + a.templateName(it.dataset.tpl), 'info', 2000); }
+      if (it) { done(); a.applyTemplate(it.dataset.tpl, { user: true }); this.toast('Vorlage: ' + a.templateName(it.dataset.tpl), 'info', 2000); }
     };
     return box;
   }
@@ -1962,6 +1962,9 @@ export class UI {
       { k: 'priceLine', label: 'Linie am letzten Preis', t: 'bool' },
       { k: 'countdown', label: 'Countdown bis Kerzenschluss', t: 'bool' },
       { k: 'symLabel', label: 'Symbolname am Preis', t: 'bool' },
+      { sec: 'Tape (Trades)' },
+      { k: 'tapeUp', label: 'Käufe', t: 'color', auto: true },
+      { k: 'tapeDn', label: 'Verkäufe', t: 'color', auto: true },
       { sec: 'Oberfläche' },
       { k: 'tabsOn', label: 'Coin-Tabs über dem Chart (wie Browser-Tabs)', t: 'bool' },
       { k: 'fpAuto', label: 'Footprint beim Reinzoomen zeigen (wie ATAS)', t: 'bool' },
@@ -1980,7 +1983,7 @@ export class UI {
       // „auto“ abgewählt: mit der Farbe weitermachen, die gerade zu sehen ist
       const th = a.theme;
       for (const f of schema) if (f.t === 'color' && cur[f.k] === '#888888') {
-        const v = ['up', 'down', 'borderUp', 'borderDown', 'wickUp', 'wickDown'].includes(f.k) ? th.candles[f.k] : th[f.k];
+        const v = ['up', 'down', 'borderUp', 'borderDown', 'wickUp', 'wickDown'].includes(f.k) ? th.candles[f.k] : f.k === 'tapeUp' ? (th.dark ? '#26a69a' : '#089981') : f.k === 'tapeDn' ? (th.dark ? '#ef5350' : '#f23645') : th[f.k];
         if (typeof v === 'string' && v.startsWith('#')) cur[f.k] = v;
       }
       const { countdown, symLabel, tabsOn, fpAuto, ...col } = cur;

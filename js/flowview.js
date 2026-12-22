@@ -2,7 +2,7 @@
 // ATAS Smart Tape: Marktorders mit gleicher Zeit und Seite = eine Order), rechts das Orderbuch – live von der Börse.
 // Das Feld folgt dem Coin des großen Charts (Nachricht „tqi-sym“ vom Layout). Nur anzeigen, hier wird nie gehandelt.
 import { MARKETS } from './exchanges.js';
-import { storage, fmtPrice, fmtCompact, fmtTime, localTz, niceStep, nf, escapeHtml as esc } from './util.js';
+import { storage, fmtPrice, fmtCompact, fmtTime, localTz, niceStep, nf, escapeHtml as esc, tapeColors, applyTapeVars } from './util.js';
 import { coinBadge } from './icons.js';
 
 const KEY = 'tqi-charts:flow';
@@ -11,7 +11,18 @@ const MAX_ROWS = 400;
 export function hostFlow(root, init = {}) {
   document.body.classList.add('flow-host');
   const main = storage.get('tqi-charts:v1', {}) || {};
-  document.documentElement.dataset.theme = (main.theme || 'dark') === 'light' ? 'light' : 'dark';
+  // Design und Tape-Farben wie der Haupt-Chart. Im Layout „Coin-Orderflow“ gilt die Footprint-Zelle (Speicher 8), sobald sie
+  // eigene Tape-Farben hat (Vorlage „Footprint weiß“): Tape und Footprint gehören dort zusammen.
+  const embedded = window.parent !== window;
+  const look = () => {
+    const m = storage.get('tqi-charts:v1', {}) || {};
+    const fp = embedded ? storage.get('tqi-charts:v1:s8', null) : null;
+    const src = fp && tapeColors(fp) ? fp : m;
+    document.documentElement.dataset.theme = (src.theme || 'dark') === 'light' ? 'light' : 'dark';
+    applyTapeVars(tapeColors(src));
+  };
+  look();
+  window.addEventListener('storage', (e) => { if (!e.key || e.key === 'tqi-charts:v1' || e.key === 'tqi-charts:v1:s8') look(); });
   const cfg = { min: 0, step: 0, show: 'both', ...(storage.get(KEY, {}) || {}) };
   const save = () => storage.set(KEY, cfg);
   const tz = localTz();

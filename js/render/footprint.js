@@ -47,7 +47,8 @@ export function drawFootprint(ctx, fp, g) {
   const posCol = o.posCol || askCol, negCol = o.negCol || bidCol;
   const imbBuy = o.imbBuyCol || askCol, imbSell = o.imbSellCol || bidCol;
   const imbStyle = o.imbStyle || 'text';
-  const txt = o.txtOwn && o.txtCol ? o.txtCol : g.dark ? '#d1d4dc' : '#131722';
+  const txtBase = g.dark ? '#d1d4dc' : '#131722';
+  const txt = o.txtOwn && o.txtCol ? o.txtCol : txtBase;
   const muted = g.dark ? 'rgba(209,212,220,.35)' : 'rgba(19,23,34,.3)';
   const fill = !o.fill || o.fill === 'auto' ? ({ delta: 'delta', deltaProfile: 'none', volume: 'volume', profile: 'profile', bidaskDelta: 'none' }[mode] || 'none') : o.fill;
   const hideZero = !!o.hideZero, deltaHi = +o.deltaHi || 0;
@@ -162,6 +163,10 @@ export function drawFootprint(ctx, fp, g) {
         const a = maxD > 0 ? Math.min(1, Math.abs(d) / maxD) : 0;
         ctx.fillStyle = d >= 0 ? hexA(posCol, 0.08 + a * 0.5) : hexA(negCol, 0.08 + a * 0.5);
         ctx.fillRect(cellL, cy, cellW, ch);
+      } else if (fill === 'deltaSolid') {
+        // volle Farbe je Vorzeichen, ohne Abstufung (z. B. hellgrau / schwarz mit weißen Zahlen); Stufen ohne Handel bleiben leer
+        ctx.fillStyle = v > 0 ? (d >= 0 ? posCol : negCol) : (g.dark ? 'rgba(209,212,220,.025)' : 'rgba(19,23,34,.025)');
+        ctx.fillRect(cellL, cy, cellW, ch);
       } else if (fill === 'dominance') {
         const dom = v > 0 ? d / v : 0;
         ctx.fillStyle = hexA(dom >= 0 ? posCol : negCol, 0.06 + 0.5 * Math.min(1, Math.abs(dom)));
@@ -203,10 +208,13 @@ export function drawFootprint(ctx, fp, g) {
       }
       const ym = (yt + yb) / 2;
       const hiD = deltaHi > 0 && Math.abs(d) >= deltaHi;
+      // vollfarbige Zelle: eigene Textfarbe, sonst hell auf dunkel / dunkel auf hell – nie in der Zellfarbe
+      const solid = fill === 'deltaSolid';
+      const cellTxt = solid ? (v > 0 ? (o.txtOwn && o.txtCol ? o.txtCol : onColor(d >= 0 ? posCol : negCol)) : txtBase) : txt;
       if (mode === 'delta' || mode === 'deltaProfile') {
         if (hideZero && d === 0) continue;
         ctx.font = `${hiD ? 800 : 600} ${px(fsz)}px ${FONT}`;
-        ctx.fillStyle = hiD ? (d >= 0 ? posCol : negCol) : txt;
+        ctx.fillStyle = solid ? cellTxt : hiD ? (d >= 0 ? posCol : negCol) : txt;
         if (mode === 'deltaProfile') {
           // Zahl auf der freien Seite neben dem Balken
           ctx.textAlign = d >= 0 ? 'right' : 'left';
@@ -215,7 +223,7 @@ export function drawFootprint(ctx, fp, g) {
       } else if (mode === 'volume') {
         if (hideZero && v === 0) continue;
         ctx.font = `${px(fsz)}px ${FONT}`;
-        ctx.textAlign = 'center'; ctx.fillStyle = txt;
+        ctx.textAlign = 'center'; ctx.fillStyle = cellTxt;
         ctx.fillText(fmtV(v, dd), cellL + cellW / 2, ym);
       } else {
         // Bid × Ask (optional mit Delta rechts)
@@ -224,11 +232,11 @@ export function drawFootprint(ctx, fp, g) {
         const boldB = bidImb.has(k) && imbStyle !== 'cell', boldA = askImb.has(k) && imbStyle !== 'cell';
         ctx.textAlign = 'right';
         ctx.font = `${boldB ? 700 : 400} ${px(fsz)}px ${FONT}`;
-        ctx.fillStyle = boldB ? imbSell : txt;
+        ctx.fillStyle = boldB ? imbSell : cellTxt;
         if (!(hideZero && c[0] === 0)) ctx.fillText(fmtV(c[0], dd), mid - 4 * g.hr, ym);
         ctx.textAlign = 'left';
         ctx.font = `${boldA ? 700 : 400} ${px(fsz)}px ${FONT}`;
-        ctx.fillStyle = boldA ? imbBuy : txt;
+        ctx.fillStyle = boldA ? imbBuy : cellTxt;
         if (!(hideZero && c[1] === 0)) ctx.fillText(fmtV(c[1], dd), mid + 4 * g.hr, ym);
         if (fill !== 'profile') {
           ctx.fillStyle = muted; ctx.textAlign = 'center';
@@ -238,7 +246,7 @@ export function drawFootprint(ctx, fp, g) {
         if (wD > 0 && !(hideZero && d === 0)) {
           ctx.textAlign = 'right';
           ctx.font = `${hiD ? 800 : 600} ${px(fsz)}px ${FONT}`;
-          ctx.fillStyle = d >= 0 ? posCol : negCol;
+          ctx.fillStyle = solid ? cellTxt : d >= 0 ? posCol : negCol;
           ctx.fillText(fmtS(d, dd), xr - 4 * g.hr, ym);
         }
       }
@@ -332,6 +340,14 @@ function drawStatTable(ctx, cols, rows, g, { fs, posCol, negCol, txt }) {
     ctx.fillStyle = g.dark ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)';
     ctx.fillRect(0, y + rh - g.vr, g.W, g.vr);
   });
+}
+
+/** Lesbare Schrift auf einer vollfarbigen Zelle: dunkel auf hellen, weiß auf dunklen Farben. */
+function onColor(hex) {
+  const m = /^#?([0-9a-f]{6})/i.exec(hex || '');
+  if (!m) return '#ffffff';
+  const n = parseInt(m[1], 16);
+  return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 > 0.62 ? '#131722' : '#ffffff';
 }
 
 function hexA(hex, a) {

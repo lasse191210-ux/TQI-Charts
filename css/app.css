@@ -211,7 +211,13 @@ body.right-closed .right { display: none; }
 .tp-row span:first-child { color: var(--muted); }
 .tp-row.mid { font-weight: 600; }
 .tp-row.big { font-weight: 700; }
+/* Tape-Farben: Einstellungen → Chart → Tape (Variablen --tp-up / --tp-dn), sonst die Farben des Designs */
+.tp-row.up { color: var(--tp-up, var(--up)); } .tp-row.dn { color: var(--tp-dn, var(--dn)); }
 .tp-row.big.up { background: rgba(38, 166, 154, .16); } .tp-row.big.dn { background: rgba(239, 83, 80, .16); }
+@supports (background: color-mix(in srgb, red 16%, transparent)) {
+  .tp-row.big.up { background: color-mix(in srgb, var(--tp-up, var(--up)) 16%, transparent); }
+  .tp-row.big.dn { background: color-mix(in srgb, var(--tp-dn, var(--dn)) 16%, transparent); }
+}
 .tp-row.liq { background: rgba(240, 169, 59, .14); font-weight: 600; }
 .dom { font-size: 12px; }
 .dm-row { position: relative; display: grid; grid-template-columns: 1.1fr 1fr .9fr; gap: 6px; padding: 0 12px; height: 21px; align-items: center; }
@@ -659,7 +665,7 @@ body.embed .topbar { gap: 2px; }
 .at-row.last .c-p { background: #f0b90b; color: #131722; font-weight: 700; }
 .tp-row.at-tp, .tp-head.at-tp { grid-template-columns: 1.25fr 1.4fr .65fr; }
 .tp-row.at-tp small { color: var(--muted); margin-left: 2px; font-size: 10.5px; }
-.tp-row.at-tp.up span:not(:first-child) { color: var(--up); } .tp-row.at-tp.dn span:not(:first-child) { color: var(--dn); }
+.tp-row.at-tp.up span:not(:first-child) { color: var(--tp-up, var(--up)); } .tp-row.at-tp.dn span:not(:first-child) { color: var(--tp-dn, var(--dn)); }
 .at-news, .at-acct { font-size: 12px; }
 .an-sec { padding: 9px 12px 4px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-top: 1px solid var(--border); margin-top: 4px; }
 .an-sec:first-child { border-top: 0; margin-top: 0; }
@@ -823,8 +829,8 @@ body.flow-host .app { display: block; height: 100vh; height: 100dvh; }
 .fv-bar { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); flex: none; font-size: 12px; white-space: nowrap; overflow: hidden; }
 .fv-bar > b, .fv-bar > .mini { flex: none; }
 #fvRate { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; }
-.fv-flow { width: 44px; height: 6px; border-radius: 3px; background: var(--dn); overflow: hidden; flex: none; }
-.fv-flow i { display: block; height: 100%; background: var(--up); transition: width .25s; }
+.fv-flow { width: 44px; height: 6px; border-radius: 3px; background: var(--tp-dn, var(--dn)); overflow: hidden; flex: none; }
+.fv-flow i { display: block; height: 100%; background: var(--tp-up, var(--up)); transition: width .25s; }
 .fv-flow.empty { background: var(--border); } .fv-flow.empty i { background: transparent; }
 .fv-scroll { flex: 1; min-height: 0; overflow-y: auto; }
 .fv .mini input[type=number] { width: 58px; }

@@ -413,6 +413,17 @@ export function splitColor(c) {
   if (!m) return { hex: '#888888', a: 1 };
   return { hex: '#' + m[1].toLowerCase(), a: m[2] ? parseInt(m[2], 16) / 255 : 1 };
 }
+/** Tape-Farben aus den Chart-Einstellungen (Tape: Kauf / Verkauf). null = wie das Design (grün / rot). */
+export function tapeColors(st) {
+  const c = (st && st.chartCol) || {};
+  const ok = (v) => typeof v === 'string' && v && v !== 'auto';
+  if (!ok(c.tapeUp) && !ok(c.tapeDn)) return null;
+  return { up: ok(c.tapeUp) ? cssColor(c.tapeUp) : null, dn: ok(c.tapeDn) ? cssColor(c.tapeDn) : null };
+}
+/** Tape-Farben als CSS-Variablen setzen (Seitenleiste, Handy-Fenster, Orderflow-Feld); ohne Farbe gilt wieder das Design. */
+export function applyTapeVars(col, root = document.documentElement) {
+  for (const [k, v] of [['--tp-up', col?.up], ['--tp-dn', col?.dn]]) { if (v) root.style.setProperty(k, v); else root.style.removeProperty(k); }
+}
 export function joinColor(hex, a) { return a >= 0.995 ? hex : hex + Math.round(Math.max(0, a) * 255).toString(16).padStart(2, '0'); }
 
 /** Deckende Mischung: Farbe a mit Deckkraft über Hintergrund bg. */

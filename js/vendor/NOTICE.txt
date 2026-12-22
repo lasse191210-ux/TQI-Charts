@@ -1,4 +1,12 @@
 TradingView Lightweight Charts™
 Copyright (c) 2026 TradingView, Inc. https://www.tradingview.com/
 Licensed under the Apache License, Version 2.0 (siehe LICENSE-lightweight-charts.txt).
-Die Datei lightweight-charts.esm.js ist die unveränderte Standalone-ESM-Version 5.3.0 aus dem npm-Paket "lightweight-charts".
+Die Datei lightweight-charts.esm.js ist die Standalone-ESM-Version 5.3.0 aus dem npm-Paket "lightweight-charts"
+mit drei kleinen Änderungen für TQI Charts (22.12.2026), alle nur an der Touch-Bedienung:
+1. Die Methode für langes Drücken (longTapEvent des Chart-Felds) prüft zuerst die neue Option trackingMode.longTap.
+   Steht sie auf false, startet langes Drücken am Handy nicht mehr den Fadenkreuz-Modus – ein Finger verschiebt dann
+   immer den Chart.
+2. In diesem Fall zählt langes Drücken ohne Bewegung beim Loslassen als Antippen (tapEvent), statt gar nichts zu melden.
+3. Ein zweites Antippen innerhalb einer halben Sekunde, aber an einer anderen Stelle (mehr als 30 Pixel entfernt), wird
+   als Antippen gemeldet; vorher wurde es verschluckt (weder Antippen noch Doppeltipp).
+Alles andere ist unverändert.
