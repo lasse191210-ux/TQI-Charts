@@ -921,7 +921,14 @@ body.flow-host .app { display: block; height: 100vh; height: 100dvh; }
 .wv-al.head { border-top: 0; color: var(--muted); font-size: 11.5px; }
 .wv-al.head b { font-weight: 500; }
 .wv-al .up { color: var(--up); } .wv-al .down { color: var(--dn); }
-.wv-d { text-align: right; } .wv-d.warn { color: #c2410c; font-weight: 600; }
+.wv-d { text-align: right; }
+.wv-dev { font-style: normal; font-size: 11px; padding: 1px 6px; border-radius: 9px; background: var(--hover); color: var(--text); }
+.rw-devs { margin-top: 10px; display: grid; gap: 4px; }
+.rw-dev { display: flex; align-items: center; gap: 10px; padding: 4px 0; border-top: 1px solid var(--border); }
+.rw-dev .muted { flex: 1; min-width: 0; }
+.rw-join { display: flex; gap: 8px; margin: 8px 0 4px; }
+.rw-join input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--border2); border-radius: 6px; background: var(--bg); color: var(--text); font: inherit; }
+.ap-frow { cursor: pointer; } .wv-d.warn { color: #c2410c; font-weight: 600; }
 .wv-log { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 10px; padding: 4px 0; font-size: 12.5px; line-height: 1.4; }
 .wv-log.fire span:last-child { font-weight: 600; }
 .wv-log.err span:last-child { color: var(--dn); }

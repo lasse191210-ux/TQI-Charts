@@ -83,6 +83,16 @@ export class AlertWatch {
   refresh() {
     if (!this.lead) return;
     this.items = allAlerts();
+    // Alarme der anderen verbundenen Geräte (Handy, PC) mit prüfen – ohne die, die es hier auch gibt
+    const foreign = this.app.remoteWatch?.foreignAlerts?.();
+    if (foreign && foreign.size) {
+      const have = new Set();
+      for (const l of this.items.values()) for (const o of l) have.add(o.id);
+      for (const [base, list] of foreign) {
+        const add = list.filter(o => !have.has(o.id));
+        if (add.length) this.items.set(base, [...(this.items.get(base) || []), ...add]);
+      }
+    }
     const crypto = [], loc = ATAS_INFO && Object.values(MARKETS).find(m => m.local);
     let localBase = null;
     for (const b of this.items.keys()) {
@@ -124,6 +134,8 @@ export class AlertWatch {
     this.items.set(it.base, list.filter(x => x !== it));
     if (!claimOnce('alert|' + it.id, 30000)) return; // schon von einem Chart / einem anderen Fenster gemeldet
     const t = Date.now();
+    // Alarm eines anderen Geräts: hier klingeln; Handy-Nachricht und Meldung an die anderen regelt der Abgleich
+    if (it.foreign) { this.app.remoteWatch?.foreignFired(it, up, price, t); return; }
     markFired(it.id, it.keys, t);
     // eigener Chart zeigt denselben Alarm: dort auch als ausgelöst markieren
     const own = this.app.drawings?.items?.find(x => x.id === it.id);

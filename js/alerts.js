@@ -62,10 +62,23 @@ export class Alerts {
     const full = txt + ` (Kurs ${fmtPrice(price, dec)})`;
     logAlarm({ k: 'p', b: base, x: full, id });
     a.ui.toast('🔔 Alarm: ' + full, 'alert', 12000);
-    // Alarme ohne PC: hat der Wächter auf dem VPS schon gemeldet, keine zweite Handy-Nachricht; sonst dem Wächter Bescheid geben
+    // Alarme auf allen Geräten: hat ein anderes Gerät oder der Wächter schon gemeldet, keine zweite Handy-Nachricht;
+    // sonst aufs Handy schicken und den anderen Bescheid geben (mit dem Ergebnis: ging die Handy-Nachricht raus?)
     const viaVps = !!id && !!a.remoteWatch?.firedRemotely(id);
-    if (push !== false && !viaVps) a.lvAlerts?.pushText('Alarm: ' + full, { urgent: true });
-    if (id && !viaVps) a.remoteWatch?.onLocalFire({ id, base });
+    const la = a.lvAlerts;
+    const sent = push !== false && !viaVps && la?.cfg.push && la.pushReady ? la.send('🔔 Alarm: ' + full, { urgent: true }).catch(() => null) : null;
+    if (id && !viaVps && a.remoteWatch?.on) {
+      Promise.resolve(sent).then((r) => {
+        // ps = 1: Nachricht ist raus – oder bewusst abgeschaltet; ps = 0: nicht eingerichtet oder fehlgeschlagen (dann schickt der Wächter)
+        const ps = sent ? (r && r.sent > r.failed ? 1 : 0) : (la?.pushReady ? 1 : 0);
+        a.remoteWatch.onLocalFire({ id, base, level, up, price, note, ps });
+      });
+    }
+    this.ring(full, { id, base, level });
+  }
+
+  /** Klingeln ohne Handy-Nachricht: Wecker bzw. Ton und Vibration, System-Benachrichtigung. */
+  ring(full, { id, base, level } = {}) {
     const bell = bellCfg().bell;
     if (bell) {
       // im Mehrfach-Layout klingelt das Hauptfenster (dort ist der Ton sicher freigeschaltet)

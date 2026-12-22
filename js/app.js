@@ -357,6 +357,8 @@ export class App {
     };
     tplFromHash();
     window.addEventListener('hashchange', tplFromHash);
+    // Gerät verbinden per Link vom QR-Code (#w=TQIJ1.…) – nur im Hauptfenster
+    if (!APP.embed) { this.ui.checkJoinLink(); window.addEventListener('hashchange', () => this.ui.checkJoinLink()); }
     setInterval(() => this.refreshExt(false), 60000);
     setInterval(() => { this.ui.tickClock(); this.ui.checkPaneLayout(); }, 1000);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.onWake(); });

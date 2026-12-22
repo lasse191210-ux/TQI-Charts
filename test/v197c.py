@@ -72,7 +72,7 @@ def main():
         pc.evaluate(f"(() => {{ const it = tqi.drawings.addAt('alert', {up}); it.cond = 'up'; it.note = 'Ausbruch'; tqi.drawings._changed(); tqi.ui.addAlertFor('HYPE', 60, 'pW VAL'); tqi.ui.addAlertFor('ETH', 4000, ''); }})()")
         pc.wait_for_timeout(600)
         ids = pc.evaluate("Object.fromEntries(['BTC', 'HYPE', 'ETH'].map(b => [b, JSON.parse(localStorage.getItem('tqi-charts:draw:' + b)).find(x => x.type === 'alert').id]))")
-        need(pc.evaluate("tqi.remoteWatch.status().state") == 'off' and 'einrichten' in pc.evaluate("document.querySelector('#apRemote').textContent"), 'Am Anfang nicht „aus“')
+        need(pc.evaluate("tqi.remoteWatch.status().state") == 'off' and 'Geräte verbinden' in pc.evaluate("document.querySelector('#apRemote').textContent"), 'Am Anfang nicht „aus“')
         # ---------- einschalten (Dialog)
         pc.click('#apRemote'); pc.wait_for_timeout(400)
         pc.screenshot(path=os.path.join(OUT, 'v197c2_01_dialog_aus.png'))
@@ -185,10 +185,15 @@ def main():
         # Abgleich fragt nach Zeit (nie nach einer Kennung, die verfallen sein könnte) und beim ersten Mal nach „12h“
         R['abfragen'] = [POLLS[0], all(x == '12h' or x.isdigit() for x in POLLS), len(POLLS)]
         need(POLLS[0] == '12h' and R['abfragen'][1] and any(x.isdigit() for x in POLLS), 'Abgleich fragt nicht nach Zeit: ' + str(POLLS[:6]))
-        # ausschalten: nichts geht mehr raus
+        # ausschalten: als Letztes geht eine leere Liste raus (der Wächter prüft die Alarme dieses Geräts dann nicht mehr), danach nichts mehr
         n_sync = len(STORE.get(topic, []))
         pc.evaluate("tqi.remoteWatch.disable(); tqi.ui.addAlertFor('XRP', 2, ''); tqi.remoteWatch.publishList(true)"); pc.wait_for_timeout(800)
-        need(len(STORE.get(topic, [])) == n_sync and pc.evaluate("tqi.remoteWatch.status().state") == 'off', 'Nach dem Ausschalten wird weiter gesendet')
+        after = [json.loads(x['message']) for x in STORE.get(topic, [])[n_sync:]]
+        R['nach_ausschalten'] = [[d.get('k'), len(d.get('a', []))] for d in after]
+        need(R['nach_ausschalten'] == [['list', 0]] and pc.evaluate("tqi.remoteWatch.status().state") == 'off', 'Nach dem Ausschalten geht nicht genau eine leere Liste raus: ' + str(R['nach_ausschalten']))
+        vps.evaluate("tqiWatch.sync()"); vps.wait_for_timeout(600)
+        R['waechter_nach_ausschalten'] = vps.evaluate("tqiWatch.state.items.length")
+        need(R['waechter_nach_ausschalten'] == 0, 'Wächter prüft nach dem Ausschalten weiter: ' + str(R['waechter_nach_ausschalten']))
         browser.close()
     srv.shutdown()
     R['fehler_konsole'] = errors[:10]

@@ -14,6 +14,7 @@ import { LAYOUTS, layIcon, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
 import { stars, STARS_KEY } from './stars.js';
 import { qrSvg } from './qr.js';
+import { parseJoin } from './remoteproto.js';
 import { renderScan, scanCoins } from './scanui.js';
 import { listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout } from './layouts.js';
 import { TIMEFRAMES, fmtPrice, fmtPct, fmtCompact, fmtTime, fmtDateTime, tzOffsetLabel, escapeHtml as esc, nf, deepClone, mergeDefaults, niceStep, periodStart, cssColor, splitColor, joinColor, mixHex, SESSION_MODES } from './util.js';
@@ -666,10 +667,14 @@ export class UI {
     const own = new Set(list.map(x => x.id));
     const others = [...allAlerts().values()].flat().filter(o => !own.has(o.id)).sort((x, y) => x.base.localeCompare(y.base) || y.p - x.p);
     const pp = a.lvAlerts.push, push = [pp.ntfy && NTFY_RE.test(pp.ntfy) ? 'ntfy' : '', pp.discord ? 'Discord' : '', pp.tgToken && pp.tgChat ? 'Telegram' : ''].filter(Boolean).join(', ');
+    const rws = a.remoteWatch?.status?.(), foreign = a.remoteWatch?.foreignList?.() || [];
+    const rwTxt = !rws || !rws.on ? 'aus' : rws.state === 'ok' ? 'Wächter aktiv' : rws.state === 'solo' ? 'verbunden' : rws.state === 'wait' ? '…' : rws.state === 'err' ? 'Fehler' : 'Wächter antwortet nicht';
     const body = el(`<div class="setdlg"><div class="alert-list">${list.length ? list.map(it => `<div class="al-row ${it.fired ? 'fired' : ''}" data-id="${it.id}"><b>${esc(a.fmt(it.pts[0].p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === (it.cond || 'cross')) || ALERT_CONDS[0])[1])}${it.note ? ' · ' + esc(it.note) : ''}</span><span class="muted">${it.fired ? 'ausgelöst ' + esc(fmtDateTime(it.fired, a.tz)) : 'aktiv'}</span>${it.fired ? '<button class="tb" data-arm>aktivieren</button>' : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`).join('') : '<div class="muted pad">Noch keine Alarme. Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
       <div class="f-row f-chk" style="margin:8px 0 2px;padding:0 18px"><label class="chk"><input type="checkbox" id="alBell" ${bellCfg().bell ? 'checked' : ''}><i></i><span>Wecker: klingelt, bis du ihn wegklickst</span></label><button class="tb sm" id="alBellTest">Ton testen</button></div>
       ${others.length ? `<div class="wl-sec" style="margin-top:8px">Alarme anderer Symbole – werden mit überwacht</div><div class="alert-list">${others.map(o => `<div class="al-row" data-oid="${esc(o.id)}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}</span><span class="muted">aktiv</span><button class="tb icon" data-odel title="Löschen">${ICON.trash}</button></div>`).join('')}</div>` : ''}
       <div class="info-box">Alarme <b>aller Symbole</b> werden geprüft, solange TQI Charts offen ist – auch im Hintergrund und auch, wenn gerade ein anderes Symbol offen ist (PC reicht; das Handy bekommt die Nachricht).${perm === 'granted' ? ' System-Benachrichtigung ist erlaubt.' : perm === 'denied' ? ' System-Benachrichtigungen sind im Browser blockiert.' : ''} Handy: ${push ? '<b>eingerichtet</b> (' + esc(push) + ')' : '<b>noch nicht eingerichtet</b> – unten „Handy-Nachricht“ öffnen'}.</div>
+      ${foreign.length ? `<div class="wl-sec" style="margin-top:8px">Andere Geräte – werden mit überwacht</div><div class="alert-list">${foreign.map(o => `<div class="al-row ${o.fired ? 'fired' : ''}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc(o.dev)} · ${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}${o.fired ? ' · ausgelöst' : ''}</span></div>`).join('')}</div>` : ''}
+      <button class="row-btn" id="alRemote">${ICON.alert}<span>Geräte verbinden: Alarme auf Handy, PC und VPS</span><b>${esc(rwTxt)}</b></button>
       <button class="row-btn" id="alLevels">${ICON.layers}<span>Handy-Nachricht (ntfy / Discord / Telegram) und Level-Alarme</span><b>${push ? 'Handy an' : 'Handy aus'}</b></button>
       <div class="dlg-foot">${perm === 'default' ? '<button class="tb" id="alPerm">Benachrichtigungen erlauben</button>' : ''}<button class="tb" id="alNew">${ICON.alert}<span>Alarm beim aktuellen Kurs</span></button><div class="grow"></div><button class="tb primary" id="alOk">Fertig</button></div></div>`);
     const close = this.modal('Alarme · ' + a.market.ticker(a.state.base), body);
@@ -682,6 +687,7 @@ export class UI {
     $('#alNew', body).onclick = () => { if (this.newAlertPrompt()) { close(); this.openAlerts(); } };
     $('#alOk', body).onclick = close;
     $('#alLevels', body).onclick = () => { close(); this.openLevelAlerts(); };
+    $('#alRemote', body).onclick = () => { close(); this.openRemoteWatch(); };
     $('#alBell', body).onchange = (e) => setBellCfg({ bell: e.target.checked });
     $('#alBellTest', body).onclick = () => { ringBell('Test: so klingt der Wecker'); };
     $$('[data-oid]', body).forEach(row => {
@@ -699,39 +705,89 @@ export class UI {
    * Alarme ohne PC: ein Wächter-Fenster (z. B. im Browser des VPS) prüft die Preis-Alarme rund um die Uhr und schickt die
    * Handy-Nachricht, auch wenn dieser PC aus ist. Hier: einschalten, Kopplungs-Code kopieren, Zustand des Wächters sehen.
    */
+  /** Text für den Knopf in der Alarm-Leiste bzw. im Alarm-Dialog: Zustand der Geräte-Verbindung und des Wächters. */
+  remoteLabel(rw = this.app.remoteWatch?.status?.()) {
+    if (!rw || !rw.on) return 'Geräte verbinden (Handy, VPS)';
+    return rw.state === 'ok' ? 'Ohne PC: Wächter aktiv' + (rw.n != null ? ' (' + rw.n + ')' : '') : rw.state === 'wait' ? 'Ohne PC: frage Wächter …' : rw.state === 'solo' ? `Geräte verbunden${rw.devices.length ? ' (' + (rw.devices.length + 1) + ')' : ''} · ohne Wächter` : rw.state === 'err' ? 'Geräte: Fehler beim Abgleich' : 'Ohne PC: Wächter antwortet nicht';
+  }
+  /**
+   * Alarme auf allen Geräten: PC und Handy verbinden (ein Alarm, egal wo gesetzt, klingelt am offenen PC und kommt aufs
+   * Handy) und – für rund um die Uhr – das Wächter-Fenster auf dem VPS koppeln.
+   */
   openRemoteWatch() {
     const a = this.app, rw = a.remoteWatch, la = a.lvAlerts;
-    const url = location.origin + location.pathname + '?view=watch';
+    const page = location.origin + location.pathname;
+    const url = page + '?view=watch';
+    const local = /^(localhost|127\.|\[::1\])/.test(location.hostname);   // lokales Terminal: vom Handy aus nicht erreichbar, deshalb kein QR-Code
     const body = el('<div class="setdlg pushdlg"></div>');
     let timer = 0;
-    const close = this.modal('Alarme ohne PC', body, { wide: true, onClose: () => clearInterval(timer) });
+    const close = this.modal('Alarme auf allen Geräten', body, { wide: true, onClose: () => clearInterval(timer) });
+    const copy = (txt, ok) => navigator.clipboard?.writeText(txt).then(() => this.toast(ok, 'info', 2500)).catch(() => this.toast('Kopieren nicht möglich – der Browser erlaubt es hier nicht', 'error'));
     const draw = () => {
-      const s = rw.status(), pushOk = la.pushReady;
-      const stTxt = !s.on ? 'aus' : s.state === 'err' ? 'Fehler: ' + esc(s.err || '') : s.state === 'ok' ? `<b>aktiv</b> – überwacht ${s.n ?? '?'} ${s.n === 1 ? 'Alarm' : 'Alarme'}, läuft seit ${esc(fmtDateTime(s.since || s.pongT, a.tz))}, zuletzt gemeldet ${esc(fmtTime(s.pongT, a.tz))}` : s.state === 'wait' ? 'frage den Wächter …' : '<b>antwortet nicht</b> – ist das Wächter-Fenster auf dem VPS offen und gekoppelt?';
-      body.innerHTML = `<div class="info-box">Ein kleines Fenster im Browser deines VPS bekommt deine Preis-Alarme von hier, prüft die Kurse rund um die Uhr und schickt die Handy-Nachricht – auch wenn dieser PC aus ist. Läuft der PC, meldet er zuerst; doppelte Nachrichten gibt es nicht.</div>
-        <div class="push-card"><h4>Einrichten<small>einmalig, etwa 2 Minuten</small></h4>
-          <ol><li>Handy-Nachricht: ${pushOk ? '<b>eingerichtet</b> (' + esc(this.pushNamesText()) + ')' : '<b>noch nicht eingerichtet</b> – <button class="tb sm" id="rwPush">Handy einrichten</button>'}</li>
-            <li>Hier einschalten: <label class="chk" style="display:inline-flex;vertical-align:middle"><input type="checkbox" id="rwOn" ${s.on ? 'checked' : ''}><i></i><span>Alarme an den Wächter schicken</span></label></li>
-            <li>Auf dem VPS im Browser (Edge oder Chrome) diese Adresse öffnen:<br><b class="push-topic">${esc(url)}</b> <button class="tb sm" id="rwUrl">Adresse kopieren</button></li>
-            <li><button class="tb sm" id="rwCode" ${s.on ? '' : 'disabled'}>Code kopieren</button> und im Wächter-Fenster einfügen, „Koppeln“ drücken. Fenster offen lassen (minimieren geht).</li></ol></div>
-        <div class="push-card"><h4>Wächter</h4><div class="rw-stat ${s.state}">${stTxt}</div>
-          ${s.on ? `<div class="muted" style="margin-top:6px">Alarm-Liste zuletzt geschickt: ${s.listT ? esc(fmtDateTime(s.listT, a.tz)) + ' (' + (rw.cfg.listN ?? 0) + ' Alarme)' : 'noch nicht'}${rw.lead ? '' : ' · ein anderes Fenster dieses Browsers übernimmt den Abgleich'}</div>` : ''}</div>
-        <div class="info-box">Der Wächter prüft Preis-Alarme für Coins (Kurse der USDT-Perpetuals von Bybit). Alarme für NQ und Level-Alarme (pdVAH, nPOC …) laufen weiter nur am PC. Der Code enthält dein ntfy-Thema bzw. deinen Webhook – nur auf deinem eigenen VPS einfügen. Über das Abgleich-Thema bei ntfy laufen nur Coin, Preis, Richtung und Notiz der Alarme. Nach einem Neustart des VPS das Wächter-Fenster wieder öffnen (es merkt sich die Kopplung).</div>
-        <div class="dlg-foot"><button class="tb" id="rwPing" ${s.on ? '' : 'disabled'}>Wächter jetzt fragen</button><button class="tb" id="rwNew" ${s.on ? '' : 'disabled'} title="Neues Abgleich-Thema: der alte Code wird ungültig, der Wächter muss neu gekoppelt werden">Neuer Code</button><div class="grow"></div><button class="tb primary" id="rwOk">Fertig</button></div>`;
-      const copy = (txt, ok) => navigator.clipboard?.writeText(txt).then(() => this.toast(ok, 'info', 2500)).catch(() => this.toast('Kopieren nicht möglich – der Browser erlaubt es hier nicht', 'error'));
+      const s = rw.status(), pushOk = la.pushReady, own = s.role !== 'join';
+      const wTxt = !s.on ? 'aus' : s.state === 'err' ? 'Fehler: ' + esc(s.err || '') : s.state === 'ok' ? `<b>aktiv</b> – überwacht ${s.n ?? '?'} ${s.n === 1 ? 'Alarm' : 'Alarme'}, läuft seit ${esc(fmtDateTime(s.since || s.pongT, a.tz))}, zuletzt gemeldet ${esc(fmtTime(s.pongT, a.tz))}` : s.state === 'wait' ? 'frage den Wächter …' : s.state === 'solo' ? 'noch nicht eingerichtet – ohne Wächter laufen die Alarme, solange ein verbundenes Gerät TQI Charts offen hat' : '<b>antwortet nicht</b> – ist das Wächter-Fenster auf dem VPS offen und gekoppelt?';
+      const devs = s.devices.map(d => `<div class="rw-dev"><b>${esc(d.name)}</b><span class="muted">${d.n} ${d.n === 1 ? 'Alarm' : 'Alarme'}${d.t ? ' · Liste von ' + esc(fmtDateTime(d.t, a.tz)) : ''}</span><button class="tb sm" data-drop="${esc(d.id)}" title="Dieses Gerät gibt es nicht mehr: seine Alarme überall entfernen">entfernen</button></div>`).join('');
+      const join = s.on ? rw.joinCode() : '';
+      body.innerHTML = `<div class="info-box">Verbinde deine Geräte: Ein Alarm, den du am <b>Handy oder am PC</b> setzt, wird von jedem offenen Gerät mit geprüft und überall gemeldet – der PC klingelt, das Handy bekommt die Nachricht. Mit dem Wächter-Fenster auf dem VPS läuft das rund um die Uhr, auch wenn PC und Handy aus sind. Doppelte Nachrichten gibt es nicht.</div>
+        <div class="push-card"><h4>Dieses Gerät<small>${esc(s.name)}${s.on ? (own ? '' : ' · mit einem anderen Gerät verbunden') : ''}</small></h4>
+          <ol><li>Handy-Nachricht: ${pushOk ? '<b>eingerichtet</b> (' + esc(this.pushNamesText()) + ')' : own ? '<b>noch nicht eingerichtet</b> – <button class="tb sm" id="rwPush">Handy einrichten</button>' : 'schickt das Gerät, das sie eingerichtet hat, bzw. der Wächter'}</li>
+            <li>Einschalten: <label class="chk" style="display:inline-flex;vertical-align:middle"><input type="checkbox" id="rwOn" ${s.on ? 'checked' : ''}><i></i><span>Alarme mit meinen Geräten teilen</span></label></li></ol>
+          ${s.on ? `<div class="muted">Alarm-Liste zuletzt geschickt: ${s.listT ? esc(fmtDateTime(s.listT, a.tz)) + ' (' + (rw.cfg.listN ?? 0) + ' Alarme)' : 'noch nicht'}${rw.lead ? '' : ' · ein anderes Fenster dieses Browsers übernimmt den Abgleich'}</div>` : ''}
+          ${s.on && !s.multi ? '<div class="ap-warn">Das Wächter-Fenster auf dem VPS läuft noch mit einer älteren Version – dort einmal neu laden (F5), dann prüft es auch die Alarme dieses Geräts.</div>' : ''}</div>
+        ${s.on ? `<div class="push-card"><h4>Handy oder weiteres Gerät verbinden</h4>
+          <div class="push-nt">${local ? '' : `<div class="push-qr" id="rwQr" title="Mit der Handy-Kamera scannen: öffnet TQI Charts am Handy und verbindet es"></div>`}
+            <ol>${local ? '' : '<li>Am Handy den <b>QR-Code mit der Kamera scannen</b> – TQI Charts öffnet sich und fragt, ob es verbinden soll.</li>'}
+              <li>${local ? 'Am' : 'Oder am'} anderen Gerät: Alarme → „Geräte verbinden“ → Code einfügen. <button class="tb sm" id="rwJoinCopy">Geräte-Code kopieren</button></li>
+              <li>Fertig: Alarme, die du dort setzt, prüfen ab jetzt auch dieses Gerät und der Wächter.</li></ol></div>
+          ${devs ? `<div class="rw-devs"><div class="muted">Verbundene Geräte</div>${devs}</div>` : `<div class="muted">${own ? 'Noch kein anderes Gerät verbunden.' : 'Verbunden – die anderen Geräte erscheinen hier, sobald sie ihre Alarme geschickt haben.'}</div>`}</div>` : `<div class="push-card"><h4>Schon auf einem anderen Gerät eingeschaltet?</h4>
+          <div class="muted">Dort: Alarme → „Geräte verbinden“ → „Geräte-Code kopieren“ (oder den QR-Code scannen). Code hier einfügen:</div>
+          <div class="rw-join"><input id="rwJoinIn" type="text" autocomplete="off" spellcheck="false" placeholder="TQIJ1.…"><button class="tb primary" id="rwJoinBtn">Verbinden</button></div><div class="muted" id="rwJoinMsg"></div></div>`}
+        <div class="push-card"><h4>Wächter auf dem VPS<small>rund um die Uhr, auch wenn alles aus ist</small></h4>
+          ${own ? `<ol><li>Auf dem VPS im Browser (Edge oder Chrome) diese Adresse öffnen:<br><b class="push-topic">${esc(url)}</b> <button class="tb sm" id="rwUrl">Adresse kopieren</button></li>
+            <li><button class="tb sm" id="rwCode" ${s.on ? '' : 'disabled'}>Code kopieren</button> und im Wächter-Fenster einfügen, „Koppeln“ drücken. Fenster offen lassen (minimieren geht).</li></ol>` : '<div class="muted">Der Wächter wird an dem Gerät gekoppelt, an dem du die Verbindung eingeschaltet hast (meist der PC).</div>'}
+          <div class="rw-stat ${s.state}">${wTxt}</div></div>
+        <div class="info-box">Geteilt werden Preis-Alarme für Coins (Kurse der USDT-Perpetuals von Bybit). Alarme für NQ und Level-Alarme (pdVAH, nPOC …) laufen weiter nur am PC; ihre Meldung kommt trotzdem aufs Handy. Ein Alarm wird an dem Gerät gelöscht, an dem du ihn gesetzt hast. Der Wächter-Code enthält dein ntfy-Thema bzw. deinen Webhook – nur auf deinem eigenen VPS einfügen; der Geräte-Code enthält nur das Abgleich-Thema. Darüber laufen bei ntfy nur Coin, Preis, Richtung und Notiz der Alarme. Nach einem Neustart des VPS das Wächter-Fenster wieder öffnen (es merkt sich die Kopplung).</div>
+        <div class="dlg-foot"><button class="tb" id="rwPing" ${s.on ? '' : 'disabled'}>Wächter jetzt fragen</button>${own ? `<button class="tb" id="rwNew" ${s.on ? '' : 'disabled'} title="Neues Abgleich-Thema: alle Codes werden ungültig, Wächter und Geräte müssen neu verbunden werden">Neuer Code</button>` : ''}<div class="grow"></div><button class="tb primary" id="rwOk">Fertig</button></div>`;
+      if (join && !local) $('#rwQr', body).innerHTML = qrSvg(page + '#w=' + join, { size: 148 });
       $('#rwPush', body)?.addEventListener('click', () => { close(); this.openPushSetup(); });
       $('#rwOn', body).onchange = (e) => { if (e.target.checked) { rw.enable(); rw.ping(); } else rw.disable(); this._apSig = ''; draw(); };
-      $('#rwUrl', body).onclick = () => copy(url, 'Adresse kopiert – auf dem VPS im Browser einfügen');
-      $('#rwCode', body).onclick = () => { if (!la.pushReady && !confirm('Es ist noch keine Handy-Nachricht eingerichtet. Der Wächter würde Alarme dann nur protokollieren. Trotzdem kopieren?')) return; copy(rw.code(), 'Code kopiert – im Wächter-Fenster auf dem VPS einfügen'); };
+      $('#rwUrl', body)?.addEventListener('click', () => copy(url, 'Adresse kopiert – auf dem VPS im Browser einfügen'));
+      $('#rwCode', body)?.addEventListener('click', () => { if (!la.pushReady && !confirm('Es ist noch keine Handy-Nachricht eingerichtet. Der Wächter würde Alarme dann nur protokollieren. Trotzdem kopieren?')) return; copy(rw.code(), 'Code kopiert – im Wächter-Fenster auf dem VPS einfügen'); });
+      $('#rwJoinCopy', body)?.addEventListener('click', () => copy(join, 'Geräte-Code kopiert – am anderen Gerät unter Alarme → „Geräte verbinden“ einfügen'));
+      $('#rwJoinBtn', body)?.addEventListener('click', () => {
+        try { rw.join($('#rwJoinIn', body).value); this.toast('Verbunden: Alarme von diesem Gerät laufen jetzt auch über deine anderen Geräte', 'info', 5000); this._apSig = ''; draw(); }
+        catch (e) { $('#rwJoinMsg', body).textContent = e.message; }
+      });
+      $$('[data-drop]', body).forEach(b => b.onclick = () => { if (confirm('Dieses Gerät entfernen? Seine Alarme werden auf allen Geräten und beim Wächter nicht mehr geprüft.')) { rw.dropDevice(b.dataset.drop); this._apSig = ''; draw(); } });
       $('#rwPing', body).onclick = () => { rw.ping(); draw(); };
-      $('#rwNew', body).onclick = () => { if (confirm('Neuen Code erzeugen? Der Wächter muss danach neu gekoppelt werden.')) { rw.reset(); rw.publishList(true); draw(); } };
+      $('#rwNew', body)?.addEventListener('click', () => { if (confirm('Neuen Code erzeugen? Der Wächter und alle Geräte müssen danach neu verbunden werden.')) { rw.reset(); rw.publishList(true); draw(); } });
       $('#rwOk', body).onclick = () => { close(); if (a.state.rightPanel === 'alerts') this.renderAlertsPanel(); };
     };
     draw();
     if (rw.on) rw.ping();
     // Zustand nachführen, ohne die Schalter unter dem Finger wegzuziehen
     let last = '';
-    timer = setInterval(() => { const s = rw.status(); const sig = [s.on, s.state, s.n, s.pongT, s.listT, s.err].join('|'); if (last && sig !== last && !body.contains(document.activeElement)) draw(); last = sig; }, 1500);
+    timer = setInterval(() => { const s = rw.status(); const sig = [s.on, s.state, s.n, s.pongT, s.listT, s.err, s.multi, s.devices.map(d => d.id + d.n + d.t).join()].join('|'); if (last && sig !== last && !body.contains(document.activeElement)) draw(); last = sig; }, 1500);
+  }
+  /** Link vom QR-Code (…#w=TQIJ1.…): dieses Gerät nach Rückfrage mit den anderen verbinden. Der Code verschwindet sofort aus der Adresse. */
+  checkJoinLink() {
+    const m = /[#&]w=(TQIJ1\.[A-Za-z0-9_-]+)/.exec(location.hash || '');
+    if (!m) return;
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { /* egal */ }
+    const rw = this.app.remoteWatch;
+    if (!rw) return;
+    let topic;
+    try { topic = parseJoin(m[1]).topic; } catch (e) { this.toast(e.message, 'error', 6000); return; }
+    if (rw.on && rw.cfg.topic === topic) { this.toast('Dieses Gerät ist schon verbunden', 'info', 3500); return; }
+    const body = el(`<div class="setdlg"><div class="info-box">Dieses Gerät mit deinen anderen Geräten verbinden? Alarme, die du hier setzt, prüfen dann auch dein PC und der Wächter auf dem VPS – und die Nachricht kommt aufs Handy, auch wenn diese Seite zu ist.${rw.on ? '<br><b>Achtung:</b> Dieses Gerät hat schon eine eigene Verbindung – sie wird ersetzt.' : ''}</div>
+      <div class="dlg-foot"><button class="tb" id="jlNo">Abbrechen</button><div class="grow"></div><button class="tb primary" id="jlYes">Verbinden</button></div></div>`);
+    const close = this.modal('Gerät verbinden', body);
+    $('#jlNo', body).onclick = close;
+    $('#jlYes', body).onclick = () => {
+      close();
+      try { rw.join(m[1]); this._apSig = ''; this.toast('Verbunden. Setz hier einen Alarm – er wird jetzt auch von deinen anderen Geräten geprüft.', 'info', 7000); }
+      catch (e) { this.toast(e.message, 'error', 6000); }
+    };
   }
   pushNamesText() { const pp = this.app.lvAlerts.push; return [pp.ntfy && NTFY_RE.test(pp.ntfy) ? 'ntfy' : '', pp.discord ? 'Discord' : '', pp.tgToken && pp.tgChat ? 'Telegram' : ''].filter(Boolean).join(', '); }
 
@@ -1501,7 +1557,8 @@ export class UI {
     const pushErr = pushOn && lastPush && lastPush.failed ? (lastPush.errors || []).join(' · ') : '';
     const histFold = !!st.wlFold?.hist, histAll = !!this._apHistAll;
     const rw = a.remoteWatch?.status?.() || null;
-    const sig = JSON.stringify([st.base, pushOn, pushErr, histFold, histAll, log.length, log[0]?.t || 0, rw && [rw.on, rw.state, rw.n], bellCfg().bell, groups.map(([b, l]) => [b, Math.round((lastOf(b) || 0) / (l[0]?.p || 1) * 2000), l.map(o => [o.id, o.p, o.cond, o.note, !!o.fired])])]);
+    const foreign = a.remoteWatch?.foreignList?.() || [];
+    const sig = JSON.stringify([st.base, pushOn, pushErr, histFold, histAll, log.length, log[0]?.t || 0, rw && [rw.on, rw.state, rw.n, rw.devices.length], foreign.map(o => [o.id, o.p, o.cond, o.dev, !!o.fired]), bellCfg().bell, groups.map(([b, l]) => [b, Math.round((lastOf(b) || 0) / (l[0]?.p || 1) * 2000), l.map(o => [o.id, o.p, o.cond, o.note, !!o.fired])])]);
     this.renderAlertCount();
     if (soft && sig === this._apSig && $('#apList', body)) return;
     this._apSig = sig;
@@ -1519,9 +1576,13 @@ export class UI {
             return `<div class="ap-row ${o.fired ? 'fired' : ''}" data-id="${esc(o.id)}" data-base="${esc(base)}"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main"><b>${esc(fmtPrice(o.p))}</b><small>${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? 'ausgelöst<br>' + esc(fmtDateTime(o.fired, a.tz)) : d != null ? 'noch ' + (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : 'aktiv'}</span>${o.fired ? `<button class="tb icon" data-arm title="Wieder aktivieren">${ICON.reset}</button>` : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`;
           }).join('');
       }).join('') : '<div class="muted pad">Noch keine Alarme. Oben auf „+“ drücken, im Chart Alt+A (Alarm beim aktuellen Kurs) oder das Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
+      ${foreign.length ? `<div class="wl-sec ap-sec ap-fsec" title="Alarme, die du an einem anderen verbundenen Gerät gesetzt hast – dieses Gerät prüft sie mit. Löschen: am jeweiligen Gerät."><span>Andere Geräte</span><small>${foreign.filter(o => !o.fired).length} aktiv · werden hier mit geprüft</small></div>` + foreign.map(o => {
+        const last = lastOf(o.base), d = last > 0 ? (o.p / last - 1) * 100 : null;
+        return `<div class="ap-row ap-frow ${o.fired ? 'fired' : ''}" data-fbase="${esc(o.base)}" title="${esc(o.base)} öffnen"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><small>${esc(o.dev)} · ${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? 'ausgelöst' : d != null ? `noch ${d >= 0 ? '+' : '−'}${nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d))} %` : 'aktiv'}</span></div>`;
+      }).join('') : ''}
       <div class="wl-sec ap-hist-h ${histFold ? 'folded' : ''}" id="apHistH" title="Was hat wann ausgelöst – klicken zum Auf-/Zuklappen"><i class="wl-chev">${ICON.chev}</i><span>Verlauf</span><small>${log.length}</small>${log.length && !histFold ? '<button class="tb sm" id="apHistClear" title="Verlauf leeren">leeren</button>' : ''}</div>
       ${histFold ? '' : `<div id="apHist">${log.length ? log.slice(0, histAll ? 300 : 40).map(o => `<div class="ap-hrow" data-hb="${esc(o.b || '')}" title="${esc(o.x)}${o.b ? ' – klicken: ' + esc(o.b) + ' öffnen' : ''}"><span class="ap-ht">${esc(fmtDateTime(o.t, a.tz))}</span><span class="ap-hx">${o.k === 'l' ? '<i class="ap-hk">Level</i>' : o.k === 's' ? '<i class="ap-hk">Signal</i>' : ''}${o.src === 'vps' ? '<i class="ap-hk vps" title="Vom Alarm-Wächter auf dem VPS gemeldet">VPS</i>' : ''}${esc(o.x)}</span></div>`).join('') + (log.length > 40 && !histAll ? `<button class="row-btn" id="apHistMore"><span>Alle ${log.length} Einträge zeigen</span></button>` : '') : '<div class="muted pad">Noch nichts ausgelöst.</div>'}</div>`}
-      <div class="ap-foot muted">Geprüft werden die Alarme aller Coins, solange TQI Charts in einem Fenster offen ist – auch im Hintergrund.${rw ? `<br><button class="tb sm ${rw.on ? (rw.state === 'ok' ? 'ok' : rw.state === 'wait' ? '' : 'warn') : ''}" id="apRemote" title="Alarme laufen auf deinem VPS weiter, wenn der PC aus ist">${rw.on ? (rw.state === 'ok' ? 'Ohne PC: Wächter aktiv' + (rw.n != null ? ' (' + rw.n + ')' : '') : rw.state === 'wait' ? 'Ohne PC: frage Wächter …' : 'Ohne PC: Wächter antwortet nicht') : 'Alarme ohne PC einrichten'}</button>` : ''}</div>`;
+      <div class="ap-foot muted">Geprüft werden die Alarme aller Coins, solange TQI Charts in einem Fenster offen ist – auch im Hintergrund.${rw ? `<br><button class="tb sm ${rw.on ? (rw.state === 'ok' || rw.state === 'solo' ? 'ok' : rw.state === 'wait' ? '' : 'warn') : ''}" id="apRemote" title="Handy und PC verbinden: Alarme klingeln überall – mit dem Wächter auf dem VPS auch, wenn alles aus ist">${esc(this.remoteLabel(rw))}</button>` : ''}</div>`;
     body.scrollTop = top;
     $('#apNew').onclick = () => { if (this.newAlertPrompt()) this.renderAlertsPanel(); };
     $('#apBell', body).onchange = (e) => { setBellCfg({ bell: e.target.checked }); this._apSig = ''; };
@@ -1533,6 +1594,7 @@ export class UI {
     $('#apHistMore', body)?.addEventListener('click', () => { this._apHistAll = true; this.renderAlertsPanel(); });
     $$('.ap-hrow[data-hb]', body).forEach(r => r.onclick = () => { const b = r.dataset.hb; if (/^[A-Z0-9]{1,20}$/.test(b) && b !== st.base) a.setSymbol(b, this.starMarket(b)); });
     $('#apRemote', body)?.addEventListener('click', () => this.openRemoteWatch());
+    $$('.ap-frow[data-fbase]', body).forEach(r => r.onclick = () => { const b = r.dataset.fbase; if (b !== st.base) a.setSymbol(b, this.starMarket(b)); });
     const find = (row) => groups.find(([b]) => b === row.dataset.base)?.[1].find(o => o.id === row.dataset.id);
     const rewrite = (o, fn) => { for (const k of new Set(o.keys || [])) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); localStorage.setItem(k, JSON.stringify(fn(l))); } catch { /* egal */ } } a.alertWatch?.refresh(); };
     $$('.ap-sec[data-go]', body).forEach(h => h.onclick = () => { if (h.dataset.go !== st.base) a.setSymbol(h.dataset.go, this.starMarket(h.dataset.go)); });

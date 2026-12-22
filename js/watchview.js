@@ -1,21 +1,31 @@
 // Alarm-Wächter (ab 1.9.7): schlanke Seite ohne Chart (?view=watch), die z. B. im Browser des VPS offen bleibt.
-// Sie bekommt die Preis-Alarme vom PC (über ein eigenes ntfy-Thema), prüft die Kurse rund um die Uhr über den
-// Ticker-Stream von Bybit (USDT-Perpetuals) und schickt die Handy-Nachricht – auch wenn der PC aus ist.
+// Sie bekommt die Preis-Alarme aller verbundenen Geräte (PC, Handy – über ein eigenes ntfy-Thema, je Gerät eine Liste),
+// prüft die Kurse rund um die Uhr über den Ticker-Stream von Bybit (USDT-Perpetuals) und schickt die Handy-Nachricht –
+// auch wenn PC und Handy aus sind.
 // Der Kopplungs-Code (enthält das ntfy-Thema bzw. den Webhook fürs Handy) wird hier eingefügt und bleibt nur in diesem Browser.
 import { MARKETS } from './exchanges.js';
 import { tickerStream, TICKER_MARKET } from './tickerstream.js';
-import { WV_KEY, parseCode, publish, poll, unseen, condOf } from './remoteproto.js';
+import { WV_KEY, parseCode, publish, poll, unseen, listMessages, takeList } from './remoteproto.js';
 import { sendPush, pushNames, pushReady } from './push.js';
 import { APP } from './config.js';
 import { fmtPrice, fmtDateTime, fmtTime, escapeHtml as esc, nf, localTz } from './util.js';
 
-const POLL_MS = 15000, GRACE_MS = 5000, STATE_MS = 6 * 3600e3, MARKET = TICKER_MARKET, NO_PX_MS = 20000;
+const POLL_MS = 15000, GRACE_MS = 5000, STATE_MS = 6 * 3600e3, MARKET = TICKER_MARKET, NO_PX_MS = 20000, PUSH_MAX_AGE = 10 * 60000;
 const read = () => { try { return JSON.parse(localStorage.getItem(WV_KEY) || 'null') || {}; } catch { return {}; } };
 
 export function hostWatch(root) {
   const tz = localTz();
-  let S = { topic: '', push: {}, items: [], fired: {}, lastT: 0, ids: [], log: [], px: {}, ...read() };
+  let S = { topic: '', push: {}, lists: null, items: [], fired: {}, lastT: 0, ids: [], log: [], px: {}, ...read() };
+  // Stand aus Version 1.9.7/1.9.8 (eine Liste): als Liste des PCs übernehmen
+  if (!S.lists || typeof S.lists !== 'object') S.lists = (S.items || []).length ? { pc: { t: S.listT || 0, name: 'PC', items: S.items } } : {};
   const save = () => { try { localStorage.setItem(WV_KEY, JSON.stringify(S)); } catch { /* Speicher voll */ } };
+  /** Alle Alarme aller Geräte zusammen (jeder nur einmal), mit dem Namen des Geräts. */
+  const union = () => {
+    const out = [], have = new Set();
+    for (const f of Object.values(S.lists).sort((a, b) => (a.t || 0) - (b.t || 0))) for (const o of f.items || []) { if (have.has(o.id)) continue; have.add(o.id); out.push({ ...o, dev: f.name || 'Gerät' }); }
+    return out.slice(0, 300);
+  };
+  S.items = union();
   const R = {
     since: Date.now(), sock: null, sockKey: '', sockSt: 'off', lastTick: 0, prev: new Map(), parts: new Map(),
     syncT: 0, syncErr: null, pushErr: null, pongT: 0, stateT: 0, pending: new Map(), locked: null, pollBusy: false, tickT: 0, noPx: new Set(),
@@ -39,7 +49,7 @@ export function hostWatch(root) {
     if (!paired()) {
       if ($('#wvCode')) return;   // Eingabe nicht überschreiben
       main.innerHTML = `<div class="wv-card"><h3>Mit deinem PC koppeln</h3>
-        <ol><li>Am PC in TQI Charts rechts auf die Glocke → unten <b>„Alarme ohne PC“</b> → <b>„Code kopieren“</b>.</li>
+        <ol><li>Am PC in TQI Charts rechts auf die Glocke → unten <b>„Geräte verbinden“</b> → bei „Wächter auf dem VPS“ auf <b>„Code kopieren“</b>.</li>
           <li>Hier einfügen und auf „Koppeln“ drücken.</li><li>Dieses Fenster offen lassen (minimieren geht).</li></ol>
         <textarea id="wvCode" rows="3" spellcheck="false" autocomplete="off" placeholder="TQIW1.…"></textarea>
         <div class="wv-row"><button class="tb primary" id="wvPair">Koppeln</button><span class="muted" id="wvPairMsg"></span></div>
@@ -47,7 +57,7 @@ export function hostWatch(root) {
       $('#wvPair').onclick = () => {
         try {
           const c = parseCode($('#wvCode').value);
-          S = { ...S, topic: c.topic, push: c.push, items: [], fired: {}, lastT: 0, ids: [], listT: 0, px: {} };
+          S = { ...S, topic: c.topic, push: c.push, lists: {}, items: [], fired: {}, lastT: 0, ids: [], listT: 0, px: {} };
           log('Gekoppelt' + (pushReady(c.push) ? ' · Handy: ' + pushNames(c.push) : ' · ohne Handy-Nachricht'));
           save(); render(); tick(true);
         } catch (e) { $('#wvPairMsg').textContent = e.message; }
@@ -63,17 +73,20 @@ export function hostWatch(root) {
     for (const b of [...R.noPx]) if (!actB.has(b) || R.sock?.seen?.(b)) R.noPx.delete(b);
     const miss = R.noPx;
     const nMiss = act.filter(o => miss.has(o.base)).length;
+    const devs = Object.values(S.lists).filter(f => (f.items || []).length).map(f => `${f.name || 'Gerät'} (${f.items.length})`).sort();
+    const many = Object.keys(S.lists).length > 1;
     const rows = act.slice().sort((a, b) => a.base.localeCompare(b.base) || b.p - a.p).map(o => {
       const px = R.prev.get(o.base), d = px > 0 ? (o.p / px - 1) * 100 : null;
-      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(o.p))}</span><span class="muted">${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : miss.has(o.base) ? '' : '…'}</span><span class="wv-d ${miss.has(o.base) ? 'warn' : ''}">${miss.has(o.base) ? 'kein Kurs' : d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
+      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(o.p))}</span><span class="muted">${many ? `<i class="wv-dev">${esc(o.dev || '')}</i> ` : ''}${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : miss.has(o.base) ? '' : '…'}</span><span class="wv-d ${miss.has(o.base) ? 'warn' : ''}">${miss.has(o.base) ? 'kein Kurs' : d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
     }).join('');
     main.innerHTML = `<div class="wv-card">
         <div class="wv-kv"><span>Kurse</span><b class="${R.sockSt === 'live' && !stale && !nMiss ? 'ok' : act.length ? 'warn' : ''}">${!act.length ? 'keine Alarme – nichts zu prüfen' : R.sockSt === 'live' && !stale ? 'live (Bybit Perp)' + (R.lastTick ? ' · letzter Kurs ' + esc(fmtTime(R.lastTick, tz, true)) : '') + (nMiss ? ` · ${nMiss} ${nMiss === 1 ? 'Alarm' : 'Alarme'} ohne Kurs` : '') : 'verbinde …'}</b></div>
-        <div class="wv-kv"><span>Abgleich mit dem PC</span><b class="${R.syncErr ? 'warn' : 'ok'}">${R.syncErr ? esc(R.syncErr) : R.syncT ? 'zuletzt ' + esc(fmtTime(R.syncT, tz, true)) : 'läuft …'}</b></div>
+        <div class="wv-kv"><span>Abgleich mit den Geräten</span><b class="${R.syncErr ? 'warn' : 'ok'}">${R.syncErr ? esc(R.syncErr) : R.syncT ? 'zuletzt ' + esc(fmtTime(R.syncT, tz, true)) : 'läuft …'}</b></div>
+        <div class="wv-kv"><span>Geräte</span><b>${devs.length ? esc(devs.join(' · ')) : 'noch keine Alarme bekommen'}</b></div>
         <div class="wv-kv"><span>Handy</span><b class="${pushReady(S.push) && !R.pushErr ? 'ok' : 'warn'}">${R.pushErr ? 'letzte Nachricht ging nicht raus: ' + esc(R.pushErr) : pushReady(S.push) ? esc(pushNames(S.push)) : 'nicht eingerichtet – am PC „Handy einrichten“ und neu koppeln'}</b></div>
         <div class="wv-kv"><span>Läuft seit</span><b>${esc(fmtDateTime(R.since, tz))}</b></div>
         <div class="wv-row"><button class="tb" id="wvTest">Test aufs Handy</button><button class="tb" id="wvUnpair">Entkoppeln</button><span class="muted" id="wvMsg"></span></div></div>
-      <div class="wv-card"><h3>Aktive Alarme <small>${act.length}</small></h3>${rows ? `<div class="wv-al head"><b>Coin</b><span>Alarm</span><span>Notiz</span><span class="wv-d">Kurs</span><span class="wv-d">Abstand</span></div>` + rows : '<p class="muted">Noch keine. Am PC einen Alarm setzen – er erscheint hier nach spätestens einer Minute.</p>'}
+      <div class="wv-card"><h3>Aktive Alarme <small>${act.length}</small></h3>${rows ? `<div class="wv-al head"><b>Coin</b><span>Alarm</span><span>${many ? 'Gerät · Notiz' : 'Notiz'}</span><span class="wv-d">Kurs</span><span class="wv-d">Abstand</span></div>` + rows : '<p class="muted">Noch keine. Am PC oder Handy einen Alarm setzen – er erscheint hier nach spätestens einer Minute.</p>'}
         <p class="muted">Nur Coins (Kurse der USDT-Perpetuals von Bybit). Alarme für NQ und Level-Alarme prüft weiter der PC.</p></div>
       <div class="wv-card"><h3>Protokoll</h3>${(S.log || []).length ? S.log.slice(0, 40).map(l => `<div class="wv-log ${l.k || ''}"><span class="muted">${esc(fmtDateTime(l.t, tz))}</span><span>${esc(l.x)}</span></div>`).join('') : '<p class="muted">leer</p>'}</div>`;
     $('#wvTest').onclick = async () => {
@@ -83,7 +96,7 @@ export function hostWatch(root) {
       log(r.failed ? 'Test nicht gesendet: ' + r.errors.join(' · ') : 'Test aufs Handy geschickt' + (r.checked ? ' (von ntfy angenommen)' : ''), r.failed ? 'err' : '');
       render();
     };
-    $('#wvUnpair').onclick = () => { if (!confirm('Entkoppeln? Der Wächter prüft dann keine Alarme mehr.')) return; S = { topic: '', push: {}, items: [], fired: {}, lastT: 0, ids: [], listT: 0, log: S.log, px: {} }; save(); connect(); render(); };
+    $('#wvUnpair').onclick = () => { if (!confirm('Entkoppeln? Der Wächter prüft dann keine Alarme mehr.')) return; S = { topic: '', push: {}, lists: {}, items: [], fired: {}, lastT: 0, ids: [], listT: 0, log: S.log, px: {} }; save(); connect(); render(); };
     const st = $('#wvStat');
     st.className = 'status ' + (act.length ? (R.sockSt === 'live' && !stale && !nMiss ? 'ok' : 'warn') : 'off');
     st.querySelector('span').textContent = act.length ? `${act.length - nMiss} ${act.length - nMiss === 1 ? 'Alarm' : 'Alarme'} überwacht` + (nMiss ? ` · ${nMiss} ohne Kurs` : '') : 'bereit';
@@ -129,16 +142,17 @@ export function hostWatch(root) {
       if (S.fired[it.id]) { render(); return; }   // der PC war schneller
       S.fired[it.id] = t;
       const txt = `${it.base} ${up ? '↑' : '↓'} ${fmtPrice(it.p)}${it.note ? ' · ' + it.note : ''} (Kurs ${fmtPrice(price)})`;
-      let note = '';
-      if (pushReady(S.push)) {
-        const r = await sendPush(S.push, '🔔 Alarm: ' + txt, { urgent: true });
-        R.pushErr = r.failed ? r.errors.join(' · ') : null;
-        note = r.failed ? ' – Handy-Nachricht ging NICHT raus: ' + r.errors.join(' · ') : ' – aufs Handy geschickt';
-      } else note = ' – kein Handy eingerichtet';
-      log('Alarm: ' + txt + note, 'fire');
-      publish(S.topic, { k: 'fired', by: 'vps', id: it.id, base: it.base, p: it.p, px: price, up: up ? 1 : 0, t }).catch((e) => { R.syncErr = String(e.message || e); });
+      log('Alarm: ' + txt + await phone(txt), 'fire');
+      publish(S.topic, { k: 'fired', by: 'vps', id: it.id, base: it.base, p: it.p, px: price, up: up ? 1 : 0, note: it.note || '', ps: 1, t }).catch((e) => { R.syncErr = String(e.message || e); });
       save(); connect(); render();
     }, GRACE_MS);
+  }
+  /** Handy-Nachricht schicken; Ergebnis als Text fürs Protokoll. */
+  async function phone(txt) {
+    if (!pushReady(S.push)) return ' – kein Handy eingerichtet';
+    const r = await sendPush(S.push, '🔔 Alarm: ' + txt, { urgent: true });
+    R.pushErr = r.failed ? r.errors.join(' · ') : null;
+    return r.failed ? ' – Handy-Nachricht ging NICHT raus: ' + r.errors.join(' · ') : ' – aufs Handy geschickt';
   }
 
   // ---------------------------------------------------------------- Abgleich mit dem PC
@@ -152,34 +166,62 @@ export function hostWatch(root) {
       for (const m of msgs) {
         S.lastT = Math.max(S.lastT || 0, Math.floor(m.time / 1000));
         const d = m.d;
-        if (d.k === 'list' && Array.isArray(d.a)) {
-          // Liste kann aus mehreren Teilen bestehen: erst übernehmen, wenn alle da sind
-          const k = String(d.seq), got = R.parts.get(k) || { n: +d.n || 1, p: new Map(), t: +d.t || m.time };
-          got.p.set(+d.i || 0, d.a); R.parts.set(k, got);
-          if (got.p.size >= got.n && got.t >= (S.listT || 0)) {
-            const items = [];
-            for (let i = 0; i < got.n; i++) for (const r of got.p.get(i) || []) {
-              if (!Array.isArray(r) || !(+r[2] > 0) || !/^[A-Z0-9]{1,16}$/.test(String(r[1]))) continue;
-              items.push({ id: String(r[0]).slice(0, 24), base: String(r[1]), p: +r[2], cond: condOf(r[3]), note: String(r[4] || '').slice(0, 40), rearm: +r[5] || 0 });
-            }
+        if (d.k === 'list' && !d.rl) {
+          // je Gerät eine Liste (kann aus mehreren Teilen bestehen: erst übernehmen, wenn alle da sind)
+          const got = takeList(R.parts, d, m.time);
+          if (got && got.t >= (S.lists[got.dv]?.t || 0)) {
             // wieder scharf geschaltete Alarme: hier auch wieder scharf
-            for (const o of items) if (S.fired[o.id] && o.rearm > S.fired[o.id]) delete S.fired[o.id];
-            S.items = items.slice(0, 300); S.listT = got.t; changed = true;
-            for (const key of [...R.parts.keys()]) if (+key <= +k) R.parts.delete(key);
+            for (const o of got.items) if (S.fired[o.id] && o.rearm > S.fired[o.id]) delete S.fired[o.id];
+            if (!S.lists[got.dv] && got.dv !== 'pc') log(`Gerät verbunden: ${got.name}`);
+            S.lists[got.dv] = { t: got.t, name: got.name, items: got.items };
+            changed = true;
           }
+        } else if (d.k === 'drop' && d.dv) {
+          if (S.lists[d.dv] && (+d.t || m.time) >= (S.lists[d.dv].t || 0)) { log(`Gerät entfernt: ${S.lists[d.dv].name || d.dv}`); delete S.lists[d.dv]; changed = true; }
         } else if (d.k === 'fired' && d.by === 'pc' && d.id) {
-          if (!S.fired[d.id]) { S.fired[d.id] = +d.t || m.time; changed = true; }
+          if (!S.fired[d.id]) {
+            const t = +d.t || m.time;
+            S.fired[d.id] = t; changed = true;
+            // das Gerät konnte nicht aufs Handy schicken (nicht eingerichtet oder Fehler): dann von hier
+            if (d.ps === 0 && Date.now() - t < PUSH_MAX_AGE) {
+              const it = S.items.find(o => o.id === d.id);
+              const base = it?.base || (/^[A-Z0-9]{1,16}$/.test(String(d.base || '')) ? String(d.base) : ''), p = it?.p || +d.p;
+              if (base && p > 0) {
+                const note = it?.note || String(d.note || '').slice(0, 40);
+                const txt = `${base} ${d.up ? '↑' : '↓'} ${fmtPrice(p)}${note ? ' · ' + note : ''}${+d.px > 0 ? ` (Kurs ${fmtPrice(+d.px)})` : ''}`;
+                phone(txt).then((res) => { log(`Alarm (gemeldet von ${String(d.dn || 'einem Gerät').slice(0, 20)}): ${txt}${res}`, 'fire'); render(); });
+              }
+            }
+          }
         } else if (d.k === 'ping') {
-          if (Date.now() - R.pongT > 20000 && Date.now() - (+d.t || m.time) < 120000) { R.pongT = Date.now(); publish(S.topic, { k: 'pong', t: Date.now(), n: active().length, since: R.since }).catch(() => {}); }
+          if (Date.now() - R.pongT > 20000 && Date.now() - (+d.t || m.time) < 120000) { R.pongT = Date.now(); R.wantPong = true; }
         }
       }
+      // Geräte ohne Alarme nach 14 Tagen vergessen; höchstens 8 Geräte
+      for (const [dv, f] of Object.entries(S.lists)) if (!(f.items || []).length && Date.now() - (f.t || 0) > 14 * 864e5) { delete S.lists[dv]; changed = true; }
+      for (const dv of Object.keys(S.lists).sort((a, b) => (S.lists[b].t || 0) - (S.lists[a].t || 0)).slice(8)) { delete S.lists[dv]; changed = true; }
+      if (changed) S.items = union();
+      if (R.wantPong) { R.wantPong = false; publish(S.topic, { k: 'pong', t: Date.now(), n: active().length, since: R.since, m: 1, ver: APP.version, dvs: Object.keys(S.lists).length }).catch(() => {}); }
       // alte Einträge aufräumen (14 Tage), Stand regelmäßig wiederholen (ntfy hebt Nachrichten 12 Stunden auf)
       for (const [id, t] of Object.entries(S.fired)) if (Date.now() - t > 14 * 864e5) delete S.fired[id];
       R.syncT = Date.now(); R.syncErr = null;
-      if (Date.now() - R.stateT > STATE_MS) { R.stateT = Date.now(); publish(S.topic, { k: 'state', t: Date.now(), n: active().length, since: R.since, fired: Object.entries(S.fired).slice(-60) }).catch(() => {}); }
+      if (Date.now() - R.stateT > STATE_MS) {
+        R.stateT = Date.now();
+        publish(S.topic, { k: 'state', t: Date.now(), n: active().length, since: R.since, m: 1, ver: APP.version, dvs: Object.keys(S.lists).length, fired: Object.entries(S.fired).slice(-60) }).catch(() => {});
+        // Listen der Geräte weiterreichen (ntfy hebt nur 12 Stunden auf): ein Gerät, das länger aus war, bekommt sie so trotzdem
+        relay().catch(() => {});
+      }
       if (changed || msgs.length) { save(); connect(); }
     } catch (e) { R.syncErr = String(e.message || e); }
     finally { R.pollBusy = false; }
+  }
+  /** Die Listen aller Geräte noch einmal ins Thema stellen (mit ihrer ursprünglichen Zeit), damit sie nicht verfallen. */
+  async function relay() {
+    let seq = Date.now();
+    for (const [dv, f] of Object.entries(S.lists)) {
+      if (!(f.items || []).length || dv === 'pc') continue;
+      for (const msg of listMessages(f.items, seq++, f.t || Date.now(), { id: dv, name: f.name })) await publish(S.topic, { ...msg, rl: 1 });
+    }
   }
   async function tick(now = false) {
     if (R.locked === false) return;
