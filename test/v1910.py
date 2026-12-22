@@ -200,6 +200,10 @@ def main():
           right: [tqi.state.rightOpen, tqi.state.rightPanel], col: [tqi.state.chartCol.tapeUp, tqi.state.chartCol.tapeDn], candles: tqi.state.candles, grid: [tqi.state.chartCol.gridV, tqi.state.chartCol.gridH],
           vars: [getComputedStyle(document.documentElement).getPropertyValue('--tp-up').trim(), getComputedStyle(document.documentElement).getPropertyValue('--tp-dn').trim()],
           ind: tqi.state.indicators.map(i => i.type), fp: tqi.overlay.scene.footprints[0]?.bars.length || 0 })"""
+        LIQ = """(sel) => { tqi.tape.push({ t: Date.now(), p: tqi.bars[tqi.bars.length - 1].c, usd: 12345678, buy: true, liq: 'short' }); tqi.ui.renderTape();
+          const r = document.querySelector(sel + ' .tp-row.liq'); if (!r) return null;
+          const [a, b, c] = [...r.children].map(x => x.getBoundingClientRect()), next = r.nextElementSibling && r.nextElementSibling.getBoundingClientRect();
+          return { row: Math.round(r.getBoundingClientRect().height), text: Math.round(c.height), gap1: Math.round(b.left - a.right), gap2: Math.round(c.left - b.right), below: next ? Math.round(next.top - c.bottom) : 0, label: r.children[2].textContent, color: getComputedStyle(r).color }; }"""
         TAPE = """(sel) => { const up = document.querySelector(sel + ' .tp-row.up:not(.liq) span:nth-child(2)'), dn = document.querySelector(sel + ' .tp-row.dn:not(.liq) span:nth-child(2)');
           return [up && getComputedStyle(up).color, dn && getComputedStyle(dn).color, document.querySelectorAll(sel + ' .tp-row').length]; }"""
         p.click('#tplBtn'); p.wait_for_timeout(300)
@@ -218,6 +222,10 @@ def main():
         need(R['footprint'] == {'mode': 'delta', 'fill': 'deltaSolid', 'pos': GREY, 'neg': BLACK, 'ask': GREY, 'bid': BLACK, 'own': True, 'txt': '#ffffff', 'stacked': False, 'hours': 6}, 'Footprint-Einstellungen der Vorlage falsch: ' + str(R['footprint']))
         R['tape_pc'] = p.evaluate(TAPE, '#tapeList')
         need(R['tape_pc'][0] == RGB_GREY and R['tape_pc'][1] == RGB_BLACK, 'Tape in der Seitenleiste nicht hellgrau / schwarz: ' + str(R['tape_pc']))
+        # Liquidations-Zeile („⚡ Short 12,3 M“): in einer Zeile, ohne in die nächste Zeile oder in den Preis zu laufen; Farbe wie das Tape
+        R['liq_pc'] = p.evaluate(LIQ, '#tapeList')
+        need(R['liq_pc'] and R['liq_pc']['text'] <= R['liq_pc']['row'] and R['liq_pc']['gap1'] >= 0 and R['liq_pc']['gap2'] >= 0 and R['liq_pc']['below'] >= 0 and R['liq_pc']['color'] == RGB_GREY,
+             'Liquidations-Zeile im Tape (PC) nicht einzeilig oder falsche Farbe: ' + str(R['liq_pc']))
         # Farben im Chart: volle Flächen hellgrau und schwarz, kein Grün / Rot im Footprint
         cb = p.locator('#chart').bounding_box()
         p.mouse.move(cb['x'] + cb['width'] - 30, cb['y'] + cb['height'] - 10); p.wait_for_timeout(300)
@@ -311,6 +319,9 @@ def main():
         m.tap('#mSeg button[data-k="tape"]'); m.wait_for_function("document.querySelectorAll('#mTape .tp-row').length > 5", timeout=15000); m.wait_for_timeout(500)
         R['tape_handy'] = m.evaluate(TAPE, '#mTape')
         need(R['tape_handy'][0] == RGB_GREY and R['tape_handy'][1] == RGB_BLACK, 'Handy: Tape nicht hellgrau / schwarz: ' + str(R['tape_handy']))
+        R['liq_handy'] = m.evaluate(LIQ, '#mTape')
+        need(R['liq_handy'] and R['liq_handy']['text'] <= R['liq_handy']['row'] and R['liq_handy']['gap1'] >= 0 and R['liq_handy']['gap2'] >= 0 and R['liq_handy']['below'] >= 0,
+             'Liquidations-Zeile im Tape (Handy) nicht einzeilig: ' + str(R['liq_handy']))
         m.screenshot(path=os.path.join(OUT, 'v1910_06_tape_handy.png'))
         mc.close()
 

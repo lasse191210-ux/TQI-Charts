@@ -219,6 +219,8 @@ body.right-closed .right { display: none; }
   .tp-row.big.dn { background: color-mix(in srgb, var(--tp-dn, var(--dn)) 16%, transparent); }
 }
 .tp-row.liq { background: rgba(240, 169, 59, .14); font-weight: 600; }
+/* Liquidation: eigene Spalten und kein Umbruch – „⚡ Short 101,4 K“ ist breiter als die Größen-Spalte und lief sonst zweizeilig in die nächste Zeile */
+.tp-row.liq { grid-template-columns: auto 1fr auto; white-space: nowrap; }
 .dom { font-size: 12px; }
 .dm-row { position: relative; display: grid; grid-template-columns: 1.1fr 1fr .9fr; gap: 6px; padding: 0 12px; height: 21px; align-items: center; }
 .dm-row span { position: relative; text-align: right; } .dm-row span:first-child { text-align: left; font-weight: 600; }
