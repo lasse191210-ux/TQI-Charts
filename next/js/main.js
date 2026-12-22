@@ -1,0 +1,55 @@
+import { App } from './app.js';
+import { APP } from './config.js';
+
+// Installation als App (Chrome/Edge auf PC und Android): Ereignis merken, Knopf zeigen
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__installEvt = e; window.tqi?.ui?.renderInstall?.(); });
+window.addEventListener('appinstalled', () => { window.__installEvt = null; window.tqi?.ui?.renderInstall?.(); window.tqi?.ui?.toast?.('TQI Charts ist installiert – du findest die App im Startmenü bzw. auf dem Desktop.', 'info', 6000); });
+
+// Mehrere Charts: ?multi=4 baut die Layout-Seite, jede Zelle lädt ?slot=N&embed=1 (eigener Speicher je Zelle).
+// ?slot=10 … 20 ohne embed = eigenes Fenster mit eigenen Einstellungen und Zeichnungen.
+const q = new URLSearchParams(location.search);
+const multi = q.get('multi');
+if (multi && window.top === window) {
+  import('./multi.js').then(m => m.hostMulti(multi));
+} else if (q.get('view') === 'dom') {
+  // eigenes DOM-Fenster: Vorlage „ATAS“ (Smart DOM) oder „DeepDOM“ (Heatmap + Leiter)
+  if (q.get('embed') === '1') document.body.classList.add('embed');
+  import('./domview.js').then(m => { window.tqiDom = m.hostDom(document.getElementById('app'), { style: q.get('style') }); });
+} else if (q.get('view') === 'tape') {
+  // nur Orderbuch + Smart Tape (Zelle im Layout „Orderflow wie ATAS“)
+  if (q.get('embed') === '1') document.body.classList.add('embed');
+  import('./tapeview.js').then(m => { window.tqiTape = m.hostTape(document.getElementById('app')); });
+} else if (q.get('view') === 'watch') {
+  // Alarm-Wächter ohne Chart (z. B. im Browser des VPS): prüft die Alarme vom PC rund um die Uhr
+  import('./watchview.js').then(m => { window.tqiWatch = m.hostWatch(document.getElementById('app')); });
+} else if (q.get('view') === 'flow') {
+  // Tape + Orderbuch einer Börse ohne Chart (Zelle im Layout „Coin-Orderflow“)
+  if (q.get('embed') === '1') document.body.classList.add('embed');
+  import('./flowview.js').then(m => { window.tqiFlow = m.hostFlow(document.getElementById('app'), { market: q.get('m'), base: q.get('b') }); });
+} else {
+  const slot = Math.max(1, Math.min(20, +q.get('slot') || 1));
+  // erste Öffnung einer Zelle: Vorlage, Zeiteinheit und Symbol aus der Adresse (z. B. Orderflow-Layout); sp = Kerzenabstand
+  APP.init = { tpl: q.get('tpl'), tf: q.get('tf'), market: q.get('m'), base: q.get('b'), sp: +q.get('sp') || 0, theme: q.get('th') };
+  APP.slot = slot;
+  APP.embed = q.get('embed') === '1' && window.parent !== window;
+  if (slot > 1) APP.key = APP.key + ':s' + slot;
+  if (APP.embed) document.body.classList.add('embed');
+  // eigene Fenster (Slot 10 … 20): „offen“-Zeichen, damit „Neues Fenster“ einen freien Speicher wählt
+  if (slot >= 10 && !APP.embed) {
+    const alive = 'tqi-charts:alive:s' + slot;
+    const beat = () => { try { localStorage.setItem(alive, String(Date.now())); } catch { /* Speicher voll */ } };
+    beat(); setInterval(beat, 4000);
+    window.addEventListener('pagehide', () => { try { localStorage.removeItem(alive); } catch { /* egal */ } });
+  }
+  const app = new App(document.getElementById('app'));
+  window.tqi = app;
+  app.init().then(() => { if (APP.embed) import('./multi.js').then(m => m.linkSlot(app, slot)); }).catch((e) => {
+    console.error(e);
+    const t = document.getElementById('toasts');
+    if (t) t.innerHTML = `<div class="toast error">Start fehlgeschlagen: ${String(e.message || e)}</div>`;
+  });
+}
+
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
