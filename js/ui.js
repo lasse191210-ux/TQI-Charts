@@ -6,6 +6,7 @@ import { TYPES, REGISTRY, CATEGORIES } from './indicators.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { APP, COINS, COIN_NAME, TEMPLATES, CANDLE_STYLES } from './config.js';
 import { ALERT_CONDS } from './alerts.js';
+import { LINKABLE } from './linealarm.js';
 import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE, NTFY_RE, newNtfyTopic } from './levelalerts.js';
 import { allAlerts } from './alertwatch.js';
 import { bellCfg, setBellCfg, ringBell } from './alarmbell.js';
@@ -339,9 +340,11 @@ export class UI {
       (sel.type === 'fib' ? `<button class="tb ${sel.ext ? 'on' : ''}" data-ext="1" title="nach rechts verlängern">→</button>` : '') +
       (sel.type === 'long' || sel.type === 'short' ? ['tc', 'sc'].map(k => `<button class="tb pc" data-pc="${k}" title="Farbe ${k === 'tc' ? 'Ziel' : 'Stop'} ändern"><i style="--c:${splitColor(sel[k] || POS_COLORS[k]).hex}"></i>${k === 'tc' ? 'Ziel' : 'Stop'}</button>`).join('') : '') +
       (sel.type === 'avwap' ? `<span class="vsep"></span><button class="tb" data-bands="1" title="Bänder: aus / ±1σ / ±1σ ±2σ / ±1σ ±2σ ±3σ">σ ${['aus', '1', '1 2', '1 2 3'][sel.bands || 0]}</button><button class="tb" data-src="1" title="Quelle">${(sel.src || 'hlc3').toUpperCase()}</button>` : '') +
+      (LINKABLE.has(sel.type) ? `<span class="vsep"></span><button class="tb icon ${this.app.objAlerts.ofDrawing(sel) ? 'on' : ''}" data-bell="1" title="${this.app.objAlerts.ofDrawing(sel) ? 'Alarm dieser Linie entfernen' : 'Alarm auf diese Linie – er wandert mit ihr mit'}">${ICON.alert}</button>` : '') +
       `<span class="vsep"></span><button class="tb icon" data-set="1" title="Einstellungen (auch Rechtsklick / Doppelklick)">${ICON.gear}</button><button class="tb icon" data-del="1" title="Löschen">${ICON.trash}</button>`;
     bar.classList.add('on');
     const d = this.app.drawings;
+    $('[data-bell]', bar)?.addEventListener('click', () => { this._lineAlarmItem(sel).act(); this.onDrawingSelect(sel); });
     $('[data-set]', bar).onclick = () => this.openDrawingSettings(sel);
     $$('[data-c]', bar).forEach(b => b.onclick = () => { sel[ck] = b.dataset.c; if (ck === 'bg') sel.color = ['#ffffff', '#f0a93b'].includes(b.dataset.c) ? '#131722' : '#ffffff'; d._changed(); this.onDrawingSelect(sel); });
     $$('[data-w]', bar).forEach(b => b.onclick = () => { sel.width = +b.dataset.w; d._changed(); });
@@ -357,11 +360,11 @@ export class UI {
     const d = this.app.drawings;
     if (sel.type === 'alert') {
       const cond = ALERT_CONDS.find(c => c[0] === (sel.cond || 'cross')) || ALERT_CONDS[0];
-      bar.innerHTML = `<span class="sb-t">🔔 ${esc(this.app.fmt(sel.pts[0].p))}</span><button class="tb" data-cond="1" title="Bedingung">${cond[1]}</button>` +
+      bar.innerHTML = `<span class="sb-t" ${sel.link ? 'title="Der Alarm hängt an einer Linie und wandert mit ihr mit"' : ''}>🔔 ${esc(this.app.fmt(sel.pts[0].p))}${sel.link ? ' · ' + esc(sel.link.k === 'ind' ? sel.link.label : 'Linie') : ''}</span><button class="tb" data-cond="1" title="Bedingung">${cond[1]}</button>` +
         (sel.fired ? `<button class="tb" data-arm="1" title="Wieder scharf schalten">wieder aktivieren</button>` : '') +
         `<button class="tb" data-note="1" title="Notiz">Notiz</button><button class="tb" data-list="1">alle Alarme</button><span class="vsep"></span><button class="tb icon" data-set="1" title="Einstellungen">${ICON.gear}</button><button class="tb icon" data-del="1" title="Löschen">${ICON.trash}</button>`;
-      $('[data-cond]', bar).onclick = () => { const k = ALERT_CONDS.findIndex(c => c[0] === (sel.cond || 'cross')); sel.cond = ALERT_CONDS[(k + 1) % ALERT_CONDS.length][0]; sel.fired = null; d._changed(); };
-      $('[data-arm]', bar)?.addEventListener('click', () => { sel.fired = null; d._changed(); });
+      $('[data-cond]', bar).onclick = () => { const k = ALERT_CONDS.findIndex(c => c[0] === (sel.cond || 'cross')); sel.cond = ALERT_CONDS[(k + 1) % ALERT_CONDS.length][0]; d.rearm(sel); d._changed(); };
+      $('[data-arm]', bar)?.addEventListener('click', () => { d.rearm(sel); d._changed(); });
       $('[data-note]', bar).onclick = () => { const t = prompt('Notiz zum Alarm', sel.note || ''); if (t != null) { sel.note = t.trim(); d._changed(); } };
       $('[data-list]', bar).onclick = () => this.openAlerts();
     } else {
@@ -496,11 +499,72 @@ export class UI {
       { label: it.locked ? 'Entsperren' : 'Sperren', icon: it.locked ? 'unlock' : 'lock', act: () => { it.locked = !it.locked; d._changed(); } },
     ];
     if (it.type === 'alert') items.push({ label: 'Alle Alarme …', icon: 'alert', act: () => this.openAlerts() });
+    // Alarm an diese Linie hängen: er wandert mit ihr mit (Trendlinie und Strahl laufen dafür nach rechts weiter)
+    if (LINKABLE.has(it.type)) items.push(this._lineAlarmItem(it));
     items.push('sep', { label: 'Löschen', icon: 'trash', danger: true, hint: 'Entf', act: () => d.remove(it) });
     this.ctxMenu(x, y, items);
   }
-  /** Rechtsklick in den Chart: Chart-Einstellungen, Linie/Alarm am Preis, Trader, Ansicht. */
-  openChartMenu(x, y, price) {
+  /** Menü-Eintrag „Alarm auf diese Linie“ bzw. – wenn schon einer dranhängt – „Alarm dieser Linie entfernen“. */
+  _lineAlarmItem(it) {
+    const a = this.app, oa = a.objAlerts, has = oa.ofDrawing(it);
+    if (has) return { label: 'Alarm dieser Linie entfernen', icon: 'alert', act: () => { a.drawings.remove(has); this.toast('Alarm entfernt', 'info', 1500); } };
+    return { label: 'Alarm auf diese Linie (wandert mit)', icon: 'alert', act: () => this.addLineAlarm(oa.targets().find(t => t.k === 'draw' && t.id === it.id && !t.part)) };
+  }
+  /** Scharfen Alarm an dieser Linie (target aus objAlerts.targets()) wieder entfernen. */
+  removeLineAlarm(target) {
+    const a = this.app, it = a.objAlerts.activeOn(target);
+    if (!it) return false;
+    a.drawings.remove(it);
+    this.toast(`Alarm auf ${target.name} entfernt`, 'info', 1800);
+    if (a.state.rightOpen && a.state.rightPanel === 'alerts' && !this.mobile) { this._apSig = ''; this.renderAlertsPanel(); }
+    this.renderAlertCount?.();
+    return true;
+  }
+  /** Alarm an eine Zeichnung oder Indikator-Linie hängen (target aus objAlerts.targets()) und kurz melden. */
+  addLineAlarm(target) {
+    const a = this.app;
+    if (!target) { this.toast('An dieser Stelle läuft die Linie nicht weiter (Strahl nach links?) – dort ist kein Alarm möglich', 'error', 4000); return null; }
+    if (a.objAlerts.activeOn(target)) { this.toast(`An ${target.name} hängt schon ein Alarm`, 'info', 2500); return null; }
+    a.alerts.askPermission();
+    const it = a.objAlerts.add(target);
+    if (!it) { this.toast('Alarm konnte nicht gesetzt werden', 'error'); return null; }
+    this.toast(`🔔 Alarm auf ${target.name}: jetzt bei ${a.fmt(it.pts[0].p)}, wandert mit`, 'info', 3000);
+    // Wächter auf dem VPS noch mit einer Version vor 1.9.11: er kennt Linien erst nach einem Neuladen (einmal je Sitzung sagen)
+    const old = a.remoteWatch?.watcherOlder?.('1.9.11');
+    if (old && !this._wOldHint) {
+      this._wOldHint = true;
+      this.toast(`Wächter auf dem VPS läuft noch mit Version ${old}: dort einmal neu laden (F5), dann rechnet er Linien selbst mit. Bis dahin nimmt er den zuletzt gemeldeten Stand.`, 'info', 12000);
+    }
+    if (a.state.rightOpen && a.state.rightPanel === 'alerts' && !this.mobile) { this._apSig = ''; this.renderAlertsPanel(); }
+    this.renderAlertCount?.();
+    return it;
+  }
+  /** Auswahl „Alarm auf Linie“: alle Zeichnungen und Indikator-Linien des Charts mit ihrem aktuellen Stand. */
+  openLineAlarmPicker() {
+    const a = this.app, oa = a.objAlerts;
+    const list = oa.targets();
+    const last = a.bars[a.bars.length - 1]?.c;
+    const row = (t, i) => {
+      const d = last > 0 ? (t.p / last - 1) * 100 : null;
+      return `<button class="la-row ${t.has ? 'has' : ''}" data-i="${i}"><span class="la-n"><b>${esc(t.name)}</b><small>${esc(t.sub || '')}</small></span><span class="la-p">${esc(a.fmt(t.p))}${d != null ? `<small>${d >= 0 ? '+' : '−'}${nf(2).format(Math.abs(d))} %</small>` : ''}</span><span class="la-b" title="${t.has ? 'Hier hängt schon ein Alarm – antippen entfernt ihn' : ''}">${t.has ? '🔔' : ''}</span></button>`;
+    };
+    const draws = list.map((t, i) => [t, i]).filter(([t]) => t.k === 'draw'), inds = list.map((t, i) => [t, i]).filter(([t]) => t.k === 'ind').sort((x, y) => y[0].p - x[0].p);
+    const body = el(`<div class="setdlg ladlg">
+      <div class="info-box">Der Alarm hängt an der Linie und wandert mit ihr mit. Er meldet sich, wenn der Kurs sie kreuzt – mit Wecker und Handy-Nachricht wie jeder Alarm. Linien mit 🔔 haben schon einen: antippen entfernt ihn.</div>
+      ${draws.length ? `<div class="wl-sec">Zeichnungen</div><div class="la-list">${draws.map(([t, i]) => row(t, i)).join('')}</div>` : ''}
+      ${inds.length ? `<div class="wl-sec">Linien der Indikatoren</div><div class="la-list">${inds.map(([t, i]) => row(t, i)).join('')}</div>` : ''}
+      ${list.length ? '' : '<div class="muted pad">In diesem Chart gibt es gerade keine Linie, an die ein Alarm passt. Zeichne eine Trendlinie oder füge einen Indikator mit Linien hinzu (z. B. VWAP mit VAH / VAL).</div>'}
+      <div class="dlg-foot"><div class="grow"></div><button class="tb primary" id="laOk">Fertig</button></div></div>`);
+    const close = this.modal('Alarm auf Linie · ' + a.market.ticker(a.state.base), body);
+    $('#laOk', body).onclick = close;
+    $$('.la-row', body).forEach(b => b.onclick = () => {
+      const t = list[+b.dataset.i];
+      if (!t) return;
+      if (t.has ? this.removeLineAlarm(t) : this.addLineAlarm(t)) close();
+    });
+  }
+  /** Rechtsklick in den Chart: Chart-Einstellungen, Linie/Alarm am Preis, Trader, Ansicht. at = Stelle im Chart (CSS-Pixel). */
+  openChartMenu(x, y, price, at = null) {
     const a = this.app, d = a.drawings, st = a.state;
     const p = price > 0 ? price : null;
     const ps = p ? a.fmt(p) : '';
@@ -516,6 +580,12 @@ export class UI {
       items.push('sep',
         { label: `Horizontale Linie bei ${ps}`, icon: 'hline', act: () => d.addAt('hline', p) },
         { label: `Alarm bei ${ps}`, icon: 'alert', act: () => d.addAt('alert', p) });
+      // Indikator-Linien unter dem Mauszeiger: Alarm, der an der Linie hängt und mit ihr mitwandert
+      for (const t of at ? a.objAlerts.near(at.x, at.y) : []) {
+        items.push(t.has ? { label: `Alarm auf ${t.name} entfernen`, icon: 'alert', act: () => this.removeLineAlarm(t) }
+          : { label: `Alarm auf ${t.name} (wandert mit)`, icon: 'alert', act: () => this.addLineAlarm(t) });
+      }
+      items.push({ label: 'Alarm auf eine Linie …', icon: 'alert', act: () => this.openLineAlarmPicker() });
       if (a.trader?.open) {
         const T = a.trader;
         items.push(
@@ -615,7 +685,7 @@ export class UI {
       if (has('p1') && cur.p1 > 0) it.pts[1].p = cur.p1;
       if (has('stop') && cur.stop > 0) it.stop = cur.stop;
       if (has('target') && cur.target > 0) it.target = cur.target;
-      if (ty === 'alert') it.fired = null;
+      if (ty === 'alert') d.rearm(it);
       delete it.fillA;
       d._changed();
       if (ty === 'ftpo') a.ensureNeeds();
@@ -676,15 +746,18 @@ export class UI {
       ${foreign.length ? `<div class="wl-sec" style="margin-top:8px">Andere Geräte – werden mit überwacht</div><div class="alert-list">${foreign.map(o => `<div class="al-row ${o.fired ? 'fired' : ''}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc(o.dev)} · ${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}${o.fired ? ' · ausgelöst' : ''}</span></div>`).join('')}</div>` : ''}
       <button class="row-btn" id="alRemote">${ICON.alert}<span>Geräte verbinden: Alarme auf Handy, PC und VPS</span><b>${esc(rwTxt)}</b></button>
       <button class="row-btn" id="alLevels">${ICON.layers}<span>Handy-Nachricht (ntfy / Discord / Telegram) und Level-Alarme</span><b>${push ? 'Handy an' : 'Handy aus'}</b></button>
-      <div class="dlg-foot">${perm === 'default' ? '<button class="tb" id="alPerm">Benachrichtigungen erlauben</button>' : ''}<button class="tb" id="alNew">${ICON.alert}<span>Alarm beim aktuellen Kurs</span></button><div class="grow"></div><button class="tb primary" id="alOk">Fertig</button></div></div>`);
+      <div class="dlg-foot">${perm === 'default' ? '<button class="tb" id="alPerm">Benachrichtigungen erlauben</button>' : ''}<button class="tb" id="alNew">${ICON.alert}<span>Alarm beim aktuellen Kurs</span></button><button class="tb" id="alLine" title="Alarm an eine Linie hängen (Trendlinie, VWAP, Band …) – er wandert mit ihr mit">${ICON.alert}<span>Alarm auf Linie</span></button><div class="grow"></div><button class="tb primary" id="alOk">Fertig</button></div></div>`);
     const close = this.modal('Alarme · ' + a.market.ticker(a.state.base), body);
-    $$('.al-row', body).forEach(row => {
+    // nur die eigenen Zeilen dieses Coins (die Zeilen „anderer Symbole“ und „anderer Geräte“ haben eigene bzw. keine Knöpfe)
+    $$('.al-row[data-id]', body).forEach(row => {
       const it = list.find(x => x.id === row.dataset.id);
+      if (!it) return;
       $('[data-del]', row).onclick = () => { a.drawings.remove(it); close(); this.openAlerts(); };
       $('[data-arm]', row)?.addEventListener('click', () => { it.fired = null; it.rearm = Date.now(); a.drawings._changed(); close(); this.openAlerts(); });
     });
     $('#alPerm', body)?.addEventListener('click', () => { al.askPermission(); setTimeout(() => { close(); this.openAlerts(); }, 1500); });
     $('#alNew', body).onclick = () => { if (this.newAlertPrompt()) { close(); this.openAlerts(); } };
+    $('#alLine', body).onclick = () => { close(); this.openLineAlarmPicker(); };
     $('#alOk', body).onclick = close;
     $('#alLevels', body).onclick = () => { close(); this.openLevelAlerts(); };
     $('#alRemote', body).onclick = () => { close(); this.openRemoteWatch(); };
@@ -1512,7 +1585,7 @@ export class UI {
   /** Alle Alarm-Linien je Symbol: die des offenen Charts direkt aus dem Chart, alle anderen aus den Zeichnungs-Speichern. */
   alertGroups() {
     const a = this.app, st = a.state;
-    const own = a.alerts.list().map(it => ({ id: it.id, base: st.base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, own: it }));
+    const own = a.alerts.list().map(it => ({ id: it.id, base: st.base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, own: it, dyn: !!it.link }));
     const ids = new Set(own.map(x => x.id));
     const groups = new Map();
     if (own.length) groups.set(st.base, own);
@@ -1564,7 +1637,7 @@ export class UI {
     this._apSig = sig;
     const nAct = groups.reduce((n, [, l]) => n + l.filter(x => !x.fired).length, 0);
     const cond = (c) => (ALERT_CONDS.find(x => x[0] === c) || ALERT_CONDS[0])[1];
-    head.innerHTML = `<b>Alarme</b><span class="muted">${nAct} aktiv · alle Coins</span><div class="grow"></div><button class="tb icon" id="apNew" title="Neuer Alarm für ${esc(a.market.ticker(st.base))} (im Chart: Alt+A beim aktuellen Kurs)">${ICON.plus}</button>`;
+    head.innerHTML = `<b>Alarme</b><span class="muted">${nAct} aktiv · alle Coins</span><div class="grow"></div><button class="tb sm" id="apLine" title="Alarm an eine Linie hängen (Trendlinie, VWAP, Band …) – er wandert mit ihr mit">auf Linie</button><button class="tb icon" id="apNew" title="Neuer Alarm für ${esc(a.market.ticker(st.base))} (im Chart: Alt+A beim aktuellen Kurs)">${ICON.plus}</button>`;
     const top = body.scrollTop;
     body.innerHTML = `<div class="ap-top"><label class="chk" title="Der Wecker klingelt, bis du ihn wegklickst (höchstens 5 Minuten)"><input type="checkbox" id="apBell" ${bellCfg().bell ? 'checked' : ''}><i></i><span>Wecker</span></label><div class="grow"></div><button class="tb sm ${pushOn && !pushErr ? 'ok' : 'warn'}" id="apPush" title="${pushErr ? 'Die letzte Handy-Nachricht ging nicht raus: ' + esc(pushErr) : 'Nachricht aufs Handy, wenn ein Alarm auslöst'}">${pushErr ? 'Handy: Fehler' : pushOn ? 'Handy: an' : 'Handy einrichten'}</button></div>
       ${pushErr ? `<div class="ap-warn">Die letzte Handy-Nachricht ging nicht raus (${esc(pushErr)}). Auf „Handy: Fehler“ drücken und „Test senden“.</div>` : ''}
@@ -1573,7 +1646,7 @@ export class UI {
         return `<div class="wl-sec ap-sec ${base === st.base ? 'cur' : ''}" data-go="${esc(base)}" title="${base === st.base ? 'Dieser Chart' : 'Klicken: ' + esc(base) + ' öffnen'}">${coinBadge(base, 16)}<span>${esc(base)}</span><small>${list.filter(x => !x.fired).length} aktiv${last > 0 ? ' · ' + esc(fmtPrice(last)) : ''}</small></div>`
           + list.map(o => {
             const d = last > 0 ? (o.p / last - 1) * 100 : null;
-            return `<div class="ap-row ${o.fired ? 'fired' : ''}" data-id="${esc(o.id)}" data-base="${esc(base)}"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main"><b>${esc(fmtPrice(o.p))}</b><small>${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? 'ausgelöst<br>' + esc(fmtDateTime(o.fired, a.tz)) : d != null ? 'noch ' + (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : 'aktiv'}</span>${o.fired ? `<button class="tb icon" data-arm title="Wieder aktivieren">${ICON.reset}</button>` : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`;
+            return `<div class="ap-row ${o.fired ? 'fired' : ''}" data-id="${esc(o.id)}" data-base="${esc(base)}"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main" ${o.dyn ? 'title="Der Alarm hängt an einer Linie und wandert mit ihr mit"' : ''}><b>${esc(fmtPrice(o.p))}</b><small>${o.dyn ? '↝ ' : ''}${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? 'ausgelöst<br>' + esc(fmtDateTime(o.fired, a.tz)) : d != null ? 'noch ' + (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : 'aktiv'}</span>${o.fired ? `<button class="tb icon" data-arm title="Wieder aktivieren">${ICON.reset}</button>` : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`;
           }).join('');
       }).join('') : '<div class="muted pad">Noch keine Alarme. Oben auf „+“ drücken, im Chart Alt+A (Alarm beim aktuellen Kurs) oder das Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
       ${foreign.length ? `<div class="wl-sec ap-sec ap-fsec" title="Alarme, die du an einem anderen verbundenen Gerät gesetzt hast – dieses Gerät prüft sie mit. Löschen: am jeweiligen Gerät."><span>Andere Geräte</span><small>${foreign.filter(o => !o.fired).length} aktiv · werden hier mit geprüft</small></div>` + foreign.map(o => {
@@ -1585,6 +1658,7 @@ export class UI {
       <div class="ap-foot muted">Geprüft werden die Alarme aller Coins, solange TQI Charts in einem Fenster offen ist – auch im Hintergrund.${rw ? `<br><button class="tb sm ${rw.on ? (rw.state === 'ok' || rw.state === 'solo' ? 'ok' : rw.state === 'wait' ? '' : 'warn') : ''}" id="apRemote" title="Handy und PC verbinden: Alarme klingeln überall – mit dem Wächter auf dem VPS auch, wenn alles aus ist">${esc(this.remoteLabel(rw))}</button>` : ''}</div>`;
     body.scrollTop = top;
     $('#apNew').onclick = () => { if (this.newAlertPrompt()) this.renderAlertsPanel(); };
+    $('#apLine').onclick = () => this.openLineAlarmPicker();
     $('#apBell', body).onchange = (e) => { setBellCfg({ bell: e.target.checked }); this._apSig = ''; };
     $('#apPush', body).onclick = () => this.openPushSetup();
     $('#apHistH', body).onclick = (e) => {
@@ -2228,7 +2302,7 @@ export class UI {
       readField(e.target, st().cur);
       if (e.target.dataset.auto != null) st().rerender?.();
       // abhängige Felder aus- bzw. einschalten (z. B. Min. Volumen nur ohne Auto-Filter)
-      $$('[data-offk]', box).forEach(x => { const off = String(st().cur[x.dataset.offk]) === x.dataset.offv; x.disabled = off; x.closest('.f-row')?.classList.toggle('off', off); });
+      $$('[data-offk]', box).forEach(x => { const off = (String(st().cur[x.dataset.offk]) === x.dataset.offv) === !x.dataset.offn; x.disabled = off; x.closest('.f-row')?.classList.toggle('off', off); });
       st().onChange(true);
     });
     box.addEventListener('click', (e) => {
@@ -2513,9 +2587,11 @@ function fieldHtml(f, s) {
     default: input = esc(String(v));
   }
   if (f.color && f.t !== 'color') input += ' ' + swatchHtml(f.color, s[f.color]);
-  if (f.offIf) {
-    const off = String(s[f.offIf[0]]) === String(f.offIf[1]);
-    input = input.replace(/<(input|select)\b/, `<$1 data-offk="${f.offIf[0]}" data-offv="${f.offIf[1]}" ${off ? 'disabled' : ''}`);
+  // offIf: aus, wenn das andere Feld den Wert hat · onIf: nur an, wenn es ihn hat
+  const cond = f.offIf || f.onIf;
+  if (cond) {
+    const off = (String(s[cond[0]]) === String(cond[1])) === !!f.offIf;
+    input = input.replace(/<(input|select)\b/, `<$1 data-offk="${cond[0]}" data-offv="${cond[1]}" ${f.onIf ? 'data-offn="1"' : ''} ${off ? 'disabled' : ''}`);
     return `<div class="f-row ${off ? 'off' : ''}"><label for="${id}">${esc(f.label)}</label><span class="f-ctl">${input}</span></div>`;
   }
   return `<div class="f-row"><label for="${id}">${esc(f.label)}</label><span class="f-ctl">${input}</span></div>`;

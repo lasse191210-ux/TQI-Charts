@@ -2,7 +2,7 @@
 // die aller anderen Symbole im Alarm-Wächter (alertwatch.js), damit du das Symbol nicht offen haben musst.
 // Auslösung: Wecker (klingelt bis zum Wegklicken), Hinweis im Chart, Vibration, System-Benachrichtigung und – wenn eingerichtet –
 // Nachricht aufs Handy (ntfy, Discord, Telegram). Funktioniert, solange TQI Charts offen ist (PC reicht, auch im Hintergrund).
-import { fmtPrice, claimOnce } from './util.js';
+import { fmtPrice, claimOnce, alarmClaimKey } from './util.js';
 import { APP } from './config.js';
 import { ringBell, bellCfg } from './alarmbell.js';
 import { logAlarm } from './alarmlog.js';
@@ -29,14 +29,18 @@ export class Alerts {
   list() { return (this.app.drawings?.items || []).filter(x => x.type === 'alert'); }
 
   /** Nach dem Wechsel des Symbols: neu anfangen (kein Auslösen durch Sprung zum neuen Kurs). */
-  reset() { this.lastPrice = null; }
+  reset() { this.lastPrice = null; this.app.objAlerts?.reset(); }
 
   check(price) {
     const prev = this.lastPrice;
     this.lastPrice = price;
-    if (prev == null || prev === price) return;
+    if (prev == null) return;
+    const oa = this.app.objAlerts;
     for (const it of this.list()) {
-      if (it.fired) continue;
+      if (it.fired) { if (it.link) oa?.mem.delete(it.id); continue; }   // ausgelöst: gemerkte Seite vergessen (wieder scharf = neu anfangen)
+      // Alarm an einer Linie (Trendlinie, VWAP-Band …): die Linie bewegt sich selbst – eigene Prüfung mit ihrem Stand von jetzt
+      if (it.link && oa) { const r = oa.check(it, price); if (r) this.fire(it, r.up, price); continue; }
+      if (prev === price) continue;
       const p = it.pts[0].p;
       const up = prev < p && price >= p, dn = prev > p && price <= p;
       const c = it.cond || 'cross';
@@ -48,19 +52,19 @@ export class Alerts {
     const a = this.app;
     it.fired = Date.now();
     a.drawings._changed();
-    if (!claimOnce('alert|' + it.id, 30000)) return; // schon in einer anderen Zelle / einem anderen Fenster gemeldet
-    this.announce({ base: a.state.base, level: it.pts[0].p, up, price, note: it.note, id: it.id });
+    if (!claimOnce(alarmClaimKey(it.id, it.rearm), 30000)) return; // schon in einer anderen Zelle / einem anderen Fenster gemeldet
+    this.announce({ base: a.state.base, level: it.pts[0].p, up, price, note: it.note, id: it.id, rearm: it.rearm });
   }
 
   /** Ausgelösten Preis-Alarm melden: Wecker, Hinweis, Vibration, System-Benachrichtigung, Handy. */
-  announce({ base, level, up, price, note, id, push }) {
+  announce({ base, level, up, price, note, id, push, rearm }) {
     const a = this.app;
     const own = base === a.state.base;
     const name = own ? a.market.ticker(base) : base;
     const dec = own ? a.priceDec : undefined;
     const txt = `${name} ${up ? '↑' : '↓'} ${fmtPrice(level, dec)}${note ? ' · ' + note : ''}`;
     const full = txt + ` (Kurs ${fmtPrice(price, dec)})`;
-    logAlarm({ k: 'p', b: base, x: full, id });
+    logAlarm({ k: 'p', b: base, x: full, id, after: rearm });
     a.ui.toast('🔔 Alarm: ' + full, 'alert', 12000);
     // Alarme auf allen Geräten: hat ein anderes Gerät oder der Wächter schon gemeldet, keine zweite Handy-Nachricht;
     // sonst aufs Handy schicken und den anderen Bescheid geben (mit dem Ergebnis: ging die Handy-Nachricht raus?)

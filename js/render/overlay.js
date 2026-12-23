@@ -36,12 +36,13 @@ export class Scene {
   tpo(o) { this.tpos.push(o); }
   /** Volumenprofil: { prof | dyn, from, to, place, widthFrac, mode, Farben, pocLine, vaLines, extendPoc } */
   profile(o) { this.profiles.push(o); }
+  /** name: Name der Linie für Alarme – auch dann, wenn die Beschriftung (label) im Chart ausgeschaltet ist. */
   /** Linie je Kerze. rebase: Vergleichswerte (z. B. Schlusskurse des Charts) – die Linie startet am ersten sichtbaren
    *  Bar auf derselben Höhe wie diese (Symbol vergleichen wie TradingView, prozentual). */
-  line(vals, o = {}) { this.lines.push({ vals, color: o.color || '#888', width: o.width || 1, dash: o.dash || null, breaks: o.breaks || null, label: o.label || null, lc: o.lc || o.color, alpha: o.alpha ?? 1, rebase: o.rebase || null }); }
+  line(vals, o = {}) { this.lines.push({ vals, color: o.color || '#888', width: o.width || 1, dash: o.dash || null, breaks: o.breaks || null, label: o.label || null, name: o.name || o.label || null, lc: o.lc || o.color, alpha: o.alpha ?? 1, rebase: o.rebase || null }); }
   fill(a, b, o = {}) { this.fills.push({ a, b, color: o.color || 'rgba(128,128,128,.15)', breaks: o.breaks || null }); }
   /** Horizontales Level: p, from (ms), to (ms | null = bis rechts), ext (Kerzen nach rechts statt bis Rand). */
-  level(o) { this.levels.push(Object.assign({ width: 1, dash: null, color: '#888', label: null, lc: null, to: null, ext: null, alpha: 1 }, o)); }
+  level(o) { const x = Object.assign({ width: 1, dash: null, color: '#888', label: null, lc: null, to: null, ext: null, alpha: 1 }, o); if (!x.name) x.name = x.label; this.levels.push(x); }
   box(o) { this.boxes.push(Object.assign({ fill: 'rgba(128,128,128,.15)', stroke: null, label: null, lc: null, to: null, ext: null, labelPos: 'right' }, o)); }
   barBox(o) { this.barBoxes.push(o); }
   mark(o) { this.marks.push(Object.assign({ shape: 'up', color: '#888', size: 7, text: null }, o)); }

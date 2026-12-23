@@ -358,6 +358,9 @@ export function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 export function uid() { return Math.random().toString(36).slice(2, 10); }
 /** Meldung nur einmal auslösen, auch wenn mehrere Fenster/Zellen offen sind (gemeinsamer Browser-Speicher). */
+/** Schlüssel der „schon gemeldet“-Sperre eines Preis-Alarms. Mit dem Zeitpunkt des letzten Scharfstellens: ein wieder
+ *  scharf gestellter Alarm ist ein neuer Fall und darf sich sofort wieder melden. */
+export const alarmClaimKey = (id, rearm = 0) => 'alert|' + id + '|' + (+rearm || 0);
 export function claimOnce(key, ms = 60000) {
   try {
     const k = 'tqi-claim:' + key, now = Date.now(), t = +localStorage.getItem(k) || 0;

@@ -12,6 +12,7 @@ import { OptionsData, GexMapData } from './options.js';
 import { AtasBridge } from './atas.js';
 import { AtasPanels } from './atasui.js';
 import { Alerts } from './alerts.js';
+import { ObjAlerts } from './objalerts.js';
 import { AlertWatch } from './alertwatch.js';
 import { Trader } from './trader.js';
 import { Replay } from './replay.js';
@@ -142,6 +143,7 @@ export class App {
     setInterval(() => this.bt.save(), 30000);
     window.addEventListener('pagehide', () => this.bt.save());
     this.alerts = new Alerts(this);
+    this.objAlerts = new ObjAlerts(this);   // Alarme an Linien (Trendlinie, VWAP-Band …)
     this.lvAlerts = new LevelAlerts(this);
     // Alarm-Linien aller Symbole überwachen (ein Fenster je Browser übernimmt das)
     this.alertWatch = new AlertWatch(this);
@@ -1016,8 +1018,9 @@ export class App {
       const sc = this.focus ? (hidden ||= new Scene()) : scene;
       const n0 = sc.levels.length, n1 = sc.lines.length, n2 = sc.boxes.length;
       try { T.draw(ind.s, d, sc, ctx); } catch (e) { console.error(ind.type, e); }
-      for (let k = n0; k < sc.levels.length; k++) sc.levels[k].src = ind.type;
-      for (let k = n1; k < sc.lines.length; k++) sc.lines[k].src = ind.type;
+      // Herkunft merken: Art (für die Level-Alarme) und der einzelne Indikator (für Alarme auf genau diese Linie)
+      for (let k = n0; k < sc.levels.length; k++) { sc.levels[k].src = ind.type; sc.levels[k].uid = ind.uid; }
+      for (let k = n1; k < sc.lines.length; k++) { sc.lines[k].src = ind.type; sc.lines[k].uid = ind.uid; }
       for (let k = n2; k < sc.boxes.length; k++) sc.boxes[k].src = ind.type;
     }
     // Footprint beim Reinzoomen (wie ATAS): ohne eigenen Indikator in der Liste, sobald die Kerzen breit genug sind
@@ -1032,6 +1035,7 @@ export class App {
       else { scene.level({ p: lk.p, color: LINK_COL, width: 2, dash: 'dashed', label: lk.label, lc: LINK_COL, edge: lk.edge }); scene.axisLabel(lk.p, null, LINK_COL, '#111111'); }
     }
     try { this.lvAlerts?.update(hidden || scene); } catch (e) { console.error('Level-Alarme', e); }
+    try { this.objAlerts?.refresh(hidden || scene); } catch (e) { console.error('Alarme auf Linien', e); }
     if (!this.focus) this.journal?.draw(scene, this.replay?.on ? this.replay.cut : Infinity);
     if (this.isTpo && this.tpoView && !this.focus) this.updateTpo(scene, ctx);
     this.applyBarColors(scene);

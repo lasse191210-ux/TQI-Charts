@@ -8,9 +8,10 @@
 import { RW_KEY, makeCode, makeJoin, parseJoin, publish, poll, unseen, listMessages, takeList, liveUrl } from './remoteproto.js';
 import { NTFY_RE, newNtfyTopic, pushCfg } from './push.js';
 import { allAlerts, markFired } from './alertwatch.js';
+import { lineAt } from './linealarm.js';
 import { logAlarm } from './alarmlog.js';
 import { ATAS_INFO, LiveSocket } from './exchanges.js';
-import { fmtPrice, fmtTime, claimOnce } from './util.js';
+import { fmtPrice, fmtTime, claimOnce, alarmClaimKey } from './util.js';
 
 const read = () => { try { return JSON.parse(localStorage.getItem(RW_KEY) || 'null') || {}; } catch { return {}; } };
 const POLL_MS = 30000, PING_MS = 3600e3, PONG_WAIT = 25000;
@@ -22,7 +23,7 @@ export class RemoteWatch {
   constructor(app) {
     this.app = app;
     this.cfg = read();
-    this.pong = this.cfg.pong || null;      // letzte Antwort des Wächters: { t, n, since }
+    this.pong = this.cfg.pong || null;      // letzte Antwort des Wächters: { t, n, since, ver }
     this.pingT = 0; this.err = null; this.busy = false;
     this._pubT = 0; this._dirty = false;
     this.parts = new Map();                 // Listen in Teilen
@@ -66,6 +67,18 @@ export class RemoteWatch {
       role: this.cfg.role || 'own', name: this.name, devices, multi: this.cfg.multi !== false, wSeen: !!this.cfg.wSeen,
     };
   }
+  /**
+   * Läuft der Wächter noch mit einer älteren Version als `min`? Rückgabe: seine Version, sonst ''. Nur wenn ein Wächter
+   * geantwortet und seine Version genannt hat (ab 1.9.9; ohne Angabe – z. B. Antwort von vor diesem Stand – kein Hinweis).
+   */
+  watcherOlder(min) {
+    if (!this.on || !this.cfg.wSeen || !this.pong) return '';
+    const v = this.pong.ver || '';
+    if (!v) return '';
+    const a = v.split('.').map(Number), b = String(min).split('.').map(Number);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) { const x = a[i] || 0, y = b[i] || 0; if (x !== y) return x < y ? v : ''; }
+    return '';
+  }
   /** Einschalten (legt beim ersten Mal das Abgleich-Thema an) bzw. ausschalten. */
   enable() {
     this.save({ on: true, role: this.cfg.role || 'own', dev: this.cfg.dev || newId(), topic: NTFY_RE.test(this.cfg.topic || '') ? this.cfg.topic : newNtfyTopic('tqiw-'), listHash: '' });
@@ -105,11 +118,32 @@ export class RemoteWatch {
 
   /** Aktive Preis-Alarme aller Coins (ohne das ATAS-Symbol – dafür gibt es auf den anderen Geräten keine Kurse). */
   collect() {
-    const out = [];
+    const out = [], now = Date.now();
+    this._lp ||= new Map();   // Alarme an Linien: zuletzt gemeldeter Stand { p, t }
+    const ids = new Set();
     for (const [base, list] of allAlerts()) {
       if (ATAS_INFO && base === ATAS_INFO.symbol) continue;
-      for (const o of list) out.push({ id: o.id, base, p: o.p, cond: o.cond, note: o.note, rearm: o.rearm || 0 });
+      for (const o of list) {
+        const x = { id: o.id, base, p: o.p, cond: o.cond, note: o.note, rearm: o.rearm || 0 };
+        if (o.dyn || o.ln) {
+          // ruht gerade (Linie hat neu angesetzt): die anderen prüfen ihn so lange nicht
+          if (o.hold > now) continue;
+          const cur = o.ln ? lineAt(o.ln, now) : o.p;
+          if (!(cur > 0)) continue;
+          // der Stand bewegt sich ständig: nur neu melden, wenn er sich merklich geändert hat, und für alle Alarme zusammen
+          // im selben Viertelstunden-Takt – sonst ginge bei jeder kleinen Bewegung (und je Alarm einzeln) eine Nachricht raus.
+          // Schräge Linien rechnen die anderen selbst nach (ln).
+          ids.add(o.id);
+          const last = this._lp.get(o.id), slot = Math.floor(now / (15 * 60000));
+          if (!last || (slot !== last.slot && Math.abs(cur - last.p) / cur >= 0.0005)) this._lp.set(o.id, { p: cur, slot });
+          x.p = this._lp.get(o.id).p;
+          if (o.ln) x.ln = o.ln;
+          x.dyn = 1;
+        }
+        out.push(x);
+      }
     }
+    for (const id of [...this._lp.keys()]) if (!ids.has(id)) this._lp.delete(id);
     return out.sort((a, b) => (a.base + a.id).localeCompare(b.base + b.id));
   }
   /** Alarme der anderen Geräte, die hier mit geprüft werden: Map Coin → Liste (ohne schon gemeldete). */
@@ -121,7 +155,7 @@ export class RemoteWatch {
       for (const o of f.items || []) {
         if (seen[o.id] && !((o.rearm || 0) > seen[o.id])) continue;
         const l = out.get(o.base) || [];
-        if (!l.some(x => x.id === o.id)) l.push({ id: o.id, base: o.base, p: o.p, cond: o.cond, note: o.note, rearm: o.rearm || 0, fired: 0, keys: [], foreign: f.name || 'Gerät' });
+        if (!l.some(x => x.id === o.id)) l.push({ id: o.id, base: o.base, p: o.p, cond: o.cond, note: o.note, rearm: o.rearm || 0, fired: 0, keys: [], foreign: f.name || 'Gerät', ln: o.ln || null, dyn: !!o.dyn, hold: 0 });
         out.set(o.base, l);
       }
     }
@@ -174,7 +208,7 @@ export class RemoteWatch {
     const a = this.app;
     this._note(it.id, t);
     const full = `${it.base} ${up ? '↑' : '↓'} ${fmtPrice(it.p)}${it.note ? ' · ' + it.note : ''} (Kurs ${fmtPrice(price)})`;
-    logAlarm({ t, k: 'p', b: it.base, x: full, id: it.id, src: 'dev' });
+    logAlarm({ t, k: 'p', b: it.base, x: full, id: it.id, src: 'dev', after: it.rearm });
     a.ui?.toast?.(`🔔 Alarm (${it.foreign}): ${full}`, 'alert', 12000);
     a.alerts?.ring(full, { id: it.id, base: it.base, level: it.p });
     a.alertWatch?.refresh();
@@ -243,7 +277,7 @@ export class RemoteWatch {
         } else if (d.k === 'drop' && d.dv && d.dv !== me) {
           if (foreign[d.dv] && (+d.t || m.time) >= (foreign[d.dv].t || 0)) { delete foreign[d.dv]; lists = true; }
         } else if (d.k === 'pong' || d.k === 'state') {
-          const p = { t: +d.t || m.time, n: +d.n || 0, since: +d.since || 0 };
+          const p = { t: +d.t || m.time, n: +d.n || 0, since: +d.since || 0, ver: /^\d+(\.\d+){1,3}$/.test(String(d.ver || '')) ? String(d.ver) : '' };
           if (!this.pong || p.t >= this.pong.t) this.pong = p;
           patch.wSeen = true; patch.multi = +d.m >= 1;
           for (const [id, t] of d.fired || []) if (!seen[id]) { seen[id] = +t; this.others.add(id); fired.push([{ id, by: 'vps' }, +t]); }
@@ -270,10 +304,11 @@ export class RemoteWatch {
     const a = this.app;
     let hit = null;
     for (const [base, list] of allAlerts({ includeFired: true })) for (const o of list) if (o.id === d.id) hit = { ...o, base };
-    let info;
+    let info, rearm = 0;   // rearm: wann der Alarm zuletzt scharf gestellt wurde – was davor im Verlauf steht, ist ein anderer Fall
     if (hit) {
       if (hit.fired || (hit.rearm || 0) > t) return;
-      claimOnce('alert|' + hit.id, 30000);
+      claimOnce(alarmClaimKey(hit.id, hit.rearm), 30000);
+      rearm = hit.rearm || 0;
       markFired(hit.id, hit.keys, t);
       const own = a.drawings?.items?.find(x => x.id === hit.id);
       if (own && !own.fired) { own.fired = t; a.drawings._changed(); }
@@ -284,12 +319,16 @@ export class RemoteWatch {
       for (const x of Object.values(this.cfg.foreign || {})) for (const o of x.items || []) if (o.id === d.id) f = o;
       const base = /^[A-Z0-9]{1,16}$/.test(String(d.base || '')) ? String(d.base) : f?.base, p = +d.p > 0 ? +d.p : f?.p;
       if (!base || !(p > 0)) return;                          // Sammelmeldung ohne Einzelheiten: nichts zu zeigen
-      if (!claimOnce('alert|' + d.id, 30000)) return;         // hier schon gemeldet (dieses Gerät hat ihn selbst mit geprüft)
+      // inzwischen wieder scharf gestellt (Meldung von vorher, z. B. beim Öffnen nachgelesen): das ist der alte Fall – er darf
+      // den wieder scharfen Alarm hier nicht als „schon gemeldet“ sperren
+      const stale = (f?.rearm || 0) > t;
+      if (!claimOnce(alarmClaimKey(d.id, stale ? -1 : f?.rearm), 30000)) return;   // hier schon gemeldet (dieses Gerät hat ihn selbst mit geprüft)
+      rearm = stale ? 0 : f?.rearm || 0;
       info = { base, p, up: d.up != null ? !!d.up : f?.cond !== 'down', note: String(d.note || f?.note || '').slice(0, 40), px: +d.px || 0 };
     }
     const who = d.by === 'vps' ? 'vom Wächter auf dem VPS gemeldet' : `von ${String(d.dn || 'einem anderen Gerät').slice(0, 20)} gemeldet`;
     const txt = `${info.base} ${info.up ? '↑' : '↓'} ${fmtPrice(info.p)}${info.note ? ' · ' + info.note : ''}${info.px > 0 ? ` (Kurs ${fmtPrice(info.px)})` : ''}`;
-    if (logAlarm({ t, k: 'p', b: info.base, x: txt, id: d.id, src: d.by === 'vps' ? 'vps' : 'dev' })) {
+    if (logAlarm({ t, k: 'p', b: info.base, x: txt, id: d.id, src: d.by === 'vps' ? 'vps' : 'dev', after: rearm })) {
       a.ui?.toast?.(`🔔 Alarm um ${fmtTime(t, a.tz)} (${who}): ${txt}`, 'alert', 10000);
       if (Date.now() - t < RING_MAX_AGE) a.alerts?.ring(txt, { id: d.id, base: info.base, level: info.p });
     }

@@ -1,6 +1,6 @@
 // VWAP mit VAH/VAL (±1σ) und Bändern, Rolling VWAP, Perioden-Zusammenfassungen.
 // Rechnung wie im ATAS-Nachbau (KeyLevelsAll): Summen aus src·v, v, v·src², σ = √(Σv·src²/Σv − vwap²).
-import { periodStart, nextTf, floorTf } from '../util.js';
+import { periodStart, nextTf, floorTf, DAY } from '../util.js';
 
 export function srcOf(b, kind) {
   switch (kind) {
@@ -43,6 +43,47 @@ export function anchoredVwap(bars, { source = 'ohlc4', period = 'day', offset = 
     }
   }
   return { vwap, sd, isNew, pStart, prev, cur: partial ? null : { start: cur, vwap: lastV, sd: lastS } };
+}
+
+/**
+ * Composite-VWAP über mehrere Tage: an jedem Tag der VWAP ab Tagesbeginn vor (days − 1) Tagen – also heute plus die Tage
+ * davor zusammen (3 Tage = heute, gestern, vorgestern). Mit jedem neuen Tag fällt der älteste Tag heraus: der Anker rückt
+ * einen Tag weiter, die Linie springt dort. Ausgabe wie anchoredVwap: isNew = 1 an jedem Tagesbeginn, pStart = Tagesbeginn,
+ * prev = Endwert je abgeschlossenem Tag (für den Kasten „Composite bis gestern“ über dem nächsten Tag).
+ * Solange die Daten nicht bis zum Anker zurückreichen, NaN (kein angefangener Composite).
+ * Je Tag wird das Fenster neu aufsummiert (kein Abziehen alter Kerzen) – die Werte sind damit genau wie direkt gerechnet.
+ */
+export function compositeVwap(bars, { source = 'ohlc4', days = 3, offset = 0 } = {}) {
+  const n = bars.length;
+  const vwap = new Float64Array(n).fill(NaN), sd = new Float64Array(n).fill(NaN);
+  const isNew = new Uint8Array(n), pStart = new Float64Array(n);
+  const prev = [];
+  if (!n) return { vwap, sd, isNew, pStart, prev, cur: null };
+  const N = Math.max(1, Math.round(days) || 1);
+  const ref = bars[0].c, t0 = bars[0].t;
+  let s0 = 0, s1 = 0, s2 = 0, j = 0, cur = NaN, lastV = NaN, lastS = NaN, full = false;
+  for (let i = 0; i < n; i++) {
+    const b = bars[i];
+    const ds = periodStart(b.t, 'day', offset);
+    if (ds !== cur) {
+      if (!Number.isNaN(cur) && full && Number.isFinite(lastV)) prev.push({ start: cur, vwap: lastV, sd: lastS });
+      cur = ds; isNew[i] = 1;
+      const win = ds - (N - 1) * DAY;
+      full = t0 <= win;
+      while (j < i && bars[j].t < win) j++;
+      s0 = s1 = s2 = 0; lastV = lastS = NaN;
+      for (let k = j; k < i; k++) { const q = bars[k], pq = srcOf(q, source) - ref; s0 += q.v; s1 += pq * q.v; s2 += q.v * pq * pq; }
+    }
+    const p = srcOf(b, source) - ref, v = b.v;
+    s0 += v; s1 += p * v; s2 += v * p * p;
+    pStart[i] = ds;
+    if (s0 > 0) {
+      const m = s1 / s0;
+      lastV = m + ref; lastS = Math.sqrt(Math.max(0, s2 / s0 - m * m));
+      if (full) { vwap[i] = lastV; sd[i] = lastS; }
+    }
+  }
+  return { vwap, sd, isNew, pStart, prev, cur: full && Number.isFinite(lastV) ? { start: cur, vwap: lastV, sd: lastS } : null };
 }
 
 /** Aktuelle und vorherige Periode (VWAP, σ) aus beliebigen Kerzen (z. B. 30m- oder Tageskerzen). */

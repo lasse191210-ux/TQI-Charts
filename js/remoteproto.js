@@ -94,9 +94,15 @@ export function unseen(msgs, ids) {
   if (ids.length > 300) ids.splice(0, ids.length - 300);
   return out;
 }
-/** Alarm-Liste in Nachrichten zerlegen (jede höchstens ~3000 Zeichen). Eintrag: [id, Coin, Preis, Bedingung, Notiz, wieder scharf seit]. */
+/** Alarm-Liste in Nachrichten zerlegen (jede höchstens ~3000 Zeichen). Eintrag: [id, Coin, Preis, Bedingung, Notiz, wieder scharf seit]
+ *  und ab 1.9.11 bei Alarmen an einer Linie ein siebtes Feld: die schräge Linie [t1, p1, t2, p2, log] zum Nachrechnen oder
+ *  1 = der Preis ist der letzte Stand einer Indikator-Linie (bewegt sich). Ältere Versionen lesen nur die ersten sechs. */
 export function listMessages(items, seq, t = Date.now(), dev = null) {
-  const rows = items.map(o => [String(o.id).slice(0, 24), String(o.base).slice(0, 16), +o.p, o.cond === 'up' ? 'u' : o.cond === 'down' ? 'd' : 'c', String(o.note || '').slice(0, 40), +o.rearm || 0]);
+  const rows = items.map(o => {
+    const r = [String(o.id).slice(0, 24), String(o.base).slice(0, 16), +o.p, o.cond === 'up' ? 'u' : o.cond === 'down' ? 'd' : 'c', String(o.note || '').slice(0, 40), +o.rearm || 0];
+    if (Array.isArray(o.ln) && o.ln.length >= 4) r.push(o.ln.slice(0, 5).map(Number)); else if (o.dyn) r.push(1);
+    return r;
+  });
   const parts = [[]];
   let len = 0;
   for (const r of rows) {
@@ -121,7 +127,10 @@ export function takeList(parts, d, time) {
   const items = [];
   for (let i = 0; i < got.n; i++) for (const r of got.p.get(i) || []) {
     if (!Array.isArray(r) || !(+r[2] > 0) || !/^[A-Z0-9]{1,16}$/.test(String(r[1]))) continue;
-    items.push({ id: String(r[0]).slice(0, 24), base: String(r[1]), p: +r[2], cond: condOf(r[3]), note: String(r[4] || '').slice(0, 40), rearm: +r[5] || 0 });
+    const x = { id: String(r[0]).slice(0, 24), base: String(r[1]), p: +r[2], cond: condOf(r[3]), note: String(r[4] || '').slice(0, 40), rearm: +r[5] || 0 };
+    if (Array.isArray(r[6]) && r[6].length >= 4 && r[6].slice(0, 4).every(v => Number.isFinite(+v))) { x.ln = r[6].slice(0, 5).map(Number); x.dyn = 1; }
+    else if (r[6] === 1) x.dyn = 1;
+    items.push(x);
   }
   // fertige und ältere Teile dieses Geräts wegräumen
   for (const key of [...parts.keys()]) if (key.startsWith(dv + '|') && +key.slice(dv.length + 1) <= +d.seq) parts.delete(key);

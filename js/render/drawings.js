@@ -91,11 +91,13 @@ export class Drawings {
   }
   save() { storage.set(this.key, this.items); this.app.sync?.dirty(); this.app.remoteWatch?.soon(); }
   clearAll() { this.items = []; this.sel = null; this._changed(); }
-  remove(it) { this.items = this.items.filter(x => x !== it); if (this.sel === it) this.sel = null; this._changed(); }
+  /** Löschen – ein Alarm, der an dieser Linie hängt, geht mit. */
+  remove(it) { this.items = this.items.filter(x => x !== it && !(x.type === 'alert' && x.link?.k === 'draw' && x.link.id === it.id)); if (this.sel === it) this.sel = null; this._changed(); }
   /** Zeichnung kopieren (wie TradingView „Klonen“): leicht versetzt, damit man sie sieht. */
   clone(it) {
     const c = JSON.parse(JSON.stringify(it));
     c.id = uid(); c.locked = false;
+    if (c.type === 'alert' && c.link) { delete c.link; delete c.ln; delete c.hold; delete c.lt; }   // Kopie eines Alarms an einer Linie: fester Alarm
     const dl = Math.max(2, Math.round(Math.abs(this.tToL(it.pts[1]?.t ?? it.pts[0].t) - this.tToL(it.pts[0].t)) * 0.1));
     c.pts = c.pts.map(q => ({ t: this.lToT(this.tToL(q.t) + dl), p: q.p }));
     this.items.push(c); this.sel = c; this._changed();
@@ -278,7 +280,7 @@ export class Drawings {
       const hit = this._hit(x, y);
       if (!hit) { if (this.sel) { this.sel = null; this._changed(false); } return; }
       this.sel = hit.item;
-      if (this.app.state.drawLock || hit.item.locked) { this._changed(false); return; }
+      if (this.app.state.drawLock || hit.item.locked || hit.item.link) { this._changed(false); return; }   // Alarm an einer Linie: sein Stand kommt von ihr
       this.chart.applyOptions({ handleScroll: false, handleScale: false });
       this.drag = { ...hit, x0: x, y0: y, orig: JSON.parse(JSON.stringify(hit.item.pts)), origExtra: { ...hit.item } };
       try { el.setPointerCapture(e.pointerId); } catch { /* egal */ }
@@ -309,7 +311,7 @@ export class Drawings {
       const hit = !this.app.state.drawHide ? this._hit(x, y) : null;
       if (hit) { this.sel = hit.item; this._changed(false); this.app.ui.openDrawingMenu(hit.item, e.clientX, e.clientY); return; }
       const p = this.series && y < el.clientHeight - 26 ? this.series.coordinateToPrice(y) : null;
-      this.app.ui.openChartMenu(e.clientX, e.clientY, p);
+      this.app.ui.openChartMenu(e.clientX, e.clientY, p, { x, y });
     }, true);
     // Doppelklick auf eine Zeichnung → Einstellungen
     el.addEventListener('dblclick', (e) => {
@@ -374,7 +376,7 @@ export class Drawings {
     const d = this.drag, it = d.item;
     const pt = this.pointAt(x, y);
     if (!pt) return;
-    if (it.type === 'alert') it.fired = null;
+    if (it.type === 'alert') this.rearm(it);
     const p0 = this.pointAt(d.x0, d.y0);
     if (it.type === 'avwap') { it.pts[0] = { t: d.handle === 0 ? pt.t : this.lToT(Math.round(this.tToL(d.orig[0].t) + this.tToL(pt.t) - this.tToL(p0.t))), p: pt.p }; this._axisViews = this._buildAxis(); this.requestUpdate?.(); return; }
     if (d.handle === 'off') { it.off = pt.p - this._baseAt(it, pt.t); this._axisViews = this._buildAxis(); this.requestUpdate?.(); return; }
@@ -403,6 +405,29 @@ export class Drawings {
     if (l0 == null || l1 == null || l == null || l1 === l0) return a.p;
     return a.p + (b.p - a.p) * (l - l0) / (l1 - l0);
   }
+  /**
+   * Preis einer Linien-Zeichnung zu einem Zeitpunkt – so, wie sie im Chart liegt (linear in Kerzen, auf der Log-Skala gerade).
+   * Für Alarme läuft eine Trendlinie nach rechts weiter. NaN, wo die Linie nicht liegt (Strahl nach links, vor ihrem Anfang).
+   * Anchored VWAP: sein aktueller Wert; part = ±1, ±2, ±3 für das Band darüber / darunter (Standardabweichungen).
+   */
+  lineLevel(it, t = Date.now(), part = 0) {
+    if (it.type === 'hline' || it.type === 'hray') return it.pts[0].p;
+    if (it.type === 'avwap') {
+      const r = this._avwap(it), n = r ? r.v.length : 0;
+      if (!n) return NaN;
+      const v = r.v[n - 1] + (+part || 0) * r.sd[n - 1];
+      return v > 0 ? v : NaN;
+    }
+    if (it.type !== 'trend' && it.type !== 'ray') return NaN;
+    const a = it.pts[0], b = it.pts[1];
+    const la = this.tToL(a.t), lb = this.tToL(b.t), l = this.tToL(t);
+    if (la == null || lb == null || l == null || la === lb) return NaN;
+    if (it.type === 'ray') { if (lb < la || l < la) return NaN; }
+    else if (l < Math.min(la, lb) && !it.extL) return NaN;
+    const f = (l - la) / (lb - la);
+    const v = this.app.state.log && a.p > 0 && b.p > 0 ? Math.exp(Math.log(a.p) + (Math.log(b.p) - Math.log(a.p)) * f) : a.p + (b.p - a.p) * f;
+    return v > 0 ? v : NaN;
+  }
   /** Kanal: Grundlinie und Parallele in Bildschirm-Koordinaten (CSS-Pixel), verlängert wie eingestellt. */
   _chanLines(it, W) {
     const g = this._geom(it);
@@ -422,6 +447,14 @@ export class Drawings {
   }
 
   // ---------------------------------------------------------------- Treffer
+  /** Ausgelösten Alarm wieder scharf stellen – mit Zeitpunkt, damit ihn auch die anderen Geräte und der Wächter wieder prüfen. */
+  rearm(it) {
+    if (!it || it.type !== 'alert' || !it.fired) return false;
+    it.fired = null; it.rearm = Date.now();
+    return true;
+  }
+  /** Hängt ein scharfer Alarm an dieser Zeichnung? */
+  _alarmOn(it) { return this.items.some(x => x.type === 'alert' && !x.fired && x.link && x.link.k === 'draw' && x.link.id === it.id); }
   _geom(it) {
     const a = it.pts[0], b = it.pts[1];
     return { x1: this.tToX(a.t), y1: this.pToY(a.p), x2: this.tToX(b.t), y2: this.pToY(b.p) };
@@ -472,7 +505,8 @@ export class Drawings {
           if (b && x >= b.xa - 4 && x <= b.xb + 4 && y >= b.yt - 4 && y <= b.yb + 4) return { item: it };
           break;
         }
-        case 'hline': case 'alert': if (Math.abs(y - g.y1) < 6) return { item: it }; break;
+        case 'hline': if (Math.abs(y - g.y1) < 6) return { item: it }; break;
+        case 'alert': if (Math.abs(y - g.y1) < 6 && (!it.link || x >= W - 230)) return { item: it }; break;
         case 'hray': if (Math.abs(y - g.y1) < 6 && x >= g.x1 - 6) return { item: it }; break;
         case 'vline': if (g.x1 != null && Math.abs(x - g.x1) < 6) return { item: it }; break;
         case 'trend': case 'ray': {
@@ -616,6 +650,14 @@ export class Drawings {
             if (k != null && (it.type === 'ray' || it.ext)) { const xe = x2 > x1 ? W / hr : 0; y2 = y1 + k * (xe - x1); x2 = xe; }
             if (k != null && it.extL) { const xs = g.x2 > g.x1 ? 0 : W / hr; y1 = g.y1 + k * (xs - g.x1); x1 = xs; }
             ctx.beginPath(); ctx.moveTo(X(x1), Y(y1)); ctx.lineTo(X(x2), Y(y2)); ctx.stroke();
+            // hängt ein Alarm an der Trendlinie, läuft sie für ihn nach rechts weiter: dünn gestrichelt bis zum jetzigen Stand
+            if (k != null && it.type === 'trend' && !it.ext && this._alarmOn(it)) {
+              const xr = Math.max(g.x1, g.x2), yr = g.x2 >= g.x1 ? g.y2 : g.y1, xn = this.tToX(Date.now());
+              if (xn != null && xn > xr + 2) {
+                ctx.save(); ctx.globalAlpha = 0.55; ctx.lineWidth = Math.max(1, hr); ctx.setLineDash([4 * hr, 4 * hr]);
+                ctx.beginPath(); ctx.moveTo(X(xr), Y(yr)); ctx.lineTo(X(xn), Y(yr + k * (xn - xr))); ctx.stroke(); ctx.restore();
+              }
+            }
             handles.push([g.x1, g.y1], [g.x2, g.y2]);
             break;
           }
@@ -828,15 +870,17 @@ export class Drawings {
           case 'alert': {
             const y = Math.round(Y(g.y1)) + 0.5;
             const c = it.fired ? '#787b86' : (th.dark ? '#d1d4dc' : '#131722');
-            ctx.strokeStyle = c; ctx.lineWidth = Math.max(1, hr);
-            ctx.setLineDash([6 * hr, 4 * hr]);
-            ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
-            ctx.setLineDash([]);
             const cond = (ALERT_CONDS.find(q => q[0] === (it.cond || 'cross')) || ALERT_CONDS[0])[1];
-            const txt = it.fired ? `Alarm ausgelöst · ${this.app.fmt(it.pts[0].p)}` : `Alarm: ${cond} ${this.app.fmt(it.pts[0].p)}`;
+            // Alarm an einer Linie: Name der Linie dazu, und nur ein kurzes Stück rechts statt quer über den Chart
+            const what = it.link ? ' · ' + (it.link.k === 'ind' ? it.link.label : (it.note || 'Linie')) : '';
+            const txt = it.fired ? `Alarm ausgelöst · ${this.app.fmt(it.pts[0].p)}${what}` : `Alarm: ${cond} ${this.app.fmt(it.pts[0].p)}${what}`;
             ctx.font = font(10.5, 600); ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
             const tw = ctx.measureText(txt).width;
             const bx = W - tw - 30 * hr;
+            ctx.strokeStyle = c; ctx.lineWidth = Math.max(1, hr);
+            ctx.setLineDash([6 * hr, 4 * hr]);
+            ctx.beginPath(); ctx.moveTo(it.link ? Math.max(0, bx - 34 * hr) : 0, y); ctx.lineTo(W, y); ctx.stroke();
+            ctx.setLineDash([]);
             bell(ctx, bx - 12 * hr, y - 13 * vr, 9 * hr, c);
             ctx.fillStyle = c; ctx.fillText(txt, W - 26 * hr, y - 3 * vr);
             if (g.x1 != null) handles.push([g.x1, g.y1]);

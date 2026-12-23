@@ -6,6 +6,7 @@
 import { MARKETS } from './exchanges.js';
 import { tickerStream, TICKER_MARKET } from './tickerstream.js';
 import { WV_KEY, parseCode, publish, poll, unseen, listMessages, takeList } from './remoteproto.js';
+import { lineAt, crossMoving } from './linealarm.js';
 import { sendPush, pushNames, pushReady } from './push.js';
 import { APP } from './config.js';
 import { fmtPrice, fmtDateTime, fmtTime, escapeHtml as esc, nf, localTz } from './util.js';
@@ -29,6 +30,7 @@ export function hostWatch(root) {
   const R = {
     since: Date.now(), sock: null, sockKey: '', sockSt: 'off', lastTick: 0, prev: new Map(), parts: new Map(),
     syncT: 0, syncErr: null, pushErr: null, pongT: 0, stateT: 0, pending: new Map(), locked: null, pollBusy: false, tickT: 0, noPx: new Set(),
+    mem: new Map(),   // Alarme an Linien: Seite und letzter Stand je Alarm
   };
   document.title = 'TQI Alarm-Wächter';
   document.body.classList.add('flow-host');
@@ -75,9 +77,11 @@ export function hostWatch(root) {
     const nMiss = act.filter(o => miss.has(o.base)).length;
     const devs = Object.values(S.lists).filter(f => (f.items || []).length).map(f => `${f.name || 'Gerät'} (${f.items.length})`).sort();
     const many = Object.keys(S.lists).length > 1;
-    const rows = act.slice().sort((a, b) => a.base.localeCompare(b.base) || b.p - a.p).map(o => {
-      const px = R.prev.get(o.base), d = px > 0 ? (o.p / px - 1) * 100 : null;
-      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(o.p))}</span><span class="muted">${many ? `<i class="wv-dev">${esc(o.dev || '')}</i> ` : ''}${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : miss.has(o.base) ? '' : '…'}</span><span class="wv-d ${miss.has(o.base) ? 'warn' : ''}">${miss.has(o.base) ? 'kein Kurs' : d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
+    // Alarm an einer Linie: schräge Linien mit dem Stand von jetzt, sonst der zuletzt gemeldete Stand
+    const lvl = (o) => { const v = o.ln ? lineAt(o.ln, now) : o.p; return Number.isFinite(v) ? v : o.p; };
+    const rows = act.slice().sort((a, b) => a.base.localeCompare(b.base) || lvl(b) - lvl(a)).map(o => {
+      const px = R.prev.get(o.base), d = px > 0 ? (lvl(o) / px - 1) * 100 : null;
+      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(lvl(o)))}</span><span class="muted">${many ? `<i class="wv-dev">${esc(o.dev || '')}</i> ` : ''}${o.dyn ? '<i class="wv-dev" title="Der Alarm hängt an einer Linie und wandert mit ihr mit">Linie</i> ' : ''}${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : miss.has(o.base) ? '' : '…'}</span><span class="wv-d ${miss.has(o.base) ? 'warn' : ''}">${miss.has(o.base) ? 'kein Kurs' : d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
     }).join('');
     main.innerHTML = `<div class="wv-card">
         <div class="wv-kv"><span>Kurse</span><b class="${R.sockSt === 'live' && !stale && !nMiss ? 'ok' : act.length ? 'warn' : ''}">${!act.length ? 'keine Alarme – nichts zu prüfen' : R.sockSt === 'live' && !stale ? 'live (Bybit Perp)' + (R.lastTick ? ' · letzter Kurs ' + esc(fmtTime(R.lastTick, tz, true)) : '') + (nMiss ? ` · ${nMiss} ${nMiss === 1 ? 'Alarm' : 'Alarme'} ohne Kurs` : '') : 'verbinde …'}</b></div>
@@ -122,12 +126,22 @@ export function hostWatch(root) {
     }).start();
   }
   function check(base, price) {
-    R.lastTick = Date.now();
+    const now = R.lastTick = Date.now();
     const prev = R.prev.get(base);
     R.prev.set(base, price);
     if (prev == null || prev === price) return;
     for (const it of active()) {
       if (it.base !== base || R.pending.has(it.id)) continue;
+      if (it.dyn || it.ln) {
+        // Alarm an einer Linie (ab 1.9.11): schräge Linien hier nachrechnen, sonst der zuletzt gemeldete Stand; der Stand
+        // bewegt sich – deshalb die Seite merken, statt nur den letzten Kurs zu vergleichen
+        const p = it.ln ? lineAt(it.ln, now) : it.p;
+        let m = R.mem.get(it.id);
+        if (!m) R.mem.set(it.id, m = {});
+        const r = crossMoving(m, price, p, it.cond, it.rearm || 0);
+        if (r) fire({ ...it, p }, r.up, price);
+        continue;
+      }
       const up = prev < it.p && price >= it.p, dn = prev > it.p && price <= it.p;
       if ((it.cond === 'cross' && (up || dn)) || (it.cond === 'up' && up) || (it.cond === 'down' && dn)) fire(it, up, price);
     }

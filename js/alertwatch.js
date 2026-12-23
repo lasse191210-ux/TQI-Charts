@@ -4,7 +4,8 @@
 // Ausgelöste Alarme werden in den Zeichnungen markiert, damit sie in keinem Fenster noch einmal klingeln.
 import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { tickerStream, TICKER_MARKET } from './tickerstream.js';
-import { claimOnce, uid } from './util.js';
+import { claimOnce, alarmClaimKey, uid } from './util.js';
+import { lineAt, crossMoving } from './linealarm.js';
 
 const LEAD = 'tqi-charts:alarm-leader';
 const DRAW = 'tqi-charts:draw:';
@@ -28,7 +29,8 @@ export function allAlerts({ includeFired = false } = {}) {
       if (it.fired && !includeFired) continue;
       const l = out.get(base) || [];
       let e = l.find(x => x.id === it.id);
-      if (!e) { e = { id: it.id, base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, rearm: it.rearm || 0, keys: [] }; l.push(e); }
+      // Alarm an einer Linie: ln = schräge Linie zum Nachrechnen, dyn = der Stand bewegt sich, hold = ruht bis dahin
+      if (!e) { e = { id: it.id, base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, rearm: it.rearm || 0, keys: [], ln: Array.isArray(it.ln) ? it.ln : null, dyn: !!it.link, hold: +it.hold || 0, lt: +it.lt || 0 }; l.push(e); }
       e.keys.push(k);
       out.set(base, l);
     }
@@ -54,6 +56,7 @@ export class AlertWatch {
     this.lead = false;
     this.items = new Map();
     this.prev = new Map();
+    this.mem = new Map();   // Alarme an Linien: Seite und letzter Stand je Alarm
     this.sock = null; this.sockKey = '';
     this.local = null; this.localKey = '';
     this._t = 0;
@@ -100,6 +103,7 @@ export class AlertWatch {
       else if (!(ATAS_INFO && b === ATAS_INFO.symbol)) crypto.push(b);
     }
     for (const b of [...this.prev.keys()]) if (!this.items.has(b)) this.prev.delete(b);
+    if (this.mem.size) { const ids = new Set(); for (const l of this.items.values()) for (const o of l) ids.add(o.id); for (const id of [...this.mem.keys()]) if (!ids.has(id)) this.mem.delete(id); }
     // ein Bybit-Ticker-Stream für alle Coins mit Alarm
     const mk = MARKETS[WATCH_MARKET];
     const key = crypto.sort().join(',');
@@ -123,7 +127,20 @@ export class AlertWatch {
     if (prev == null || prev === price) return;
     const list = this.items.get(base);
     if (!list) return;
+    const now = Date.now(), own = this.app.state.base === base ? this.app.drawings?.items : null;
     for (const it of [...list]) {
+      if (it.dyn || it.ln) {
+        // Alarm an einer Linie: der offene Chart dieses Symbols prüft ihn selbst (mit dem Stand von jetzt)
+        if (own && own.some(x => x.id === it.id)) continue;
+        const p = it.ln ? lineAt(it.ln, now) : it.p;
+        let m = this.mem.get(it.id);
+        if (!m) this.mem.set(it.id, m = {});
+        if (!Number.isFinite(p)) continue;
+        if (it.hold > now) { m.side = price > p ? 1 : price < p ? -1 : m.side; m.p = p; continue; }
+        const r = crossMoving(m, price, p, it.cond, it.rearm || 0);
+        if (r) { it.p = p; this.fire(it, r.up, price); }
+        continue;
+      }
       const up = prev < it.p && price >= it.p, dn = prev > it.p && price <= it.p;
       const c = it.cond;
       if ((c === 'cross' && (up || dn)) || (c === 'up' && up) || (c === 'down' && dn)) this.fire(it, up, price);
@@ -132,7 +149,8 @@ export class AlertWatch {
   fire(it, up, price) {
     const list = this.items.get(it.base) || [];
     this.items.set(it.base, list.filter(x => x !== it));
-    if (!claimOnce('alert|' + it.id, 30000)) return; // schon von einem Chart / einem anderen Fenster gemeldet
+    this.mem.delete(it.id);
+    if (!claimOnce(alarmClaimKey(it.id, it.rearm), 30000)) return; // schon von einem Chart / einem anderen Fenster gemeldet
     const t = Date.now();
     // Alarm eines anderen Geräts: hier klingeln; Handy-Nachricht und Meldung an die anderen regelt der Abgleich
     if (it.foreign) { this.app.remoteWatch?.foreignFired(it, up, price, t); return; }
@@ -140,7 +158,7 @@ export class AlertWatch {
     // eigener Chart zeigt denselben Alarm: dort auch als ausgelöst markieren
     const own = this.app.drawings?.items?.find(x => x.id === it.id);
     if (own && !own.fired) { own.fired = t; this.app.drawings._changed(); }
-    this.app.alerts?.announce({ base: it.base, level: it.p, up, price, note: it.note, id: it.id });
+    this.app.alerts?.announce({ base: it.base, level: it.p, up, price, note: it.note, id: it.id, rearm: it.rearm });
   }
   _close() { this.sock?.stop(); this.sock = null; this.sockKey = ''; this.local?.stop(); this.local = null; this.localKey = ''; }
 }

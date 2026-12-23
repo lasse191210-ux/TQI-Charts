@@ -145,11 +145,14 @@ def main():
         need(row and row[0] == near[0]['n'] and abs(row[1] - near[0]['p']) < 1e-9, 'Scanner-Zeile BTC zeigt nicht das nächste Level: ' + str(row))
         # „Am Level“: Kurs genau auf ein Level setzen (Nähe 0,3 %)
         hits0 = p.evaluate("document.querySelectorAll('#rbody .sc-row.hit').length")
-        p.evaluate("tqi.scan.setCfg({ near: 3 }); tqi.ui.renderRight()"); p.wait_for_timeout(400)
+        # Nähe so wählen, dass das nächste BTC-Level sicher darin liegt (die Testdaten hängen vom Tag ab: mal liegt es bei 1 %, mal bei 3,5 %)
+        import math
+        NEAR = max(3, math.ceil(abs(near[0]['d'])) + 1)
+        p.evaluate("tqi.scan.setCfg({ near: %d }); tqi.ui.renderRight()" % NEAR); p.wait_for_timeout(400)
         hits2 = p.evaluate("[...document.querySelectorAll('#rbody .sc-row.hit')].map(r => [r.dataset.base, r.dataset.n, r.querySelector('.sc-d').textContent])")
         R['am_level'] = [hits0, hits2[:6]]
-        exp_hits = p.evaluate("(() => { let n = 0; for (const c of [['bybit-perp','BTC'],['bybit-perp','HYPE'],['bybit-perp','ZEC'],['bybit-perp','ETH'],['bybit-perp','SOL'],['bybit-perp','XRP']]) { const px = c[1] === tqi.state.base ? tqi.bars.at(-1).c : tqi.ui.wl.get(c[1])?.last; const l = tqi.scan.near(c[0], c[1], px) || []; n += l.filter(x => Math.abs(x.d) <= 3).length; } return n; })()")
-        need(len(hits2) == exp_hits and exp_hits > hits0 and hits2[0][0] == 'BTC', f'„Am Level“ mit Nähe 3 %: {len(hits2)} Zeilen, erwartet {exp_hits} (vorher {hits0})')
+        exp_hits = p.evaluate("(() => { let n = 0; for (const c of [['bybit-perp','BTC'],['bybit-perp','HYPE'],['bybit-perp','ZEC'],['bybit-perp','ETH'],['bybit-perp','SOL'],['bybit-perp','XRP']]) { const px = c[1] === tqi.state.base ? tqi.bars.at(-1).c : tqi.ui.wl.get(c[1])?.last; const l = tqi.scan.near(c[0], c[1], px) || []; n += l.filter(x => Math.abs(x.d) <= %d).length; } return n; })()" % NEAR)
+        need(len(hits2) == exp_hits and exp_hits > hits0 and hits2[0][0] == 'BTC', f'„Am Level“ mit Nähe {NEAR} %: {len(hits2)} Zeilen, erwartet {exp_hits} (vorher {hits0})')
         p.screenshot(path=os.path.join(OUT, 'v197_03_scanner_level.png'))
         # Schalter: nur nPOC
         for k in ('w', 'm', 'q', 'y'):

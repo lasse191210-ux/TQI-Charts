@@ -5,15 +5,27 @@ import { ECON_EVENTS } from './config.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { sessionProfiles, rangeProfile } from './calc/vprofile.js';
 import { buildTpoSessions } from './render/tpo.js';
-import { anchoredVwap, rollingVwap, sessionAlignedRolling, autoResolution, projectToChart, periodSummary } from './calc/vwap.js';
+import { anchoredVwap, compositeVwap, rollingVwap, sessionAlignedRolling, autoResolution, projectToChart, periodSummary } from './calc/vwap.js';
 import { detectHvb, hvbProfile } from './calc/hvb.js';
 import { mergeProfiles, profileLevels, findSingles, findUfa, firstTouch } from './calc/profile.js';
-import { institutionalLevels, sfp, volumeCandles } from './calc/levels.js';
+import { institutionalLevels, sfp, msb, volumeCandles } from './calc/levels.js';
 import { maLine, bollinger, rsi, macd, atr, cvd } from './calc/std.js';
 
 const SRC = [['ohlc4', 'OHLC4'], ['hlc3', 'HLC3'], ['hl2', 'HL2'], ['close', 'Close']];
 const PERIODS = [['day', 'Tag'], ['week', 'Woche'], ['month', 'Monat'], ['quarter', 'Quartal'], ['year', 'Jahr']];
 const PERIOD_EN = { day: 'Daily', week: 'Weekly', month: 'Monthly', quarter: 'Quarterly', year: 'Yearly' };
+// VWAP mit VAH / VAL: zusätzlich „Composite“ = mehrere Tage zusammen (heute plus die Tage davor), z. B. 3-Tage-Composite
+const VW_PERIODS = [...PERIODS, ['comp', 'Composite: mehrere Tage zusammen (z. B. 3 Tage)']];
+const vwDays = (s) => Math.max(2, Math.min(60, Math.round(+s.compDays) || 3));
+/** Periode, in deren Takt der VWAP neu ansetzt (der Composite rückt jeden Tag einen Tag weiter). */
+const vwKind = (s) => (s.period === 'comp' ? 'day' : s.period);
+/** Erster Zeitpunkt, ab dem die laufende Periode Daten braucht. */
+const vwFrom = (s, c) => (s.period === 'comp' ? periodStart(c.now, 'day', c.offset) - (vwDays(s) - 1) * DAY : periodStart(c.now, s.period, c.offset));
+/** Kürzel vor den Namen der Linien – mehrere VWAPs auf einem Chart bleiben unterscheidbar (Tag ohne Kürzel wie bisher). */
+const vwTag = (s) => (s.period === 'comp' ? vwDays(s) + 'D ' : { day: '', week: 'W ', month: 'M ', quarter: 'Q ', year: 'Y ' }[s.period] || '');
+const vwCalc = (bars, s, c) => (s.period === 'comp'
+  ? compositeVwap(bars, { source: s.source, days: vwDays(s), offset: c.offset })
+  : anchoredVwap(bars, { source: s.source, period: s.period, offset: c.offset }));
 const n2f = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 2 });
 const n2 = (x) => n2f.format(x);
 
@@ -43,10 +55,10 @@ function mapToChart(cb, sb, r, tfms) {
 
 // ============================================================================ TQI: VWAP mit VAH/VAL
 const vwap = {
-  type: 'vwap', name: 'VWAP mit VAH / VAL', cat: 'tqi', pane: 'main',
-  desc: 'VWAP je Tag/Woche/Monat mit ±1σ als VAH/VAL und Bändern 2–4 (wie VWAP Suite).',
+  type: 'vwap', name: 'VWAP mit VAH / VAL', cat: 'tqi', pane: 'main', multi: true,
+  desc: 'VWAP je Tag/Woche/Monat oder als Composite über mehrere Tage (z. B. 3 Tage) mit ±1σ als VAH/VAL und Bändern 2–4 (wie VWAP Suite). Mehrfach hinzufügbar.',
   defaults: {
-    period: 'day', source: 'ohlc4', feed: '', line: true, b1: true, b2: true, b3: true, b4: true, m1: 1, m2: 2, m3: 3, m4: 4,
+    period: 'day', compDays: 3, source: 'ohlc4', feed: '', line: true, b1: true, b2: true, b3: true, b4: true, m1: 1, m2: 2, m3: 3, m4: 4,
     zones: true, zoneColor: '#787b861f', outer: false, outerColor: '#787b860d', prev: false,
     pbox: true, pboxFill: '#787b8618', pboxLine: '#787b86', pboxLabels: false, pboxDays: 30,
     labels: true, lineLabel: true, axis: true,
@@ -54,7 +66,8 @@ const vwap = {
   },
   schema: [
     { sec: 'Berechnung' },
-    { k: 'period', label: 'Periode (Anker)', t: 'select', opts: PERIODS },
+    { k: 'period', label: 'Periode (Anker)', t: 'select', opts: VW_PERIODS },
+    { k: 'compDays', label: 'Composite: Anzahl Tage (heute + die Tage davor)', t: 'int', min: 2, max: 60, onIf: ['period', 'comp'] },
     { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
     { k: 'feed', label: 'Daten von (Börse; leer = wie Chart)', t: 'select', opts: FEEDS },
     { k: 'm1', label: 'Multiplikator Band 1 (VAH / VAL)', t: 'num', min: 0, max: 20, step: 0.1 },
@@ -83,20 +96,19 @@ const vwap = {
   ],
   title(s) {
     const ms = [1, 2, 3, 4].filter(k => s['b' + k]).map(k => n2(s['m' + k]));
-    return `VWAP ${PERIOD_EN[s.period]} Bands ${s.source} ${ms.join(' ')}${s.feed ? ' · ' + feedName(s.feed) : ''}`;
+    return `VWAP ${s.period === 'comp' ? vwDays(s) + 'D Composite' : PERIOD_EN[s.period]} Bands ${s.source} ${ms.join(' ')}${s.feed ? ' · ' + feedName(s.feed) : ''}`;
   },
   needs(s, c) {
-    if (s.feed && s.feed !== c.marketId && c.feedOk(s.feed)) return [{ tf: c.tf, from: Math.min(periodStart(c.now, s.period, c.offset), c.bars[0]?.t ?? c.now), market: s.feed }];
-    return [{ tf: c.tf, from: periodStart(c.now, s.period, c.offset) }];
+    if (s.feed && s.feed !== c.marketId && c.feedOk(s.feed)) return [{ tf: c.tf, from: Math.min(vwFrom(s, c), c.bars[0]?.t ?? c.now), market: s.feed }];
+    return [{ tf: c.tf, from: vwFrom(s, c) }];
   },
   compute(s, c) {
     if (s.feed && s.feed !== c.marketId && c.feedOk(s.feed)) {
       const st = c.storeOf(s.feed, c.tf);
       if (!st) return null;
-      const r = anchoredVwap(st.bars, { source: s.source, period: s.period, offset: c.offset });
-      return mapToChart(c.bars, st.bars, r, c.tfMs);
+      return mapToChart(c.bars, st.bars, vwCalc(st.bars, s, c), c.tfMs);
     }
-    return anchoredVwap(c.bars, { source: s.source, period: s.period, offset: c.offset });
+    return vwCalc(c.bars, s, c);
   },
   values(s, d, i) {
     const out = [];
@@ -109,6 +121,7 @@ const vwap = {
     const br = d.isNew;
     const last = c.bars.length - 1;
     const solid = (col) => splitColor(col).hex;
+    const tg = vwTag(s), kind = vwKind(s);
     const vwapHex = solid(s.color);
     const pinkBg = th.dark ? mixHex(vwapHex, th.bg, 0.8) : mixHex(vwapHex, th.bg, 0.28);
     const pinkFg = th.dark ? '#fff' : '#131722';
@@ -126,8 +139,8 @@ const vwap = {
       const hex = solid(b.col);
       const col = rgba(b.col);
       const w = inner ? s.bw : 1;
-      sc.line(b.up, { color: col, width: w, breaks: br, label: s.labels ? (inner ? 'VAH' : `+${n2(b.m)}σ`) : null, lc: hex });
-      sc.line(b.dn, { color: col, width: w, breaks: br, label: s.labels ? (inner ? 'VAL' : `−${n2(b.m)}σ`) : null, lc: hex });
+      sc.line(b.up, { color: col, width: w, breaks: br, label: s.labels ? (inner ? tg + 'VAH' : `${tg}+${n2(b.m)}σ`) : null, name: inner ? tg + 'VAH' : `${tg}+${n2(b.m)}σ`, lc: hex });
+      sc.line(b.dn, { color: col, width: w, breaks: br, label: s.labels ? (inner ? tg + 'VAL' : `${tg}−${n2(b.m)}σ`) : null, name: inner ? tg + 'VAL' : `${tg}−${n2(b.m)}σ`, lc: hex });
       if (s.axis) {
         const bg = inner ? (th.dark ? mixHex(hex, th.bg, 0.8) : mixHex(hex, th.bg, 0.28)) : (th.dark ? mixHex(hex, th.bg, 0.7) : hex);
         const fg = inner ? pinkFg : '#fff';
@@ -136,12 +149,13 @@ const vwap = {
       }
     }
     if (s.line) {
-      sc.line(d.vwap, { color: rgba(s.color), width: s.width, breaks: br, label: s.lineLabel ? 'VWAP' : null, lc: vwapHex });
+      sc.line(d.vwap, { color: rgba(s.color), width: s.width, breaks: br, label: s.lineLabel ? tg + 'VWAP' : null, name: tg + 'VWAP', lc: vwapHex });
       if (s.axis) sc.axisLabel(d.vwap[last], null, pinkBg, pinkFg);
     }
     if (s.pbox && d.prev.length) {
       // wie „Time-Based Daily Bands“ in TradingView: über jedem Tag eine Box von VAL bis VAH des Vortags, gepunktet VAH / VWAP / VAL
-      const n = d.prev.length, cur = periodStart(c.now, s.period, c.offset);
+      const n = d.prev.length, cur = periodStart(c.now, kind, c.offset);
+      const pt = 'p' + tg;
       const startOf = (j) => (j < n ? d.prev[j].start : j === n ? cur : null);
       const endT = c.bars[last].t + c.tfMs;
       const lc = rgba(s.pboxLine);
@@ -151,18 +165,18 @@ const vwap = {
         const to = startOf(k + 2) ?? endT;
         const hi = p.vwap + s.m1 * p.sd, lo = p.vwap - s.m1 * p.sd;
         sc.box({ from, to, top: hi, bottom: lo, fill: rgba(s.pboxFill) });
-        sc.level({ p: hi, from, to, color: lc, dash: 'dotted', label: s.pboxLabels ? 'pVAH' : null, lc: splitColor(s.pboxLine).hex });
-        sc.level({ p: p.vwap, from, to, color: lc, dash: 'dotted', label: s.pboxLabels ? 'pVWAP' : null, lc: splitColor(s.pboxLine).hex });
-        sc.level({ p: lo, from, to, color: lc, dash: 'dotted', label: s.pboxLabels ? 'pVAL' : null, lc: splitColor(s.pboxLine).hex });
+        sc.level({ p: hi, from, to, color: lc, dash: 'dotted', label: s.pboxLabels ? pt + 'VAH' : null, name: pt + 'VAH', lc: splitColor(s.pboxLine).hex });
+        sc.level({ p: p.vwap, from, to, color: lc, dash: 'dotted', label: s.pboxLabels ? pt + 'VWAP' : null, name: pt + 'VWAP', lc: splitColor(s.pboxLine).hex });
+        sc.level({ p: lo, from, to, color: lc, dash: 'dotted', label: s.pboxLabels ? pt + 'VAL' : null, name: pt + 'VAL', lc: splitColor(s.pboxLine).hex });
       }
     }
     if (s.prev && d.prev.length) {
       const p = d.prev[d.prev.length - 1];
-      const from = periodStart(c.now, s.period, c.offset);
+      const from = periodStart(c.now, kind, c.offset);
       const col = rgba(s.color, 0.6);
-      sc.level({ p: p.vwap, from, color: col, dash: 'dashed', label: s.labels ? 'pVWAP' : null, lc: vwapHex });
-      sc.level({ p: p.vwap + s.m1 * p.sd, from, color: col, dash: 'dashed', label: s.labels ? 'pVAH' : null, lc: vwapHex });
-      sc.level({ p: p.vwap - s.m1 * p.sd, from, color: col, dash: 'dashed', label: s.labels ? 'pVAL' : null, lc: vwapHex });
+      sc.level({ p: p.vwap, from, color: col, dash: 'dashed', label: s.labels ? `p${tg}VWAP` : null, name: `p${tg}VWAP`, lc: vwapHex });
+      sc.level({ p: p.vwap + s.m1 * p.sd, from, color: col, dash: 'dashed', label: s.labels ? `p${tg}VAH` : null, name: `p${tg}VAH`, lc: vwapHex });
+      sc.level({ p: p.vwap - s.m1 * p.sd, from, color: col, dash: 'dashed', label: s.labels ? `p${tg}VAL` : null, name: `p${tg}VAL`, lc: vwapHex });
     }
   },
 };
@@ -213,19 +227,19 @@ function tvBox(sc, s, p, tag, from, to, labels) {
   const hex = splitColor(s.color).hex;
   const hi = p.vwap + p.sd, lo = p.vwap - p.sd;
   if (s.boxAlpha > 0) sc.box({ from, to, top: hi, bottom: lo, fill: rgba(hex, s.boxAlpha) });
-  const lab = (nm) => (labels ? `p${tag} ${nm}` : null);
-  sc.level({ p: hi, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAH'), lc: hex });
-  sc.level({ p: p.vwap, from, to, color: rgba(hex, 0.95), dash: 'dashed', width: 1, label: lab('VWAP'), lc: hex });
-  sc.level({ p: lo, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAL'), lc: hex });
+  const lab = (nm) => (labels ? `p${tag} ${nm}` : null), nam = (nm) => `p${tag} ${nm}`;
+  sc.level({ p: hi, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAH'), name: nam('VAH'), lc: hex });
+  sc.level({ p: p.vwap, from, to, color: rgba(hex, 0.95), dash: 'dashed', width: 1, label: lab('VWAP'), name: nam('VWAP'), lc: hex });
+  sc.level({ p: lo, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAL'), name: nam('VAL'), lc: hex });
   // weitere Bänder der Vorperiode (2. und 3. Standardabweichung)
   for (const m of [2, 3]) {
     if (!s['b' + m]) continue;
-    sc.level({ p: p.vwap + m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('+' + m + 'σ'), lc: hex });
-    sc.level({ p: p.vwap - m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('−' + m + 'σ'), lc: hex });
+    sc.level({ p: p.vwap + m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('+' + m + 'σ'), name: nam('+' + m + 'σ'), lc: hex });
+    sc.level({ p: p.vwap - m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('−' + m + 'σ'), name: nam('−' + m + 'σ'), lc: hex });
   }
 }
 const tvwap = {
-  type: 'tvwap', name: 'Zeitbasierte VWAPs W / M / Q / Y', cat: 'tqi', pane: 'main',
+  type: 'tvwap', name: 'Zeitbasierte VWAPs W / M / Q / Y', cat: 'tqi', pane: 'main', multi: true,
   desc: 'Wie bei WEB3 Vince: je Woche, Monat, Quartal und Jahr der Developing VWAP ab Periodenbeginn mit ±1σ (VAH / VAL) als Zone, über jeder Periode der Kasten der Periode davor (VAH, VWAP, VAL). Alles in einer Farbe.',
   defaults: {
     w: true, m: true, q: true, y: true, source: 'ohlc4',
@@ -287,17 +301,17 @@ const tvwap = {
       if (s.band) {
         const b = bandArrays(x.vwap, x.sd, 1);
         if (s.zoneAlpha > 0) sc.fill(b.up, b.dn, { color: rgba(hex, s.zoneAlpha), breaks: x.breaks });
-        sc.line(b.up, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAH` : null, lc: hex });
-        sc.line(b.dn, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAL` : null, lc: hex });
+        sc.line(b.up, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAH` : null, name: `${P.tag} VAH`, lc: hex });
+        sc.line(b.dn, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAL` : null, name: `${P.tag} VAL`, lc: hex });
       }
       for (const m of [2, 3]) {
         if (!s['b' + m]) continue;
         const b = bandArrays(x.vwap, x.sd, m);
-        sc.line(b.up, { color: rgba(hex, 0.38), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} +${m}σ` : null, lc: hex });
-        sc.line(b.dn, { color: rgba(hex, 0.38), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} −${m}σ` : null, lc: hex });
+        sc.line(b.up, { color: rgba(hex, 0.38), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} +${m}σ` : null, name: `${P.tag} +${m}σ`, lc: hex });
+        sc.line(b.dn, { color: rgba(hex, 0.38), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} −${m}σ` : null, name: `${P.tag} −${m}σ`, lc: hex });
       }
       if (s.line) {
-        sc.line(x.vwap, { color: rgba(hex, 0.95), width: s.width, breaks: x.breaks, label: s.labels ? `${P.tag} VWAP` : null, lc: hex });
+        sc.line(x.vwap, { color: rgba(hex, 0.95), width: s.width, breaks: x.breaks, label: s.labels ? `${P.tag} VWAP` : null, name: `${P.tag} VWAP`, lc: hex });
         if (s.axis) sc.axisLabel(x.vwap[last], null, hex, '#fff');
       }
     }
@@ -307,7 +321,7 @@ const tvwap = {
 // Nur die Werte der letzten abgeschlossenen Periode – Previous Week, Month, Quarter, Year: VAH, VWAP, VAL als Kasten mit
 // gestrichelten Linien über der laufenden Periode bis zum rechten Rand. Eine Farbe.
 const pvwap = {
-  type: 'pvwap', name: 'Previous VWAPs pW / pM / pQ / pY', cat: 'tqi', pane: 'main',
+  type: 'pvwap', name: 'Previous VWAPs pW / pM / pQ / pY', cat: 'tqi', pane: 'main', multi: true,
   desc: 'Nur die Vorperioden wie bei WEB3 Vince: Previous Week, Previous Month, Previous Quarter und Previous Year – VAH, VWAP und VAL (±1σ) der letzten Periode als Kasten über der laufenden Periode. Eine Farbe.',
   defaults: { w: true, m: true, q: true, y: true, source: 'ohlc4', b2: false, b3: false, boxAlpha: 0.025, labels: true, color: TV_COLOR },
   schema: [
@@ -441,10 +455,10 @@ const rvwap = {
       for (const m of [1, 2, 3]) {
         if (!s['sd' + m]) continue;
         const b = bandArrays(w.vwap, w.sd, m);
-        sc.line(b.up, { color: rgba(s.color, m === 1 ? 0.8 : m === 2 ? 0.6 : 0.45), width: 1, dash: 'dashed', label: s.labels ? `${w.label} +${m}σ` : null });
-        sc.line(b.dn, { color: rgba(s.color, m === 1 ? 0.8 : m === 2 ? 0.6 : 0.45), width: 1, dash: 'dashed', label: s.labels ? `${w.label} −${m}σ` : null });
+        sc.line(b.up, { color: rgba(s.color, m === 1 ? 0.8 : m === 2 ? 0.6 : 0.45), width: 1, dash: 'dashed', label: s.labels ? `${w.label} +${m}σ` : null, name: `${w.label} +${m}σ` });
+        sc.line(b.dn, { color: rgba(s.color, m === 1 ? 0.8 : m === 2 ? 0.6 : 0.45), width: 1, dash: 'dashed', label: s.labels ? `${w.label} −${m}σ` : null, name: `${w.label} −${m}σ` });
       }
-      sc.line(w.vwap, { color: s.color, width: s.width, dash: s.dotted ? 'dotted' : null, label: s.labels ? w.label : null });
+      sc.line(w.vwap, { color: s.color, width: s.width, dash: s.dotted ? 'dotted' : null, label: s.labels ? w.label : null, name: w.label });
       if (s.axis) sc.axisLabel(w.vwap[last], null, c.theme.dark ? '#4a4d57' : '#9598a1', '#fff');
     }
   },
@@ -464,7 +478,7 @@ function hvbTrack(bars, i0, lo, hi, { touchLeft, maxAge, remove }) {
   return { end: null, gone: remove && bars.length - 1 - i0 > maxAge };
 }
 const hvb = {
-  type: 'hvb', name: 'High Volume Bars', cat: 'tqi', pane: 'main',
+  type: 'hvb', name: 'High Volume Bars', cat: 'tqi', pane: 'main', multi: true,
   desc: 'Wie „High Volume Bars w3v“ in TradingView: Kerzen mit Volumen-Z-Score ≥ 2,5 über 144 Kerzen werden eingefärbt (steigend blau, fallend rosa). POC und Value Area der Kerze aus 1-Minuten-Daten; die Level laufen nach rechts, bis der Preis sie berührt.',
   defaults: {
     tfMin: 'chart', threshold: 2.5, length: 144, confirm: false, startOn: false, startDate: '2024-12-01', startTime: '02:00',
@@ -576,7 +590,7 @@ const hvb = {
 
 // ============================================================================ TQI: VWAP-Level W M Q Y
 const htfvwap = {
-  type: 'htfvwap', name: 'VWAP-Level W / M / Q / Y', cat: 'tqi', pane: 'main',
+  type: 'htfvwap', name: 'VWAP-Level W / M / Q / Y', cat: 'tqi', pane: 'main', multi: true,
   desc: 'VWAP, VAH, VAL der laufenden und vorherigen Woche, Monat, Quartal, Jahr – dazu alle abgeschlossenen Quartale und Jahre ab einem Jahr – als kurze Marken rechts.',
   defaults: { w: false, pw: false, m: true, pm: true, q: true, pq: true, y: true, py: true, qs: true, qsFrom: 2024, ys: true, ysFrom: 2024, source: 'ohlc4', tickBars: 15, color: 'auto' },
   schema: [
@@ -640,7 +654,7 @@ const periodLabel = (t, kind) => { const d = new Date(t); const y = d.getUTCFull
 // ============================================================================ TQI: Value Areas (01–04)
 const wkRange = (s) => { const a = Math.max(1, Math.min(52, Math.round(Math.min(s.wkFrom, s.wkTo)) || 1)), b = Math.max(1, Math.min(52, Math.round(Math.max(s.wkFrom, s.wkTo)) || 1)); return [a, b]; };
 const va = {
-  type: 'va', name: 'Value Areas & Composites', cat: 'tqi', pane: 'main',
+  type: 'va', name: 'Value Areas & Composites', cat: 'tqi', pane: 'main', multi: true,
   desc: 'VAH / VAL (und POC) von Vortag, 3 Tagen, 7 Tagen, Vorwoche, 2 Wochen, diesem Monat, Vormonat, Wochen-Composites (1–10 Wochen), Quartalen und Jahren, eigene Composites und einzelne Vortage.',
   defaults: { pd: true, d3: true, d7: true, pw: true, w2: true, pm: true, poc: false, basis: 'vol', pct: 68, step: 2, wk: true, wkFrom: 1, wkTo: 10, wkColor: INK2, cm: true, qs: true, qsFrom: 2024, ys: true, ysFrom: 2024, qyColor: INK, comp1: true, comp1Days: 28, comp2: true, comp2Days: 56, range: false, rangeFrom: '2026-10-01', rangeTo: '2026-10-10', days: false, daysCount: 3, daysPoc: true, fill: 0, lineColor: 'auto', textColor: INK, periodColor: INK, compColor: INK2, rangeColor: INK2 },
   schema: [
@@ -1535,7 +1549,7 @@ const myTradesInd = {
 
 // ============================================================================ TQI: SFP
 const sfpInd = {
-  type: 'sfp', name: 'SFP (Swing Failure Pattern)', cat: 'tqi', pane: 'main',
+  type: 'sfp', name: 'SFP (Swing Failure Pattern)', cat: 'tqi', pane: 'main', multi: true,
   desc: 'Hoch/Tief über einen offenen Swing, Schluss zurück im Level.',
   defaults: { strength: 5, minDist: 0, maxSwings: 5, lines: true, bear: INK, bull: INK2 },
   schema: [
@@ -1554,6 +1568,34 @@ const sfpInd = {
       const col = x.type === 'bear' ? s.bear : s.bull;
       sc.mark({ i: x.i, p: x.type === 'bear' ? c.bars[x.i].h : c.bars[x.i].l, shape: 'text', color: col, text: 'sfp', below: x.type !== 'bear' });
       if (s.lines) sc.level({ p: x.price, from: x.swingT, to: x.t, color: rgba(col, 0.75), width: 1 });
+    }
+  },
+};
+
+// ============================================================================ TQI: MSB (Market Structure Break)
+// Gegenstück zum SFP: dort nur der Docht über dem Swing und Schluss zurück, hier der Schluss darüber – die Struktur bricht.
+const msbInd = {
+  type: 'msb', name: 'MSB (Market Structure Break)', cat: 'tqi', pane: 'main', multi: true,
+  desc: 'Schluss über dem letzten Swing-Hoch bzw. unter dem letzten Swing-Tief, wenn das die Struktur dreht. Linie vom Swing zur Bruch-Kerze.',
+  defaults: { strength: 5, wick: false, bos: false, lines: true, bear: INK, bull: INK2 },
+  schema: [
+    { k: 'strength', label: 'Swing-Stärke (Kerzen links/rechts)', t: 'int', min: 1, max: 50 },
+    { k: 'wick', label: 'Schon der Docht zählt als Bruch (sonst nur der Schlusskurs)', t: 'bool' },
+    { k: 'bos', label: 'Auch Fortsetzungen zeigen (BOS: weiterer Bruch in dieselbe Richtung)', t: 'bool' },
+    { k: 'lines', label: 'Linie vom Swing zur Bruch-Kerze', t: 'bool' },
+    { k: 'bull', label: 'Farbe bullischer MSB (Bruch nach oben)', t: 'color' },
+    { k: 'bear', label: 'Farbe bärischer MSB (Bruch nach unten)', t: 'color' },
+  ],
+  title(s) { return `MSB ${s.strength}${s.wick ? ' Docht' : ''}${s.bos ? ' + BOS' : ''}`; },
+  needs() { return []; },
+  compute(s, c) { return { list: msb(c.bars, { strength: s.strength, wick: s.wick }) }; },
+  draw(s, d, sc) {
+    for (const x of d.list) {
+      if (x.kind === 'bos' && !s.bos) continue;
+      const up = x.type === 'bull', col = up ? s.bull : s.bear;
+      if (s.lines) sc.level({ p: x.price, from: x.swingT, to: x.t, color: rgba(col, x.kind === 'bos' ? 0.55 : 0.9), width: 1, dash: x.kind === 'bos' ? 'dashed' : null });
+      // Beschriftung mittig an der Linie: beim Bruch nach oben darüber, beim Bruch nach unten darunter (dort stehen keine Kerzen)
+      sc.mark({ i: Math.round((x.swingI + x.i) / 2), p: x.price, shape: 'text', color: col, text: x.kind === 'bos' ? 'BOS' : 'MSB', below: !up, fs: 10 });
     }
   },
 };
@@ -2086,13 +2128,13 @@ const ibInd = {
       const lab = s.labels && (x.today || s.labelsPast);
       if (s.box) sc.box({ from: x.st, to: Math.min(x.ibEnd - 1, c.now), top: x.hi, bottom: x.lo, fill: s.fill, stroke: rgba(s.color, 0.35), label: s.range ? `IB ${fmtPrice(R)} (${nf2(R / x.lo * 100)} %)` : 'IB', lc: s.color, labelPos: 'top' });
       if (x.live) continue;
-      sc.level({ p: x.hi, from: x.st, to, color: s.color, width: 1, label: lab ? 'IBH' : null, lc: s.color });
-      sc.level({ p: x.lo, from: x.st, to, color: s.color, width: 1, label: lab ? 'IBL' : null, lc: s.color });
-      if (s.mid) sc.level({ p: (x.hi + x.lo) / 2, from: x.st, to, color: s.midColor, dash: 'dotted', label: lab ? 'IB Mitte' : null, lc: s.midColor });
+      sc.level({ p: x.hi, from: x.st, to, color: s.color, width: 1, label: lab ? 'IBH' : null, name: 'IBH', lc: s.color });
+      sc.level({ p: x.lo, from: x.st, to, color: s.color, width: 1, label: lab ? 'IBL' : null, name: 'IBL', lc: s.color });
+      if (s.mid) sc.level({ p: (x.hi + x.lo) / 2, from: x.st, to, color: s.midColor, dash: 'dotted', label: lab ? 'IB Mitte' : null, name: 'IB Mitte', lc: s.midColor });
       for (const k of ext) {
         const t = String(k).replace('.', ',') + '×';
-        sc.level({ p: x.hi + k * R, from: x.ibEnd, to, color: rgba(s.extColor, 0.8), dash: 'dashed', label: lab ? `IBH +${t}` : null, lc: s.extColor });
-        sc.level({ p: x.lo - k * R, from: x.ibEnd, to, color: rgba(s.extColor, 0.8), dash: 'dashed', label: lab ? `IBL −${t}` : null, lc: s.extColor });
+        sc.level({ p: x.hi + k * R, from: x.ibEnd, to, color: rgba(s.extColor, 0.8), dash: 'dashed', label: lab ? `IBH +${t}` : null, name: `IBH +${t}`, lc: s.extColor });
+        sc.level({ p: x.lo - k * R, from: x.ibEnd, to, color: rgba(s.extColor, 0.8), dash: 'dashed', label: lab ? `IBL −${t}` : null, name: `IBL −${t}`, lc: s.extColor });
       }
     }
   },
@@ -2611,6 +2653,6 @@ const absorptionInd = {
   },
 };
 
-export const REGISTRY = [vwap, tvwap, pvwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
+export const REGISTRY = [vwap, tvwap, pvwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, msbInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
 export const TYPES = Object.fromEntries(REGISTRY.map(t => [t.type, t]));
 export const CATEGORIES = [['tqi', 'Meine Indikatoren (TQI)'], ['of', 'Orderflow'], ['std', 'Standard']];

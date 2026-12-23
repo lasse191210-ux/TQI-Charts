@@ -90,6 +90,43 @@ export function sfp(bars, { strength = 5, minDist = 0, maxSwings = 5, includeLiv
   return out;
 }
 
+/**
+ * Market Structure Break (MSB). Swing-Hoch/Tief mit `strength` Kerzen links und rechts (wie beim SFP).
+ * Bruch nach oben: Schluss über dem letzten bestätigten Swing-Hoch, Bruch nach unten: Schluss unter dem letzten bestätigten
+ * Swing-Tief (mit wick = true zählt schon der Docht). Ein Docht darüber mit Schluss zurück ist kein Bruch (das ist der SFP).
+ * kind 'msb': der Bruch dreht die Struktur (erster Bruch nach oben nach einem Bruch nach unten und umgekehrt),
+ * kind 'bos': weiterer Bruch in dieselbe Richtung (Fortsetzung). Jeder Swing zählt nur einmal.
+ */
+export function msb(bars, { strength = 5, wick = false, includeLive = false } = {}) {
+  const out = [];
+  const n = bars.length, end = includeLive ? n : n - 1;
+  const st = Math.max(1, Math.round(strength) || 1);
+  let hi = null, lo = null, dir = 0;
+  for (let i = 0; i < end; i++) {
+    const k = i - st;
+    if (k >= st) {
+      let ph = true, pl = true;
+      for (let j = k - st; j <= k + st; j++) {
+        if (j === k) continue;
+        if (bars[j].h >= bars[k].h) ph = false;
+        if (bars[j].l <= bars[k].l) pl = false;
+        if (!ph && !pl) break;
+      }
+      if (ph) hi = { k, p: bars[k].h };
+      if (pl) lo = { k, p: bars[k].l };
+    }
+    const b = bars[i];
+    if (hi && (wick ? b.h : b.c) > hi.p) {
+      out.push({ i, t: b.t, type: 'bull', kind: dir === 1 ? 'bos' : 'msb', price: hi.p, swingI: hi.k, swingT: bars[hi.k].t });
+      dir = 1; hi = null;
+    } else if (lo && (wick ? b.l : b.c) < lo.p) {
+      out.push({ i, t: b.t, type: 'bear', kind: dir === -1 ? 'bos' : 'msb', price: lo.p, swingI: lo.k, swingT: bars[lo.k].t });
+      dir = -1; lo = null;
+    }
+  }
+  return out;
+}
+
 /** Kerzen mit auffällig hohem Volumen (Vergleich mit den letzten lookback Kerzen, ohne die aktuelle). */
 export function volumeCandles(bars, { lookback = 200, sd = 3, sdExtreme = 5 } = {}) {
   const out = [];
