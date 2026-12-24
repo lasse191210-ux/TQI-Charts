@@ -639,6 +639,8 @@ body.multi-host { margin: 0; height: 100vh; display: flex; flex-direction: colum
 .mh-bar .tb { display: inline-flex; align-items: center; gap: 4px; height: 32px; padding: 0 8px; border-radius: 6px; color: var(--text2); text-decoration: none; }
 .mh-bar .tb.on { background: var(--accentw); color: var(--accent2); }
 .mh-bar .tb svg { width: 22px; height: 22px; }
+/* Layout-Knöpfe etwas enger (ab 1.9.12 sind es acht), damit die Leiste nicht breiter wird als vorher */
+.mh-bar .tb[data-lay] { padding: 0 5px; }
 .mh-bar .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
 .mh-bar .grow { flex: 1; }
 .mh-bar .chk { margin: 0 6px; white-space: nowrap; flex: none; }
@@ -646,7 +648,7 @@ body.multi-host { margin: 0; height: 100vh; display: flex; flex-direction: colum
 .mh-grid { flex: 1; min-height: 0; display: grid; gap: 3px; background: var(--border); }
 .mh-grid.lay-2h { grid-template-columns: 1fr 1fr; }
 .mh-grid.lay-2v { grid-template-rows: 1fr 1fr; }
-.mh-grid.lay-4 { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
+.mh-grid.lay-4, .mh-grid.lay-mtf { grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; }
 .mh-grid.lay-3 { grid-template-columns: 1.4fr 1fr; grid-template-rows: 1fr 1fr; }
 .mh-grid.lay-3 .mh-cell:first-child { grid-row: 1 / span 2; }
 .mh-cell { position: relative; overflow: hidden; background: var(--bg); min-width: 0; min-height: 0; }

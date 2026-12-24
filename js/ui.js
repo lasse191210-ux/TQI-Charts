@@ -90,7 +90,7 @@ export class UI {
     $('#layoutBtn').innerHTML = layIcon('4');
     $('#layoutBtn').onclick = (e) => {
       const saved = listLayouts();
-      const box = el(`<div class="menu">${LAYOUTS.map(([k, l]) => `<div class="mi act" data-lay="${k}">${layIcon(k)}<span>${l}</span></div>`).join('')}<div class="msep">Gespeicherte Layouts</div>${saved.map(x => `<div class="mi tpl" data-lload="${x.id}" title="Laden"><b>${esc(x.name)}</b><small>${esc(layoutInfo(x))}</small><button class="tb icon del" data-ldel="${x.id}" title="Layout löschen">${ICON.trash}</button></div>`).join('')}<div class="mi act" data-lsave="1" title="Merkt Coin, Börse, Zeiteinheit, Chart-Art und Vorlage. In einem Layout mit mehreren Charts speicherst du oben über „Layouts“ alle Zellen.">${ICON.save}<span>Diesen Chart als Layout speichern …</span></div><div class="msep"></div><div class="mi act" data-newwin="1" title="Öffnet TQI Charts in einem weiteren Fenster mit eigenem Speicher">${ICON.plus}<span>Neues Fenster (eigene Einstellungen und Zeichnungen)</span></div><div class="msep"></div><div class="mi muted"><span>Jede Zelle hat eigene Zeiteinheit, Indikatoren und Zeichnungen (im Layout koppelbar). Fadenkreuz gekoppelt.</span></div></div>`);
+      const box = el(`<div class="menu">${LAYOUTS.map(([k, l]) => `<div class="mi act" data-lay="${k}">${layIcon(k)}<span>${l}</span></div>`).join('')}<div class="msep">Gespeicherte Layouts</div>${saved.map(x => `<div class="mi tpl" data-lload="${x.id}" title="Laden"><b>${esc(x.name)}</b><small>${esc(layoutInfo(x))}</small><button class="tb icon del" data-ldel="${x.id}" title="Layout löschen">${ICON.trash}</button></div>`).join('')}<div class="mi act" data-lsave="1" title="Merkt Coin, Börse, Zeiteinheit, Chart-Art und Vorlage. In einem Layout mit mehreren Charts speicherst du oben über „Layouts“ alle Zellen.">${ICON.save}<span>Diesen Chart als Layout speichern …</span></div><div class="msep"></div><div class="mi act" data-newwin="1" title="Öffnet TQI Charts in einem weiteren Fenster mit eigenem Speicher">${ICON.plus}<span>Neues Fenster (eigene Einstellungen und Zeichnungen)</span></div><div class="msep"></div><div class="mi muted"><span>Jede Zelle hat eigene Zeiteinheit, Indikatoren und Zeichnungen. Fadenkreuz und Zeichnungen im Layout koppelbar.</span></div></div>`);
       box.onclick = (ev) => {
         const del = ev.target.closest('[data-ldel]');
         if (del) { ev.stopPropagation(); const x = listLayouts().find(y => y.id === del.dataset.ldel); if (x && confirm(`Layout „${x.name}“ löschen?`)) { deleteLayout(x.id); this.closePop?.(); } return; }
@@ -115,7 +115,7 @@ export class UI {
           return;
         }
         if (ev.target.closest('[data-newwin]')) {
-          // Fenster-Speicher 10 … 20 (Layout-Zellen nutzen 1 … 7): der erste, dessen Fenster gerade nicht offen ist.
+          // Fenster-Speicher 10 … 20 (Layout-Zellen nutzen 1 … 9 und 21 … 24): der erste, dessen Fenster gerade nicht offen ist.
           // Ein geschlossenes Fenster kommt so mit seinen Einstellungen und Zeichnungen wieder.
           const isOpen = (k) => Date.now() - (+localStorage.getItem('tqi-charts:alive:s' + k) || 0) < 90000;
           let n = 10; while (n < 20 && isOpen(n)) n++;
@@ -1265,7 +1265,7 @@ export class UI {
       chgAbs = last.c - open; chg = chgAbs / open * 100;
     }
     const px = last ? a.fmt(last.c) : '–';
-    const win = APP.slot >= 10 ? `Fenster ${APP.slot - 8} · ` : '';
+    const win = APP.slot >= 10 && APP.slot <= 20 ? `Fenster ${APP.slot - 8} · ` : '';
     document.title = win + (last ? `${m.ticker(st.base)} ${px} · TQI Charts` : 'TQI Charts');
     const mh = $('#mhead');
     const key = `${st.market}|${st.base}`;
@@ -2570,7 +2570,9 @@ function fieldHtml(f, s) {
   const id = 'f_' + f.k.replace(/\W/g, '_');
   if (f.t === 'bool') {
     const extra = (f.color ? swatchHtml(f.color, s[f.color]) : '') + (f.width ? widthHtml(f.width, s[f.width]) : '');
-    return `<div class="f-row f-chk"><label class="chk"><input type="checkbox" data-k="${f.k}" data-t="bool" ${v ? 'checked' : ''}><i></i><span>${esc(f.label)}</span></label>${extra ? `<span class="f-ctl">${extra}</span>` : ''}</div>`;
+    // lockIf: Haken gesperrt, solange das andere Feld den Wert hat (z. B. die Perioden bei „Automatisch nach Zeiteinheit“)
+    const lk = f.lockIf, off = !!lk && String(s[lk[0]]) === String(lk[1]);
+    return `<div class="f-row f-chk${off ? ' off' : ''}"><label class="chk"><input type="checkbox" data-k="${f.k}" data-t="bool" ${v ? 'checked' : ''}${lk ? ` data-offk="${lk[0]}" data-offv="${lk[1]}"${off ? ' disabled' : ''}` : ''}><i></i><span>${esc(f.label)}</span></label>${extra ? `<span class="f-ctl">${extra}</span>` : ''}</div>`;
   }
   let input;
   switch (f.t) {

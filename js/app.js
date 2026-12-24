@@ -113,6 +113,8 @@ export class App {
     this.priceDec = 2;
     this.crossIdx = null;
     this._save = this._debounce(() => this.saveState(), 300);
+    // neue Zelle mit fester Vorlage (Layout „4 Zeiteinheiten“): Stand gleich festhalten, damit sich das Layout sofort speichern lässt
+    if (this._fresh && APP.init?.pin) this._save();
     this._recompute = U.frameThrottle(() => this.recompute(), matchMedia('(max-width: 760px)').matches ? 500 : 250);
     this._live = U.frameThrottle(() => this.liveUpdate(), 60);
     // Countdown bis Kerzenschluss am Preislabel
@@ -420,8 +422,8 @@ export class App {
     return this._sess;
   }
   get vaStep() { return this.state.vaStep === 1 ? 1 : 2; }
-  /** Für Indikator-Titel: welche Börsen-Daten verfügbar sind. */
-  titleCtx() { const b = this.state.base; return { marketId: this.state.market, feedOk: (m) => !this._feedFailed?.has(`${m}|${b}`) }; }
+  /** Für Indikator-Titel: welche Börsen-Daten verfügbar sind, dazu die Zeiteinheit (VWAP „Automatisch nach Zeiteinheit“). */
+  titleCtx() { const b = this.state.base; return { marketId: this.state.market, tf: this.state.tf, feedOk: (m) => !this._feedFailed?.has(`${m}|${b}`) }; }
   fmt(p, dec) { return U.fmtPrice(p, dec ?? this.priceDec); }
 
   /** Nachricht vom Options-Terminal: {t:'lvl', sym, k (Strike), s0 (Spot dort), label, id}. Gleicher Strike nochmal = Markierung aus. */
@@ -1801,6 +1803,8 @@ export class App {
   _swapSymbolSet(base, market) {
     const st = this.state;
     if (!base) return false;
+    // Zelle mit fester Vorlage (Layout „4 Zeiteinheiten“): Vorlage und Indikatoren bleiben bei jedem Symbol
+    if (APP.init?.pin) return false;
     if (st.symMem === false) return this._swapKindSet(market);
     const kOld = this._symKind(st.market), kNew = this._symKind(market || st.market);
     const keyOld = kOld + ':' + st.base, keyNew = kNew + ':' + base;

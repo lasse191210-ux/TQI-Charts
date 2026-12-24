@@ -1,13 +1,14 @@
 // Mehrere Charts (wie TradingView-Layouts): 2 nebeneinander, 2 übereinander oder 4. Jede Zelle ist ein eigenes
 // TQI Charts (Rahmen) mit eigener Zeiteinheit und eigenen Indikatoren. Zelle 1 = dein normaler Chart.
-// Fadenkreuz und auf Wunsch Symbol werden zwischen den Zellen gekoppelt (postMessage über diese Seite).
+// Fadenkreuz und Symbol lassen sich zwischen den Zellen koppeln (postMessage über diese Seite); ab 1.9.12 bleibt das
+// Fadenkreuz ohne den Schalter im eigenen Chart.
 // Zeichnungen sind je Zelle getrennt; „Zeichnungen koppeln“ legt sie wieder in einen gemeinsamen Speicher je Coin.
 import { ICON } from './icons.js';
 import { storage } from './util.js';
 import { ringBell } from './alarmbell.js';
-import { listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout } from './layouts.js';
+import { LAYOUTS_KEY, listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout } from './layouts.js';
 
-export const LAYOUTS = [['2h', '2 nebeneinander', 2, 1], ['2v', '2 übereinander', 1, 2], ['3', '3 (1 groß + 2)', 2, 2], ['4', '4 (2 × 2)', 2, 2], ['cf', 'Coin-Orderflow: Chart mit deinen Leveln · Tape + Orderbuch · Footprint wie ATAS', 2, 2], ['of', 'Orderflow wie ATAS: Heatmap · Footprint · Orderbuch + Tape', 2, 2], ['of4', 'Chart + Orderflow: Chart · Heatmap · Footprint · Orderbuch + Tape', 2, 2]];
+export const LAYOUTS = [['2h', '2 nebeneinander', 2, 1], ['2v', '2 übereinander', 1, 2], ['3', '3 (1 groß + 2)', 2, 2], ['4', '4 (2 × 2)', 2, 2], ['mtf', '4 Zeiteinheiten: 30 Min. · 1 Std. · 4 Std. · 1 Tag – VWAP je Chart eine Stufe höher', 2, 2], ['cf', 'Coin-Orderflow: Chart mit deinen Leveln · Tape + Orderbuch · Footprint wie ATAS', 2, 2], ['of', 'Orderflow wie ATAS: Heatmap · Footprint · Orderbuch + Tape', 2, 2], ['of4', 'Chart + Orderflow: Chart · Heatmap · Footprint · Orderbuch + Tape', 2, 2]];
 /**
  * Coin-Orderflow (ab 1.9.6): links groß dein normaler Chart, rechts oben Tape + Orderbuch der Börse, rechts unten ein
  * Footprint-Chart wie ATAS (1 Min., hineingezoomt). Die beiden rechten Felder folgen immer dem Coin des großen Charts.
@@ -20,6 +21,13 @@ const cfCells = (b, m, theme, third = 'fp') => ({
       : `index.html?slot=8&embed=1&tpl=atasfp&th=${theme === 'light' ? 'light' : 'dark'}&tf=1m&sp=64&m=${encodeURIComponent(m)}&b=${encodeURIComponent(b)}`],
   titles: ['Chart', 'Tape und Orderbuch', third === 'heat' ? 'Heatmap' : 'Footprint'],
 });
+/**
+ * 4 Zeiteinheiten (ab 1.9.12): derselbe Coin in 30 Min., 1 Std., 4 Std. und 1 Tag. Eigene Speicher 21 … 24 (das Layout
+ * „2 × 2“ mit seinen Coins bleibt, wie es ist), Vorlage „4 Zeiteinheiten“: der zeitbasierte VWAP geht je Chart eine Stufe
+ * höher (Woche · Monat · Quartal · Jahr). pin = die Vorlage bleibt beim Coin-Wechsel. Ein Coin-Wechsel gilt hier für alle vier.
+ */
+export const MTF_TFS = ['30m', '1h', '4h', '1D'];
+const mtfCells = () => ({ src: MTF_TFS.map((tf, i) => `index.html?slot=${21 + i}&embed=1&tpl=mtf&pin=1&tf=${tf}`), titles: ['30 Minuten', '1 Stunde', '4 Stunden', '1 Tag'] });
 /** Zellen des Orderflow-Layouts (eigener Speicher je Zelle, beim ersten Öffnen mit passender Vorlage). */
 const OF_CELLS = (sym) => [
   `index.html?slot=5&embed=1&tpl=ofheat&tf=1m&m=atas-cme&b=${sym}`,
@@ -52,12 +60,23 @@ const KEY = 'tqi-charts:multi';
 
 export function hostMulti(lay) {
   const L = LAYOUTS.find(x => x[0] === lay) || LAYOUTS[3];
-  const cfg = { xhair: true, sym: false, draw: false, ...(storage.get(KEY, {}) || {}), lay: L[0] };
+  const cfg = { xhair: false, sym: false, draw: false, ...(storage.get(KEY, {}) || {}), lay: L[0] };
   // 1.9.5: jede Zelle behält ihr eigenes Symbol (HYPE, SEI, BTC, ENA gleichzeitig) – „Symbol koppeln“ einmal aus
   if (!cfg.v5) { cfg.sym = false; cfg.v5 = 1; }
-  storage.set(KEY, cfg);
+  // 1.9.12: das Fadenkreuz bleibt im eigenen Chart – „Fadenkreuz koppeln“ einmal aus, auch in den gespeicherten Layouts
+  // (dort stand es nur, weil es bisher von allein an war). Der Schalter bleibt und gilt danach wieder wie gewählt.
+  if (!cfg.v12) {
+    cfg.xhair = false; cfg.v12 = 1;
+    const ls = listLayouts();
+    if (ls.some(x => x.multi?.xhair)) storage.set(LAYOUTS_KEY, ls.map(x => (x.multi?.xhair ? { ...x, multi: { ...x.multi, xhair: false } } : x)));
+  }
   const isOf = L[0] === 'of' || L[0] === 'of4';
   const isCf = L[0] === 'cf';
+  const isMtf = L[0] === 'mtf';
+  // „Symbol koppeln“: im Layout „4 Zeiteinheiten“ ein eigener Schalter, anfangs an (derselbe Coin in allen vier Charts)
+  const symKey = isMtf ? 'symMtf' : 'sym';
+  if (isMtf && typeof cfg.symMtf !== 'boolean') cfg.symMtf = true;
+  storage.set(KEY, cfg);
   const n = L[0] === '3' || L[0] === 'of' || isCf ? 3 : L[2] * L[3];
   // 1.9.6: in den Layouts „1 groß + 2“ lässt sich die Seite tauschen (großer Chart rechts, die zwei Felder links)
   const canFlip = L[0] === '3' || isCf;
@@ -71,7 +90,7 @@ export function hostMulti(lay) {
   const mainSt = storage.get('tqi-charts:v1', {}) || {};
   const cur = String(mainSt.market || '').startsWith('atas') || !mainSt.base ? { base: 'BTC', market: 'bybit-perp' } : { base: mainSt.base, market: mainSt.market || 'bybit-perp' };
   const third = cfg.cf3 === 'heat' ? 'heat' : 'fp';
-  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : null;
+  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : isMtf ? mtfCells() : null;
   document.body.innerHTML = `
     <header class="mh-bar">
       <a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}<span>TQI <b>Charts</b></span></a>
@@ -80,8 +99,8 @@ export function hostMulti(lay) {
       ${canFlip ? `<button class="tb ${cfg.flip ? 'on' : ''}" id="mhFlip" title="Seiten tauschen: großer Chart rechts, die zwei kleinen Felder links (noch einmal klicken: wieder zurück)"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h17M18 6l4 4-4 4M23 18H6M10 14l-4 4 4 4"/></svg></button>` : ''}
       ${isCf ? `<span class="fv-seg mh-seg" title="Feld unten: Footprint wie ATAS oder Orderbuch-Heatmap (Buch der Börse, beginnt beim Öffnen)"><button data-cf3="fp" class="${third === 'fp' ? 'on' : ''}">Footprint</button><button data-cf3="heat" class="${third === 'heat' ? 'on' : ''}">Heatmap</button></span>` : ''}
       <span class="sep"></span>
-      <label class="chk"><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz koppeln</span></label>
-      <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="sym" ${cfg.sym ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
+      <label class="chk" title="Aus: das Fadenkreuz bleibt in dem Chart, über dem die Maus steht. An: es bewegt sich in allen Zellen mit."><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz koppeln</span></label>
+      <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="${symKey}" ${cfg[symKey] ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
       <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin."><input type="checkbox" data-c="draw" ${cfg.draw ? 'checked' : ''}><i></i><span>Zeichnungen koppeln</span></label>
       <div class="grow"></div>
       <span class="muted" id="mhMsg" style="font-size:12px"></span>
@@ -161,7 +180,7 @@ export function hostMulti(lay) {
       if ((m.type === 'tqi-ready' || m.type === 'tqi-flow-ready') && e.source !== lead) { e.source?.postMessage({ type: 'tqi-sym', base: cur.base, market: cur.market }, location.origin); return; }
     }
     if (m.type === 'tqi-xhair' && !cfg.xhair) return;
-    if (m.type === 'tqi-sym' && !cfg.sym) return;
+    if (m.type === 'tqi-sym' && !cfg[symKey]) return;
     if (m.type !== 'tqi-xhair' && m.type !== 'tqi-sym') return;
     for (const f of frames()) if (f.contentWindow !== e.source) f.contentWindow?.postMessage(m, location.origin);
   });
@@ -169,7 +188,7 @@ export function hostMulti(lay) {
 
 function layIcon(k) {
   const r = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"/>`;
-  const body = k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'cf' ? r(3, 5, 13, 18) + r(18, 5, 7, 8) + '<path d="M19.5 7.5h4M19.5 9.5h3M19.5 11.5h4" stroke-width="1"/>' + r(18, 15, 7, 8) + '<path d="M20 17v4M22 16.5v5M24 18v3" stroke-width="1"/>' : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
+  const body = k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'cf' ? r(3, 5, 13, 18) + r(18, 5, 7, 8) + '<path d="M19.5 7.5h4M19.5 9.5h3M19.5 11.5h4" stroke-width="1"/>' + r(18, 15, 7, 8) + '<path d="M20 17v4M22 16.5v5M24 18v3" stroke-width="1"/>' : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : k === 'mtf' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8) + '<path d="M6 11.2h5M17 10h5M6 18.8h5M17 17.6h5" stroke-width="1.2"/>' : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
   return `<svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${body}</svg>`;
 }
 export { layIcon };

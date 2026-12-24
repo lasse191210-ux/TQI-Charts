@@ -193,12 +193,18 @@ const TVP = [
 ];
 const TV_COLOR = '#b4566a';
 const tvRes = (P, chartTf) => (tfMs(chartTf) > tfMs(P.res) ? chartTf : P.res);
+/**
+ * „Automatisch nach Zeiteinheit“ (ab 1.9.12): je Chart nur eine Periode, mit der Zeiteinheit eine Stufe höher –
+ * bis 30 Min. die Woche, 1–2 Std. der Monat, 4–12 Std. das Quartal, ab 1 Tag das Jahr.
+ */
+export const tvAutoKey = (tf) => { const m = tfMs(tf) / MIN; return m >= 1440 ? 'y' : m >= 240 ? 'q' : m >= 60 ? 'm' : 'w'; };
+/** Eingeschaltete Perioden: die angehakten – oder mit „Automatisch“ die eine, die zur Zeiteinheit des Charts gehört. */
+const tvOn = (s, tf) => (s.auto && tf ? TVP.filter(P => P.k === tvAutoKey(tf)) : TVP.filter(P => s[P.k]));
 /** Abgeschlossene Perioden (prev) und laufende Periode (cur) je Periode – gemeinsam für beide VWAP-Indikatoren. */
 function tvPeriods(s, c, withLines) {
   const per = [];
   const cb = c.bars, n = cb.length;
-  for (const P of TVP) {
-    if (!s[P.k]) continue;
+  for (const P of tvOn(s, c.tf)) {
     const res = tvRes(P, c.tf);
     const st = c.store(res);
     if (!st || !st.bars.length || !n) continue;
@@ -242,17 +248,18 @@ const tvwap = {
   type: 'tvwap', name: 'Zeitbasierte VWAPs W / M / Q / Y', cat: 'tqi', pane: 'main', multi: true,
   desc: 'Wie bei WEB3 Vince: je Woche, Monat, Quartal und Jahr der Developing VWAP ab Periodenbeginn mit ±1σ (VAH / VAL) als Zone, über jeder Periode der Kasten der Periode davor (VAH, VWAP, VAL). Alles in einer Farbe.',
   defaults: {
-    w: true, m: true, q: true, y: true, source: 'ohlc4',
+    auto: false, w: true, m: true, q: true, y: true, source: 'ohlc4',
     line: true, band: true, zoneAlpha: 0.045, width: 1, b2: false, b3: false,
     box: true, boxAlpha: 0.025, boxLabels: true, boxN: 1000,
     labels: true, axis: true, color: TV_COLOR,
   },
   schema: [
     { sec: 'Perioden' },
-    { k: 'w', label: 'Woche (Weekly VWAP)', t: 'bool' },
-    { k: 'm', label: 'Monat (Monthly VWAP)', t: 'bool' },
-    { k: 'q', label: 'Quartal (Quarterly VWAP)', t: 'bool' },
-    { k: 'y', label: 'Jahr (Yearly VWAP)', t: 'bool' },
+    { k: 'auto', label: 'Automatisch nach Zeiteinheit – nur eine Periode je Chart: bis 30 Min. Woche · 1–2 Std. Monat · 4–12 Std. Quartal · ab 1 Tag Jahr', t: 'bool' },
+    { k: 'w', label: 'Woche (Weekly VWAP)', t: 'bool', lockIf: ['auto', true] },
+    { k: 'm', label: 'Monat (Monthly VWAP)', t: 'bool', lockIf: ['auto', true] },
+    { k: 'q', label: 'Quartal (Quarterly VWAP)', t: 'bool', lockIf: ['auto', true] },
+    { k: 'y', label: 'Jahr (Yearly VWAP)', t: 'bool', lockIf: ['auto', true] },
     { k: 'source', label: 'Quelle', t: 'select', opts: SRC },
     { k: 'color', label: 'Farbe (eine für alles)', t: 'color' },
     { sec: 'Developing VWAP (laufende Periode, ganze Historie)' },
@@ -270,11 +277,15 @@ const tvwap = {
     { k: 'labels', label: 'Namen an den Linien (W VWAP, M VAH …)', t: 'bool' },
     { k: 'axis', label: 'Preis-Labels der VWAPs auf der Preisskala', t: 'bool' },
   ],
-  title(s) { return `VWAP ${TVP.filter(P => s[P.k]).map(P => P.tag).join(' ') || '–'}${s.box ? ' · Previous' : ''}`; },
+  title(s, c) {
+    // „Automatisch“: die Periode dieses Charts mit dem Zusatz „auto“ (ohne Chart, z. B. in der Indikator-Liste: nur „auto“)
+    const tags = s.auto && !c?.tf ? 'auto' : (tvOn(s, c?.tf).map(P => P.tag).join(' ') || '–') + (s.auto ? ' (auto)' : '');
+    return `VWAP ${tags}${s.box ? ' · Previous' : ''}`;
+  },
   needs(s, c) {
     const first = c.bars.length ? Math.min(c.bars[0].t, c.now) : c.now;
     // ab der Periode vor der ersten Chart-Periode (für deren Kasten)
-    return TVP.filter(P => s[P.k]).map(P => ({ tf: tvRes(P, c.tf), from: periodPrev(periodStart(first, P.kind, c.offset), P.kind, c.offset) }));
+    return tvOn(s, c.tf).map(P => ({ tf: tvRes(P, c.tf), from: periodPrev(periodStart(first, P.kind, c.offset), P.kind, c.offset) }));
   },
   compute(s, c) { return { per: tvPeriods(s, c, true) }; },
   values(s, d, i) {

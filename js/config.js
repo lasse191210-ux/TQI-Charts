@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.11', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.12', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -80,6 +80,11 @@ export const TEMPLATES = {
     name: 'Nur Key Levels',
     desc: 'Kerzen mit Key Levels (nPOC, Tails, Singles, VAH/VAL/POC Vortag, Woche, Quartal, Jahr, 52W-Tief) und SFP',
     list: [{ type: 'tpo', visible: false }, { type: 'keylevels' }, { type: 'sfp' }],
+  },
+  mtf: {
+    name: '4 Zeiteinheiten (VWAP nach Zeiteinheit)',
+    desc: 'Für das Layout „4 Zeiteinheiten“ (30 Min. · 1 Std. · 4 Std. · 1 Tag): nur der zeitbasierte VWAP, je Chart eine Stufe höher – 30 Min. Woche, 1 Std. Monat, 4 Std. Quartal, 1 Tag Jahr. Mit VAH / VAL und dem Kasten der Periode davor.',
+    list: [{ type: 'tvwap', s: { auto: true } }],
   },
   tpo: {
     name: 'TPO-Ansicht (wie MMT)',
