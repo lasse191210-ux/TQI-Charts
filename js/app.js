@@ -92,8 +92,11 @@ export class App {
         if (T.chart === 'line') this.state.chartType = 'line';
         this.state.lineCol = T.look?.line || null;
       }
-      this.state.rightOpen = false;
+      if (APP.embed || APP.slot > 1) this.state.rightOpen = false;
     }
+    // Zelle der „4 Charts“ (ab 1.9.14): Design (hell/dunkel, Kerzen, Farben) wie der normale Chart – überall derselbe Chart.
+    // _lookSig = Kennung des zuletzt abgeglichenen Designs (null = diese Zelle gleicht nichts ab)
+    this._lookSig = APP.embed && ini?.pin ? this._takeMainLook() : null;
     // Handy: Legende anfangs eingeklappt (übersichtlich wie die TradingView-App)
     if (!saved && matchMedia('(max-width: 760px)').matches) this.state.legendOpen = false;
     // Indikatoren überall gleich (ab 1.9.6): die Liste der Vorlage gilt für jedes Symbol, jede Zelle und jedes Fenster
@@ -167,6 +170,7 @@ export class App {
       if (e.key === IND_PATCH) this._applyIndPatches(true);
       else if (e.key === TPL_SHARED) this._pullShared(true);
       else if (e.key === SYM_MODE) this._onSymMode();
+      else if (e.key === 'tqi-charts:v1' && this._lookSig != null) { clearTimeout(this._lookT); this._lookT = setTimeout(() => this._onMainLook(), 250); }
     });
     this.tpoSel = null;
     // Daten anderer Börsen (Indikator-Einstellung „Daten von“): alle 30 s abgleichen
@@ -347,6 +351,9 @@ export class App {
     this.hub.on('liq', (lq) => this.onLiq(lq));
     this.hub.on('status', (st) => this.ui.setStatus(st));
     this.hub.on('resync', (store) => { if (store === this.chartStore) this.fullRender(); else this._recompute(); });
+    this._takeUrlCoin();
+    // die Vorlage aus der Adresse, sobald die ersten Kerzen stehen (ab da ginge es auch von Hand über das Menü)
+    this._onFirstBars = () => this._takeUrlTemplate();
     this.ui.renderAll();
     await this.loadSymbol();
     this.applyPendingLayout();
@@ -366,6 +373,33 @@ export class App {
     setInterval(() => this.refreshExt(false), 60000);
     setInterval(() => { this.ui.tickClock(); this.ui.checkPaneLayout(); }, 1000);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.onWake(); });
+  }
+
+  /**
+   * Zurück aus den „4 Charts“ (./?b=…&m=…&tpl=…, ab 1.9.14): der normale Chart übernimmt den Coin, der dort offen war –
+   * noch vor dem ersten Laden, damit nicht erst der alte Coin erscheint. Überall derselbe Chart, wie bei TradingView.
+   */
+  _takeUrlCoin() {
+    const ini = APP.init;
+    if (APP.embed || APP.slot !== 1 || this._fresh || !ini || !ini.base) return;
+    const b = String(ini.base), mk = ini.market && MARKETS[ini.market] ? ini.market : this.state.market;
+    if (!/^[A-Za-z0-9@._:/-]{1,24}$/.test(b) || (b === this.state.base && mk === this.state.market)) return;
+    this._swapSymbolSet(b, mk);
+    Object.assign(this.state, { base: b, market: mk });
+    this.saveState();   // gleich festhalten (nicht erst nach der üblichen Wartezeit): der Wechsel soll auch bei schnellem Weiterklicken gelten
+  }
+  /** … und danach die Vorlage, die in einem der vier Charts gewählt wurde. Die Angaben verschwinden aus der Adresse. */
+  _takeUrlTemplate() {
+    const ini = APP.init;
+    if (APP.embed || APP.slot !== 1 || !ini || !(ini.tpl || ini.base || ini.market)) return;
+    const k = ini.tpl, st = this.state;
+    // wie ein Klick im Menü „Vorlagen“ – auch wenn der Chart die Vorlage schon hat (dann stellt z. B. „Standard (hell)“ nur das helle Design ein)
+    if (k && !this._fresh && (TEMPLATES[k] || (st.userTpls || []).some(t => t.id === k))) {
+      this.applyTemplate(k, { user: true });
+      this.saveState();
+      this.ui.toast('Vorlage: ' + this.templateName(k), 'info', 2000);
+    }
+    try { history.replaceState(null, '', location.pathname + location.hash); } catch { /* egal */ }
   }
 
   /** Gespeichertes Layout wurde geladen: diese Zelle stellt Vorlage, Coin, Zeiteinheit und Chart-Art darauf um. */
@@ -450,7 +484,42 @@ export class App {
     this._recompute();
   }
 
-  saveState() { U.storage.set(APP.key, this.state); this.sync?.dirty(); }
+  saveState() { this._syncDrawings(); this._pushLook(); U.storage.set(APP.key, this.state); this.sync?.dirty(); }
+  /** Vorlage mit eigenen Einzeichnungen gewählt oder verlassen (ab 1.9.14): die Einzeichnungen dieser Vorlage laden. */
+  _syncDrawings() { if (this.drawings?.sync()) this.ui?.renderAll?.(); }
+
+  // ---------------------------------------------------------------- „4 Charts“: Design wie der normale Chart (ab 1.9.14)
+  /** Design eines Stands: hell/dunkel, Kerzen-Stil und Chart-Farben. */
+  _lookOf(st) { return { theme: st.theme || DEFAULT_STATE.theme, candles: st.candles || DEFAULT_STATE.candles, chartCol: { ...DEFAULT_STATE.chartCol, ...(st.chartCol || {}) } }; }
+  _lookSigOf(l) { return JSON.stringify([l.theme, l.candles, Object.keys(l.chartCol).sort().map(k => [k, l.chartCol[k]])]); }
+  _mainLook() { const main = U.storage.get('tqi-charts:v1', null); return main && typeof main === 'object' && !Array.isArray(main) ? this._lookOf(main) : null; }
+  /** Zelle der „4 Charts“: Design des normalen Charts übernehmen. Gibt dessen Kennung zurück (null = es gibt keinen). */
+  _takeMainLook() {
+    const l = this._mainLook();
+    if (!l) return null;
+    Object.assign(this.state, l);
+    return this._lookSigOf(l);
+  }
+  /** In einer der vier Zellen wurde das Design geändert: es gilt auch für den normalen Chart (und so für die anderen drei). */
+  _pushLook() {
+    if (this._lookSig == null) return;
+    const l = this._lookOf(this.state), sig = this._lookSigOf(l);
+    if (sig === this._lookSig) return;
+    const main = U.storage.get('tqi-charts:v1', null);
+    if (main && typeof main === 'object' && !Array.isArray(main)) U.storage.set('tqi-charts:v1', { ...main, ...l });
+    this._lookSig = sig;
+  }
+  /** Der normale Chart oder eine andere der vier Zellen hat das Design geändert: übernehmen. */
+  _onMainLook() {
+    const l = this._mainLook();
+    if (!l || this._lookSig == null) return;
+    const sig = this._lookSigOf(l);
+    if (sig === this._lookSig) return;
+    Object.assign(this.state, l);
+    this._lookSig = sig;
+    this._save();
+    if (this.chart && this.ui) { this.applyTheme(); this.ui.renderAll(); }
+  }
   setState(patch, { reload = false, render = true } = {}) {
     Object.assign(this.state, patch);
     this._save();
@@ -735,6 +804,8 @@ export class App {
     this.drawings.load();
     this.hub.startLive(mk, base, tf);
     this.ui.renderAll();
+    // einmal nach dem ersten Laden (z. B. Vorlage aus der Adresse); lädt das selbst neu, übernimmt der neue Lauf
+    if (this._onFirstBars) { const f = this._onFirstBars; this._onFirstBars = null; f(); if (seq !== this.loadSeq) return; }
     await this.ensureNeeds();
     if (seq !== this.loadSeq) return;
     this.recompute();
@@ -1124,6 +1195,7 @@ export class App {
   onTrade(tr) {
     if (this.bt.active) this.bt.onTrade(tr);
     this.alerts.check(tr.p);
+    this.alertWatch?.feed(this.state.base, tr.p);
     this.lvAlerts.check(tr.p);
     // Tape und große Trades (gleicher Zeitstempel + Seite = eine Marktorder)
     const usd = tr.p * tr.q;
@@ -1780,6 +1852,7 @@ export class App {
     this.ui.toast(this.focus ? 'Fokus: nur Kerzen (Alt+K zum Zurückschalten)' : 'Fokus aus', 'info', 1600);
   }
   afterIndicatorChange(needData = false) {
+    this._syncDrawings();
     this._pushShared();
     this._save();
     this.recordHistory();

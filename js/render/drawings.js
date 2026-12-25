@@ -1,13 +1,14 @@
 // Zeichenwerkzeuge wie in TradingView: Trendlinie, Strahl, horizontale Linie/Strahl, vertikale Linie,
 // Rechteck, Fibonacci, Preisspanne (Messen), Text, Long-/Short-Position. Speicherung je Coin im Browser,
 // getrennt je Fenster bzw. Zelle (Haupt-Chart = Slot 1); im Mehrfach-Layout auf Wunsch gekoppelt („Zeichnungen koppeln“).
+// Ab 1.9.14 haben die Vorlagen „4 Charts“ und „TPO-Ansicht (wie MMT)“ eigene Einzeichnungen (TPL_DRAW in config.js).
 import { storage, floorIndex, tfMs, fmtPct, fmtDateTime, rgba, uid, nf, fmtCompact, lowerBound, niceStep, cssColor, splitColor, joinColor } from '../util.js';
 import { rangeProfile, autoRows } from '../calc/vprofile.js';
 import { valueArea } from '../calc/profile.js';
 import { drawProfile } from './vpdraw.js';
 import { letterOf } from './tpo.js';
 import { ALERT_CONDS } from '../alerts.js';
-import { APP } from '../config.js';
+import { APP, TPL_DRAW } from '../config.js';
 
 export const TOOLS = [
   ['cursor', 'Kreuz'], ['trend', 'Trendlinie'], ['ray', 'Strahl'], ['hline', 'Horizontale Linie'], ['hray', 'Horizontaler Strahl'],
@@ -66,7 +67,7 @@ export class Drawings {
     this._bind();
     // andere Zelle / anderes Fenster hat Zeichnungen dieses Coins geändert → übernehmen
     window.addEventListener('storage', (e) => {
-      if (e.key !== this.key || this.drag || this.pending) return;
+      if (e.key !== (this._key || this.key) || this.drag || this.pending) return;
       try {
         const sel = this.sel?.id;
         this.items = (JSON.parse(e.newValue || '[]') || []).filter(x => x && x.type && Array.isArray(x.pts));
@@ -76,8 +77,15 @@ export class Drawings {
     });
   }
 
-  /** Gemeinsamer Speicher (Haupt-Chart und gekoppelte Zellen). */
-  get sharedKey() { return 'tqi-charts:draw:' + this.app.state.base; }
+  /**
+   * Nummer des eigenen Speichers der Vorlage (ab 1.9.14), 0 = der normale Speicher des Coins. Die Vorlagen „4 Charts“ und
+   * „TPO-Ansicht (wie MMT)“ haben eigene Einzeichnungen: was dort gezeichnet wird, bleibt dort, und die Einzeichnungen
+   * des normalen Charts erscheinen dort nicht. Die vier Zellen des Layouts „4 Zeiteinheiten“ (Speicher 21 … 24) nutzen
+   * immer den der Vorlage „4 Charts“.
+   */
+  get store() { return APP.slot >= 21 && APP.slot <= 24 ? TPL_DRAW.mtf : (TPL_DRAW[this.app.state.template] || 0); }
+  /** Gemeinsamer Speicher der Vorlage (Haupt-Chart und gekoppelte Zellen). */
+  get sharedKey() { const n = this.store; return 'tqi-charts:draw:' + (n ? 's' + n + ':' : '') + this.app.state.base; }
   /**
    * Eigene Zeichnungen je Fenster/Zelle; gekoppelt nur, wenn im Layout „Zeichnungen koppeln“ an ist. Das Layout
    * „4 Zeiteinheiten“ (Speicher 21 … 24) hat dafür einen eigenen Schalter, der anfangs an ist (ab 1.9.13).
@@ -88,12 +96,26 @@ export class Drawings {
     return APP.slot > 1 && !linked ? 'tqi-charts:draw:s' + APP.slot + ':' + this.app.state.base : this.sharedKey;
   }
   load() {
-    let list = storage.get(this.key, null);
+    const key = this.key;
+    let list = storage.get(key, null);
     // erste Öffnung eines eigenen Fensters/einer Zelle: bisherige Zeichnungen dieses Coins einmal übernehmen, danach getrennt
-    if (list == null && this.key !== this.sharedKey) { list = storage.get(this.sharedKey, []); if (list.length) storage.set(this.key, list); }
+    if (list == null && key !== this.sharedKey) { list = storage.get(this.sharedKey, []); if (list.length) storage.set(key, list); }
+    // gemerkt, aus welchem Speicher die Liste stammt: gespeichert wird immer dorthin zurück (nie in den einer anderen Vorlage)
+    this._key = key; this._base = this.app.state.base;
     this.items = (list || []).filter(x => x && x.type && Array.isArray(x.pts)); this.sel = null; this.pending = null; this._changed(false); this.app.recordHistory?.();
   }
-  save() { storage.set(this.key, this.items); this.app.sync?.dirty(); this.app.remoteWatch?.soon(); }
+  /**
+   * Vorlage gewechselt (gleicher Coin, anderer Speicher)? Dann die Einzeichnungen der neuen Vorlage laden. „Rückgängig“
+   * beginnt dabei neu, damit es nie Einzeichnungen der einen Vorlage in die andere schreibt. true = es wurde gewechselt.
+   */
+  sync() {
+    if (this._key == null || this._base !== this.app.state.base || this.key === this._key) return false;
+    this.drag = null;
+    this.app.hist = { undo: [], redo: [], last: null };
+    this.load();
+    return true;
+  }
+  save() { storage.set(this._key || this.key, this.items); this.app.sync?.dirty(); this.app.remoteWatch?.soon(); }
   clearAll() { this.items = []; this.sel = null; this._changed(); }
   /** Löschen – ein Alarm, der an dieser Linie hängt, geht mit. */
   remove(it) { this.items = this.items.filter(x => x !== it && !(x.type === 'alert' && x.link?.k === 'draw' && x.link.id === it.id)); if (this.sel === it) this.sel = null; this._changed(); }

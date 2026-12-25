@@ -4,6 +4,8 @@
 #  B) Layout speichern nimmt auch Zellen mit, die noch nie verändert wurden (2 × 2 direkt nach dem Öffnen)
 #  C) „4 Zeiteinheiten“: Zeichnungen von Anfang an gekoppelt (eigener Schalter); was bisher nur in einer Zelle lag, wird
 #     übernommen, die Zellen-Speicher sind danach leer; neue Linie steht in allen vier; Schalter aus / wieder an
+#     (ab 1.9.14 hat das Layout eigene Einzeichnungen: Übernommenes liegt im normalen Chart, das Layout beginnt leer –
+#     die Erwartungen hier sind daran angepasst, ausführlich in test/v1914.py)
 #  D) „4 Zeiteinheiten“ öffnet mit dem Coin des Charts, von dem man kommt (Layout-Menü), sonst mit dem zuletzt im Layout
 #     gewählten; ohne „Symbol koppeln“ wird nichts vorgegeben; ein gespeichertes Layout bringt seinen Coin mit
 #  E) Handy-Ansicht: ein Chart in voller Größe mit vier Knöpfen, die anderen laden beim ersten Antippen mit dem aktuellen
@@ -135,12 +137,12 @@ def main():
         for f, (tf, tag) in zip(cells(p), want): settle(f, tf, tag)
         p.wait_for_timeout(800)
         allids = sorted(ids)
-        R['z_gekoppelt'] = [mcfg(p).get('drawMtf'), mcfg(p).get('draw'), p.evaluate(DKEYS), sorted(x['id'] for x in p.evaluate("JSON.parse(localStorage.getItem('tqi-charts:draw:BTC'))")) == allids, [f.evaluate(IDS) == allids for f in cells(p)], p.evaluate("[document.querySelector('[data-c=\"drawMtf\"]').checked, !!document.querySelector('[data-c=\"draw\"]')]")]
-        need(R['z_gekoppelt'] == [True, False, ['tqi-charts:draw:BTC', 'tqi-charts:draw:s2:BTC'], True, [True] * 4, [True, False]], 'Zeichnungen nicht gekoppelt bzw. bisherige nicht übernommen (Speicher 2 des 2 × 2 muss bleiben): ' + str(R['z_gekoppelt']))
-        # neue Linie im 1D steht sofort in allen vier und im normalen Chart
+        R['z_gekoppelt'] = [mcfg(p).get('drawMtf'), mcfg(p).get('draw'), p.evaluate(DKEYS), sorted(x['id'] for x in p.evaluate("JSON.parse(localStorage.getItem('tqi-charts:draw:BTC'))")) == allids, [f.evaluate(IDS) == [] for f in cells(p)], p.evaluate("[document.querySelector('[data-c=\"drawMtf\"]').checked, !!document.querySelector('[data-c=\"draw\"]')]")]
+        need(R['z_gekoppelt'] == [True, False, ['tqi-charts:draw:BTC', 'tqi-charts:draw:s2:BTC'], True, [True] * 4, [True, False]], 'Zeichnungen nicht gekoppelt bzw. bisherige nicht in den normalen Chart übernommen (Speicher 2 des 2 × 2 muss bleiben; ab 1.9.14 beginnt das Layout leer): ' + str(R['z_gekoppelt']))
+        # neue Linie im 1D steht sofort in allen vier (ab 1.9.14 im eigenen Speicher des Layouts, nicht mehr im normalen Chart)
         nid = cells(p)[3].evaluate("tqi.drawings.addAt('hline', tqi.bars[tqi.bars.length - 1].c * 1.05).id"); p.wait_for_timeout(700)
         R['z_neu'] = [[nid in f.evaluate(IDS) for f in cells(p)], nid in [x['id'] for x in p.evaluate("JSON.parse(localStorage.getItem('tqi-charts:draw:BTC'))")], p.evaluate(DKEYS)]
-        need(R['z_neu'] == [[True] * 4, True, ['tqi-charts:draw:BTC', 'tqi-charts:draw:s2:BTC']], 'Neue Linie aus dem 1D steht nicht in allen vier Charts: ' + str(R['z_neu']))
+        need(R['z_neu'] == [[True] * 4, False, ['tqi-charts:draw:BTC', 'tqi-charts:draw:s25:BTC', 'tqi-charts:draw:s2:BTC']], 'Neue Linie aus dem 1D steht nicht in allen vier Charts: ' + str(R['z_neu']))
         p.screenshot(path=os.path.join(OUT, 'v1913_02_zeichnungen_gekoppelt.png'))
         # Schalter aus: jede Zelle wieder für sich (startet mit einer Kopie); wieder an: zusammengeführt, Zellen-Speicher leer
         p.uncheck('[data-c="drawMtf"]', force=True); p.wait_for_timeout(1500)
@@ -148,12 +150,12 @@ def main():
         p.wait_for_timeout(500)
         own = cells(p)[0].evaluate("tqi.drawings.addAt('hline', tqi.bars[tqi.bars.length - 1].c * 0.9).id"); p.wait_for_timeout(700)
         R['z_getrennt'] = [[own in f.evaluate(IDS) for f in cells(p)], [len(f.evaluate(IDS)) for f in cells(p)], len([k for k in p.evaluate(DKEYS) if re.search(r':s2[1-4]:', k)]), mcfg(p).get('drawMtf')]
-        need(R['z_getrennt'] == [[True, False, False, False], [5, 4, 4, 4], 4, False], 'Schalter „Zeichnungen koppeln“ aus trennt nicht: ' + str(R['z_getrennt']))
+        need(R['z_getrennt'] == [[True, False, False, False], [2, 1, 1, 1], 4, False], 'Schalter „Zeichnungen koppeln“ aus trennt nicht: ' + str(R['z_getrennt']))
         p.check('[data-c="drawMtf"]', force=True); p.wait_for_timeout(1500)
         for f, (tf, tag) in zip(cells(p), want): settle(f, tf, tag)
         p.wait_for_timeout(500)
         R['z_wieder'] = [[own in f.evaluate(IDS) for f in cells(p)], [len(f.evaluate(IDS)) for f in cells(p)], p.evaluate(DKEYS)]
-        need(R['z_wieder'] == [[True] * 4, [5] * 4, ['tqi-charts:draw:BTC', 'tqi-charts:draw:s2:BTC']], 'Wieder koppeln führt die Zeichnungen nicht zusammen: ' + str(R['z_wieder']))
+        need(R['z_wieder'] == [[True] * 4, [2] * 4, ['tqi-charts:draw:BTC', 'tqi-charts:draw:s25:BTC', 'tqi-charts:draw:s2:BTC']], 'Wieder koppeln führt die Zeichnungen nicht zusammen: ' + str(R['z_wieder']))
         # gespeichertes Layout merkt sich den Schalter
         names.append('Mit Zeichnungen')
         p.click('#mhLay'); p.wait_for_timeout(300); p.click('#mhLayMenu [data-lsave]'); p.wait_for_timeout(500)
@@ -257,10 +259,10 @@ def main():
         settle(cells(m)[1], '1h', 'M', 'SOL')
         R['handy_neu'] = [len(cells(m)), m.evaluate("[...document.querySelectorAll('.mh-tab')].map(x => x.textContent + (x.classList.contains('on') ? '*' : ''))"), [f.evaluate(ST) for f in cells(m)]]
         need(R['handy_neu'] == [2, ['30m', '1h*', '4h', '1D'], ['SOL 1D mtf', 'SOL 1h mtf']], 'Handy: nach dem Neuladen falsch: ' + str(R['handy_neu']))
-        # „×“ führt zurück zum normalen Chart
+        # „×“ führt zurück zum normalen Chart (ab 1.9.14 mit dem Coin, der in den vier Charts zuletzt offen war)
         with m.expect_navigation(): m.tap('.mh-bar.one a.tb')
-        ready(m, 50)
-        need(m.evaluate("location.search") == '' and m.evaluate("tqi.state.base") == 'ETH', 'Handy: „×“ führt nicht zurück zum normalen Chart')
+        m.wait_for_function("window.tqi && tqi.bars.length > 50 && tqi.state.base === 'SOL' && location.search === ''", timeout=40000)
+        need(m.evaluate("location.search") == '' and m.evaluate("tqi.state.base") == 'SOL', 'Handy: „×“ führt nicht zurück zum normalen Chart')
         ctx.close()
         # Handy quer: ebenfalls ein Chart; breites, niedriges Fenster am PC: vier Charts
         ctx = context({'tqi-charts:v1': MAIN, **MTF}, 844, 390, True)

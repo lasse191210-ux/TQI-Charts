@@ -120,6 +120,12 @@ export class AlertWatch {
       if (lk && loc) this.local = loc.ad.tradeSocket(loc.inst(lk), (tr) => this.check(lk, tr.p), () => {});
     }
   }
+  /**
+   * Kurs vom offenen Chart (ab 1.9.14). Zeigt der Chart das ATAS-Symbol selbst live, läuft dafür kein eigener Kurs-Strom –
+   * der Chart prüft aber nur die Alarme seiner eigenen Einzeichnungen. Liegen weitere Alarme dieses Symbols in einem
+   * anderen Speicher (andere Vorlage mit eigenen Einzeichnungen, anderes Fenster), werden sie hierüber geprüft.
+   */
+  feed(base, price) { if (this.lead && !this.localKey && this.app.market?.local) this.check(base, price); }
   /** Neuer Kurs eines Symbols: kreuzt er eine Alarm-Linie seit dem letzten Kurs? */
   check(base, price) {
     const prev = this.prev.get(base);

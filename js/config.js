@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.13', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.14', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -21,6 +21,16 @@ if (ATAS_INFO) {
   COINS.unshift([ATAS_INFO.symbol, (fut[ATAS_INFO.symbol] || ATAS_INFO.symbol) + ' · CME (ATAS)']);
 }
 export const COIN_NAME = Object.fromEntries(COINS);
+
+/**
+ * Vorlagen mit eigenen Einzeichnungen (ab 1.9.14): was dort gezeichnet wird (Linien, Alarme …), bleibt in dieser Vorlage,
+ * und die Einzeichnungen des normalen Charts erscheinen dort nicht. Die Zahl ist die Nummer des Speichers je Coin
+ * („tqi-charts:draw:s25:BTC“). Sie liegt über den Speichern der Zellen und Fenster (1 … 24): so finden auch ältere
+ * Versionen auf anderen Geräten die Alarme darin.
+ */
+export const TPL_DRAW = { mtf: 25, tpo: 26 };
+/** Vorlagen, die im Menü „Vorlagen“ stehen (ab 1.9.14); alle anderen liegen unter „Weitere Vorlagen …“. */
+export const TPL_MAIN = ['bild', 'mtf', 'tpo'];
 
 /** Vorlagen: welche Indikatoren mit welchen Abweichungen von den Standardwerten. */
 /** Hellgrau der Vorlage „Footprint weiß“: hell, aber dunkel genug, dass weiße Zahlen darauf lesbar bleiben. */
@@ -58,8 +68,9 @@ export const TEMPLATES = {
     ],
   },
   bild: {
-    name: 'Standard (meine Key Levels)',
-    desc: 'TPO, Key Levels, VWAP-Bänder, Zeitbasierte VWAPs W/M/Q/Y (eine Farbe), RVWAP 365/90/7 (wie WEB3 Vince), High Volume Bars, Naked POC/UFA/Tails, Institutionelle Level, SFP, Volumen-Kerzen, Big Trades',
+    // ab 1.9.14 „Standard (hell)“: stellt beim Auswählen das helle Design ein (wie dein TradingView-Chart)
+    name: 'Standard (hell)', theme: 'light',
+    desc: 'Dein normaler Chart im hellen Design: TPO, Key Levels, VWAP-Bänder, Zeitbasierte VWAPs W/M/Q/Y (eine Farbe), RVWAP 365/90/7 (wie WEB3 Vince), High Volume Bars, Naked POC/UFA/Tails, Institutionelle Level, SFP, Volumen-Kerzen, Big Trades',
     list: [
       { type: 'tpo' },
       { type: 'keylevels' },
@@ -82,13 +93,13 @@ export const TEMPLATES = {
     list: [{ type: 'tpo', visible: false }, { type: 'keylevels' }, { type: 'sfp' }],
   },
   mtf: {
-    name: '4 Zeiteinheiten (VWAP nach Zeiteinheit)',
-    desc: 'Für das Layout „4 Zeiteinheiten“ (30 Min. · 1 Std. · 4 Std. · 1 Tag): nur der zeitbasierte VWAP, je Chart eine Stufe höher – 30 Min. Woche, 1 Std. Monat, 4 Std. Quartal, 1 Tag Jahr. Mit VAH / VAL und dem Kasten der Periode davor.',
+    name: '4 Charts (30m · 1h · 4h · 1D)',
+    desc: 'Vier Charts desselben Coins (am Handy einer mit vier Knöpfen): nur der zeitbasierte VWAP, je Chart eine Stufe höher – 30 Min. Woche, 1 Std. Monat, 4 Std. Quartal, 1 Tag Jahr. Eigene Einzeichnungen, in allen vier Charts dieselben.',
     list: [{ type: 'tvwap', s: { auto: true } }],
   },
   tpo: {
     name: 'TPO-Ansicht (wie MMT)',
-    desc: 'Market Profile je Tag. Profil antippen → mit Nachbar zusammenfügen, an einer Stelle teilen oder wieder trennen.',
+    desc: 'Nur das Market Profile je Tag, sonst nichts. Profil antippen → mit Nachbar zusammenfügen, an einer Stelle teilen oder wieder trennen. Eigene Einzeichnungen.',
     chart: 'tpo',
     list: [],
   },
@@ -185,7 +196,8 @@ export const TEMPLATES = {
 };
 
 export const DEFAULT_STATE = {
-  market: 'binance-perp', base: 'BTC', tf: '15m', chartType: 'candles', lastType: 'candles',
+  // lastTf (ab 1.9.14 gespeichert): Zeiteinheit vor der TPO-Ansicht – so stimmt sie auch nach einem Seitenwechsel wieder
+  market: 'binance-perp', base: 'BTC', tf: '15m', chartType: 'candles', lastType: 'candles', lastTf: '',
   tpo: { block: '30m', rowSize: 0, display: 'auto', colors: 'mono', vaPct: 68, ibMin: 60, poc: true, va: true, vaFill: true, ib: true, openClose: true, singles: true, vp: true, vpWidth: 0.3, nakedPoc: true, extendVa: false },
   theme: 'light', candles: 'auto', tz: 'local', sessionOffsetMin: 0,
   session: { mode: 'utc', start: '02:00', end: '22:00', tz: 'Europe/Berlin' }, vaStep: 2,

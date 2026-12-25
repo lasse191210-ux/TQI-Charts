@@ -42,6 +42,13 @@ def main():
             c.route(re.compile(r'https://www\.bitstamp\.net/.*'), route_handler)
             c.route(re.compile(r'https://(api\.bybit|api\.exchange\.coinbase)\.com.*'), v193b.other)
             return c
+        def pick(pg, key, tap=False):
+            """Vorlage im Menü wählen. Ab 1.9.14 stehen dort nur die drei Haupt-Vorlagen und die aktive; alle anderen
+            liegen unter „Weitere Vorlagen …“."""
+            go = pg.tap if tap else pg.click
+            if not pg.evaluate("!!document.querySelector('.pop .mi.tpl, #modal .mi.tpl')"): pg.click('#tplBtn'); pg.wait_for_timeout(250)
+            if not pg.evaluate("!!document.querySelector('.mi.tpl[data-tpl=\"%s\"]')" % key): go('.mi.act[data-act="more"]'); pg.wait_for_timeout(350)
+            go('.mi.tpl[data-tpl="%s"]' % key)
         def page_of(c, tag, url=URL):
             p = c.new_page()
             p.on('console', lambda m: errors.append(f'[{tag}] {m.text}') if m.type == 'error' and 'Failed to load resource' not in m.text else None)
@@ -206,11 +213,11 @@ def main():
           return { row: Math.round(r.getBoundingClientRect().height), text: Math.round(c.height), gap1: Math.round(b.left - a.right), gap2: Math.round(c.left - b.right), below: next ? Math.round(next.top - c.bottom) : 0, label: r.children[2].textContent, color: getComputedStyle(r).color }; }"""
         TAPE = """(sel) => { const up = document.querySelector(sel + ' .tp-row.up:not(.liq) span:nth-child(2)'), dn = document.querySelector(sel + ' .tp-row.dn:not(.liq) span:nth-child(2)');
           return [up && getComputedStyle(up).color, dn && getComputedStyle(dn).color, document.querySelectorAll(sel + ' .tp-row').length]; }"""
-        p.click('#tplBtn'); p.wait_for_timeout(300)
+        p.click('#tplBtn'); p.wait_for_timeout(300); p.click('.mi.act[data-act="more"]'); p.wait_for_timeout(350)
         R['menue'] = p.evaluate("(() => { const e = document.querySelector('.mi.tpl[data-tpl=\"fpweiss\"]'); return e ? [e.querySelector('b').textContent, e.querySelector('small').textContent.slice(0, 60)] : null; })()")
         need(R['menue'] and R['menue'][0] == 'Footprint weiß (Delta + Tape)', 'Vorlage fehlt in der Liste: ' + str(R['menue']))
         p.screenshot(path=os.path.join(OUT, 'v1910_02_vorlagen_liste.png'))
-        p.click('.mi.tpl[data-tpl="fpweiss"]')
+        pick(p, 'fpweiss')
         p.wait_for_function("tqi.state.tf === '1m' && tqi.bars.length > 100", timeout=30000)
         p.wait_for_function("(tqi.overlay.scene.footprints[0]?.bars.length || 0) > 5", timeout=30000)
         p.wait_for_function("document.querySelectorAll('#tapeList .tp-row').length > 8", timeout=20000)
@@ -284,20 +291,20 @@ def main():
         need(R['tape_design'][0] == 'rgb(8, 153, 129)' and R['tape_design'][1] == 'rgb(242, 54, 69)', 'Ohne eigene Farben sollte das Tape grün / rot sein: ' + str(R['tape_design']))
         p.click('#csOk'); p.wait_for_timeout(200)
         # Vorlage zurücksetzen und in eine andere wechseln: Tape-Farben der Vorlage gehen mit ihr
-        p.click('#tplBtn'); p.wait_for_timeout(200); p.click('.mi.tpl[data-tpl="leer"]'); p.wait_for_timeout(600)
-        p.click('#tplBtn'); p.wait_for_timeout(200); p.click('.mi.tpl[data-tpl="fpweiss"]'); p.wait_for_timeout(1200)
+        pick(p, 'leer'); p.wait_for_timeout(600)
+        pick(p, 'fpweiss'); p.wait_for_timeout(1200)
         need(p.evaluate("[tqi.state.chartCol.tapeUp, tqi.state.chartCol.tapeDn]") == [GREY, BLACK], 'Erneutes Auswählen bringt die Tape-Farben nicht zurück')
         p.click('#tplBtn'); p.wait_for_timeout(200); p.click('.mi.tpl[data-tpl="bild"]'); p.wait_for_timeout(900)
         R['andere_vorlage'] = p.evaluate("[tqi.state.template, tqi.state.chartCol.tapeUp, tqi.state.chartCol.tapeDn, getComputedStyle(document.documentElement).getPropertyValue('--tp-up').trim(), tqi.state.indicators.map(i => i.type)]")
         need(R['andere_vorlage'] == ['bild', 'auto', 'auto', '', ['vwap']], 'Wechsel in eine andere Vorlage: Tape-Farben oder Indikatoren falsch: ' + str(R['andere_vorlage']))
         # selbst geänderte Tape-Farben bleiben beim Wechsel der Vorlage
-        p.click('#tplBtn'); p.wait_for_timeout(200); p.click('.mi.tpl[data-tpl="fpweiss"]'); p.wait_for_timeout(1200)
+        pick(p, 'fpweiss'); p.wait_for_timeout(1200)
         p.evaluate("tqi.state.chartCol = { ...tqi.state.chartCol, tapeUp: '#2962ff' }; tqi._save(); tqi.applyTheme()"); p.wait_for_timeout(300)
         p.click('#tplBtn'); p.wait_for_timeout(200); p.click('.mi.tpl[data-tpl="bild"]'); p.wait_for_timeout(900)
         R['eigene_farbe'] = p.evaluate("[tqi.state.chartCol.tapeUp, getComputedStyle(document.documentElement).getPropertyValue('--tp-up').trim()]")
         need(R['eigene_farbe'] == ['#2962ff', '#2962ff'], 'Selbst gewählte Tape-Farbe geht beim Wechsel der Vorlage verloren: ' + str(R['eigene_farbe']))
         # volle Farbe ohne eigene Textfarbe: Schrift automatisch lesbar (weiß auf Schwarz, dunkel auf Hell) – kein Fehler
-        p.click('#tplBtn'); p.wait_for_timeout(200); p.click('.mi.tpl[data-tpl="fpweiss"]'); p.wait_for_timeout(1500)
+        pick(p, 'fpweiss'); p.wait_for_timeout(1500)
         p.evaluate("(() => { const i = tqi.state.indicators[0]; tqi.setIndicator ? tqi.setIndicator(i.uid, { txtOwn: false, posCol: '#e8e8e8' }) : (Object.assign(i.s, { txtOwn: false, posCol: '#e8e8e8' }), tqi.recompute(true)); })()"); p.wait_for_timeout(900)
         p.screenshot(path=os.path.join(OUT, 'v1910_04_volle_farbe_auto_text.png'))
         c.close()
@@ -306,7 +313,7 @@ def main():
         mc = context(dark_main, mobile=True)
         m = page_of(mc, 'handy-vorlage'); ready(m)
         m.evaluate("tqi.ui.openTemplateSheet()"); m.wait_for_timeout(300)
-        m.tap('.mi.tpl[data-tpl="fpweiss"]')
+        pick(m, 'fpweiss', tap=True)
         m.wait_for_function("tqi.state.tf === '1m' && tqi.bars.length > 100", timeout=30000)
         m.wait_for_function("(tqi.overlay.scene.footprints[0]?.bars.length || 0) > 2", timeout=30000); m.wait_for_timeout(2000)
         R['handy'] = m.evaluate(INFO)

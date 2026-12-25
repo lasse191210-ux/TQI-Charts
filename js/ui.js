@@ -4,14 +4,14 @@ import { ICON, TOOL_ICON, CHART_TYPES, coinBadge } from './icons.js';
 import { TOOLS, COLORS, LINE_TYPES, STYLE_KEYS, TOOL_GROUPS, TOOL_KEYS, POS_COLORS } from './render/drawings.js';
 import { TYPES, REGISTRY, CATEGORIES } from './indicators.js';
 import { MARKETS, ATAS_INFO } from './exchanges.js';
-import { APP, COINS, COIN_NAME, TEMPLATES, CANDLE_STYLES } from './config.js';
+import { APP, COINS, COIN_NAME, TEMPLATES, TPL_MAIN, CANDLE_STYLES } from './config.js';
 import { ALERT_CONDS } from './alerts.js';
 import { LINKABLE } from './linealarm.js';
 import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE, NTFY_RE, newNtfyTopic } from './levelalerts.js';
 import { allAlerts } from './alertwatch.js';
 import { bellCfg, setBellCfg, ringBell } from './alarmbell.js';
 import { alarmLog, clearAlarmLog } from './alarmlog.js';
-import { LAYOUTS, layIcon, layoutUrl, openOnOtherScreen } from './multi.js';
+import { LAYOUTS, layIcon, layoutUrl, chartUrl, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
 import { stars, STARS_KEY } from './stars.js';
 import { qrSvg } from './qr.js';
@@ -1974,10 +1974,14 @@ export class UI {
     const user = st.userTpls || [];
     const cur = st.template;
     const isUser = user.some(t => t.id === cur);
+    // ab 1.9.14 stehen hier nur „Standard (hell)“, „4 Charts“ und „TPO-Ansicht (wie MMT)“ – und die gerade aktive Vorlage,
+    // falls es eine andere ist. Alle übrigen liegen unter „Weitere Vorlagen …“.
+    const { shown, rest } = this.templateSplit();
     const box = el(`<div class="menu wide">
       <div class="mi lay" data-act="symmem" title="An: die Indikatoren einer Vorlage sind überall dieselben – bei jedem Coin, in jeder Zelle und jedem Fenster, bis du sie entfernst (NQ über ATAS behält seine eigene Vorlage). Aus: jedes Symbol merkt sich seinen eigenen Satz wie bis 1.9.5."><span><b>Indikatoren überall gleich</b></span><small class="muted">${st.symMem === false ? 'an – jeder Coin, jede Zelle, jedes Fenster' : 'aus – eigener Satz für ' + esc(a.market.ticker(st.base))}</small><i class="sw-t ${st.symMem === false ? 'on' : ''}"></i></div>
       <div class="msep">Vorlagen</div>
-      ${Object.entries(TEMPLATES).map(([k, t]) => `<div class="mi tpl ${cur === k ? 'on' : ''}" data-tpl="${k}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></div>`).join('')}
+      ${shown.map(k => this.templateRow(k)).join('')}
+      ${rest.length ? `<div class="mi act" data-act="more">${ICON.grid}<span>Weitere Vorlagen (${rest.length}) …</span></div>` : ''}
       ${user.length ? '<div class="msep">Meine Vorlagen</div>' + user.map(t => `<div class="mi tpl ${cur === t.id ? 'on' : ''}" data-tpl="${t.id}"><b>${esc(t.name)}</b><small>${t.list.length} Indikatoren${t.chart === 'tpo' ? ' · TPO-Chart' : ''}</small><button class="tb icon del" data-deltpl="${t.id}" title="Vorlage löschen">${ICON.trash}</button></div>`).join('') : ''}
       <div class="msep">Einstellungen bleiben beim Wechseln erhalten</div>
       <div class="mi act" data-act="save">${ICON.plus}<span>Aktuellen Chart als neue Vorlage speichern …</span></div>
@@ -1999,6 +2003,7 @@ export class UI {
         }
         if (act.dataset.act === 'save') { const n = prompt('Name der Vorlage', 'Meine Vorlage'); if (n != null) { a.saveUserTemplate(n.trim() || 'Meine Vorlage'); this.toast('Vorlage gespeichert: ' + (n.trim() || 'Meine Vorlage'), 'info', 2200); } }
         if (act.dataset.act === 'over') { a.saveUserTemplate(null, cur); this.toast('Vorlage aktualisiert', 'info', 1800); }
+        if (act.dataset.act === 'more') this.openMoreTemplates();
         if (act.dataset.act === 'copy') this.openCopyTemplate();
         if (act.dataset.act === 'share') this.openShareTemplate();
         if (act.dataset.act === 'import') {
@@ -2009,9 +2014,36 @@ export class UI {
         return;
       }
       const it = e.target.closest('[data-tpl]');
-      if (it) { done(); a.applyTemplate(it.dataset.tpl, { user: true }); this.toast('Vorlage: ' + a.templateName(it.dataset.tpl), 'info', 2000); }
+      if (it) { done(); this.pickTemplate(it.dataset.tpl); }
     };
     return box;
+  }
+  /** Vorlagen fürs Menü: die drei Haupt-Vorlagen (plus die aktive, wenn es eine andere ist) und der Rest. */
+  templateSplit() {
+    const cur = this.app.state.template;
+    const main = TPL_MAIN.filter(k => TEMPLATES[k]);
+    const shown = [...main, ...(TEMPLATES[cur] && !main.includes(cur) ? [cur] : [])];
+    return { shown, rest: Object.keys(TEMPLATES).filter(k => !shown.includes(k)) };
+  }
+  templateRow(k) { const t = TEMPLATES[k]; return `<div class="mi tpl ${this.app.state.template === k ? 'on' : ''}" data-tpl="${k}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></div>`; }
+  /** Alle übrigen eingebauten Vorlagen (NQ, Orderflow, Footprint …) – ab 1.9.14 nicht mehr im Menü selbst. */
+  openMoreTemplates() {
+    const body = el(`<div class="setdlg"><div class="menu wide tpl-more">${this.templateSplit().rest.map(k => this.templateRow(k)).join('')}</div></div>`);
+    const close = this.modal('Weitere Vorlagen', body);
+    body.onclick = (e) => { const it = e.target.closest('[data-tpl]'); if (it) { close(); this.pickTemplate(it.dataset.tpl); } };
+  }
+  /**
+   * Vorlage gewählt (ab 1.9.14). „4 Charts“ ist die Ansicht mit vier Charts: sie öffnet sich mit dem Coin dieses Charts.
+   * In einem der vier Charts führt eine andere eingebaute Vorlage zurück zum einzelnen Chart – mit dem Coin, der dort
+   * gerade offen ist. Alles andere stellt die Vorlage in diesem Chart um.
+   */
+  pickTemplate(key) {
+    const a = this.app, st = a.state;
+    const inFour = APP.embed && !!APP.init?.pin;
+    if (key === 'mtf' && !inFour) { a.saveState?.(); window.top.location.href = new URL(layoutUrl('mtf', st), location.href).href; return; }
+    if (inFour && key !== st.template && TEMPLATES[key]) { a.saveState?.(); window.top.location.href = new URL(chartUrl({ base: st.base, market: st.market }, key), location.href).href; return; }
+    a.applyTemplate(key, { user: true });
+    this.toast('Vorlage: ' + a.templateName(key), 'info', 2000);
   }
 
   /** Chart-Einstellungen wie in ATAS: Kerzenfarben (Körper, Rand, Docht), Hintergrund, Gitter, Fadenkreuz, Schrift, Preislinie. */

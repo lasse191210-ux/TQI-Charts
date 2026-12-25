@@ -3,7 +3,8 @@
 // Fadenkreuz und Symbol lassen sich zwischen den Zellen koppeln (postMessage über diese Seite); ab 1.9.12 bleibt das
 // Fadenkreuz ohne den Schalter im eigenen Chart.
 // Zeichnungen sind je Zelle getrennt; „Zeichnungen koppeln“ legt sie wieder in einen gemeinsamen Speicher je Coin
-// (im Layout „4 Zeiteinheiten“ ab 1.9.13 von Anfang an).
+// (im Layout „4 Zeiteinheiten“ ab 1.9.13 von Anfang an). Ab 1.9.14 hat dieses Layout eigene Einzeichnungen, getrennt
+// vom normalen Chart (Vorlage „4 Charts“), übernimmt das Design des normalen Charts und gibt beim Verlassen seinen Coin zurück.
 import { ICON } from './icons.js';
 import { storage } from './util.js';
 import { ringBell } from './alarmbell.js';
@@ -64,8 +65,20 @@ export async function openOnOtherScreen(url, name) {
 const KEY = 'tqi-charts:multi';
 /** Adresse eines Layouts. „4 Zeiteinheiten“ nimmt den Coin des Charts mit, von dem man kommt (st = dessen Stand). */
 export const layoutUrl = (lay, st) => '?multi=' + lay + (lay === 'mtf' && st && st.base ? `&b=${encodeURIComponent(st.base)}&m=${encodeURIComponent(st.market || '')}` : '');
+/**
+ * Adresse des einzelnen Charts beim Verlassen der „4 Charts“ (ab 1.9.14): der Coin geht mit (c = { base, market }), auf
+ * Wunsch auch die Vorlage, die in einem der vier Charts gewählt wurde – überall derselbe Chart, wie bei TradingView.
+ */
+export const chartUrl = (c, tpl) => {
+  const q = [];
+  if (c && c.base) { q.push('b=' + encodeURIComponent(c.base)); if (c.market) q.push('m=' + encodeURIComponent(c.market)); }
+  if (tpl) q.push('tpl=' + encodeURIComponent(tpl));
+  return './' + (q.length ? '?' + q.join('&') : '');
+};
 const MTF_SLOTS = [21, 22, 23, 24];
 const DRAW = 'tqi-charts:draw:';
+/** Speicher der Einzeichnungen des Layouts „4 Zeiteinheiten“ je Coin (= TPL_DRAW.mtf in config.js): getrennt vom normalen Chart. */
+const MTF_STORE = 's25:';
 /**
  * Layout „4 Zeiteinheiten“: Coin einer Zelle vorgeben, bevor sie lädt (Coin des Charts, von dem man kommt, bzw. der Coin
  * der anderen Zellen). Die Zelle hat eine feste Vorlage, ein Symbolwechsel ändert dort nur Coin und Börse – deshalb reicht
@@ -79,14 +92,15 @@ function presetCoin(n, coin) {
 }
 /**
  * Layout „4 Zeiteinheiten“ mit gekoppelten Zeichnungen (ab 1.9.13 von Anfang an): was nur in einer der vier Zellen liegt,
- * in den gemeinsamen Speicher des Coins übernehmen (nichts geht verloren) und die Zellen-Speicher leeren – so bleibt auch
- * kein Alarm in einer alten Kopie zurück.
+ * in den gemeinsamen Speicher des Layouts übernehmen (nichts geht verloren) und die Zellen-Speicher leeren – so bleibt
+ * auch kein Alarm in einer alten Kopie zurück. Ab 1.9.14 ist das der eigene Speicher des Layouts, nicht mehr der des
+ * normalen Charts (store = '' führt stattdessen in den normalen Chart zusammen – nur für die einmalige Umstellung).
  */
-function mergeCellDrawings() {
+function mergeCellDrawings(store = MTF_STORE) {
   const keys = [];
   try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && /^tqi-charts:draw:s2[1-4]:/.test(k)) keys.push(k); } } catch { return; }
   for (const k of keys) {
-    const own = storage.get(k, null), sharedKey = DRAW + k.replace(/^tqi-charts:draw:s\d+:/, '');
+    const own = storage.get(k, null), sharedKey = DRAW + store + k.replace(/^tqi-charts:draw:s\d+:/, '');
     if (Array.isArray(own) && own.length) {
       const shared = storage.get(sharedKey, []);
       const list = Array.isArray(shared) ? shared : [];
@@ -130,6 +144,10 @@ export function hostMulti(lay) {
       coin = cfg.mtfCoin && cfg.mtfCoin.base ? cfg.mtfCoin : null;
     } else delete cfg.mtfCoin;
   }
+  // 1.9.14: das Layout hat eigene Einzeichnungen, getrennt vom normalen Chart, und beginnt leer. Was bis dahin noch in einer
+  // der vier Zellen lag (Stand 1.9.12: Kopie der Einzeichnungen des normalen Charts plus Eigenes), kommt einmal in den
+  // normalen Chart – dorthin hat es 1.9.13 beim Öffnen ohnehin gelegt – und die Zellen-Speicher werden geleert.
+  if (isMtf && !cfg.v14) { mergeCellDrawings(''); cfg.v14 = 1; }
   storage.set(KEY, cfg);
   if (isMtf && cfg.drawMtf) mergeCellDrawings();
   const n = L[0] === '3' || L[0] === 'of' || isCf ? 3 : L[2] * L[3];
@@ -172,7 +190,7 @@ export function hostMulti(lay) {
       <span class="mh-kop">Koppeln:</span>
       <label class="chk" title="Aus: das Fadenkreuz bleibt in dem Chart, über dem die Maus steht. An: es bewegt sich in allen Zellen mit."><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz<em> koppeln</em></span></label>
       <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="${symKey}" ${cfg[symKey] ? 'checked' : ''}><i></i><span>Symbol<em> koppeln</em></span></label>
-      <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin (dieselben wie im normalen Chart)."><input type="checkbox" data-c="${drawKey}" ${cfg[drawKey] ? 'checked' : ''}><i></i><span>Zeichnungen<em> koppeln</em></span></label>
+      <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin ${isMtf ? '(eigene dieses Layouts – die des normalen Charts bleiben draußen)' : '(dieselben wie im normalen Chart)'}."><input type="checkbox" data-c="${drawKey}" ${cfg[drawKey] ? 'checked' : ''}><i></i><span>Zeichnungen<em> koppeln</em></span></label>
       <div class="grow"></div>
       <span class="muted" id="mhMsg"></span>
       <div class="mh-lay"><button class="tb ws" id="mhLay" title="Layouts speichern und laden">${ICON.save}<span>Layouts</span></button><div class="menu mh-menu" id="mhLayMenu" hidden></div></div>
@@ -193,6 +211,24 @@ export function hostMulti(lay) {
   };
   new ResizeObserver(fit).observe(document.querySelector('.mh-grid'));
   fit();
+  if (isMtf) {
+    // zurück zum einzelnen Chart (Logo, „×“, „Ein Chart“): der Coin der vier Charts geht mit (ab 1.9.14). Ohne „Symbol
+    // koppeln“ hat das Layout keinen gemeinsamen Coin – dann bleibt der normale Chart, wie er war.
+    const liveCoin = () => {
+      if (!cfg[symKey]) return null;
+      if (coin && coin.base) return coin;
+      for (const f of frames()) { try { const s = f.contentWindow?.tqi?.state; if (s && s.base) return { base: s.base, market: s.market || '' }; } catch { /* Zelle lädt noch */ } }
+      return null;
+    };
+    for (const a of document.querySelectorAll('a[href="./"]')) a.addEventListener('click', (e) => { const c = liveCoin(); if (!c) return; e.preventDefault(); location.href = chartUrl(c); });
+  }
+  // Design geändert (im normalen Chart oder in einer der Zellen von „4 Zeiteinheiten“): die Leiste folgt
+  let themeT = 0;
+  if (!isOf) window.addEventListener('storage', (e) => {
+    if (e.key !== 'tqi-charts:v1') return;
+    clearTimeout(themeT);
+    themeT = setTimeout(() => { try { document.documentElement.dataset.theme = (storage.get('tqi-charts:v1', {}) || {}).theme || 'light'; } catch { /* egal */ } }, 200);
+  });
   if (one) {
     // Handy-Ansicht: Knöpfe 30m · 1h · 4h · 1D schalten zwischen den vier Charts um
     const cells = [...document.querySelectorAll('.mh-cell')], tabs = [...document.querySelectorAll('.mh-tab')];
