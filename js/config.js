@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.14', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.15', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -30,7 +30,15 @@ export const COIN_NAME = Object.fromEntries(COINS);
  */
 export const TPL_DRAW = { mtf: 25, tpo: 26 };
 /** Vorlagen, die im Menü „Vorlagen“ stehen (ab 1.9.14); alle anderen liegen unter „Weitere Vorlagen …“. */
-export const TPL_MAIN = ['bild', 'mtf', 'tpo'];
+export const TPL_MAIN = ['bild', 'mtf', 'tpo', 'ex'];
+/**
+ * Ansicht „Ausführung“ (ab 1.9.15): zwei Zellen mit eigenem Speicher – 27 = Delta-Kerzen 30 Min. (Vorlage „ex“),
+ * 28 = Heatmap mit Orderbuch-Spalte und Tape (Vorlage „exheat“). Die Nummern liegen über allen bisherigen Speichern
+ * (Zellen 1 … 9, Fenster 10 … 20, „4 Charts“ 21 … 24, eigene Einzeichnungen 25 / 26).
+ */
+export const EX_SLOTS = { fp: 27, heat: 28 };
+/** Welche Zelle der Ansicht „Ausführung“ ist dieser Speicher? 'fp', 'heat' oder null. */
+export const exCell = (slot) => (slot === EX_SLOTS.fp ? 'fp' : slot === EX_SLOTS.heat ? 'heat' : null);
 
 /** Vorlagen: welche Indikatoren mit welchen Abweichungen von den Standardwerten. */
 /** Hellgrau der Vorlage „Footprint weiß“: hell, aber dunkel genug, dass weiße Zahlen darauf lesbar bleiben. */
@@ -140,6 +148,50 @@ export const TEMPLATES = {
       { type: 'volume' },
     ],
   },
+  fpatas: {
+    // ab 1.9.15 – fertige Ansicht wie der Cluster-Chart in ATAS, ohne eigenes Design: dein Chart (hell / dunkel, Kerzen)
+    // bleibt, wie er ist. tape: 'atas' = das Tape daneben im ATAS-Stil, solange diese Vorlage aktiv ist.
+    name: 'Footprint + Tape (wie ATAS)',
+    zoom: { tf: '1m', maxTf: '5m', sp: 84, spMobile: 60 }, panel: 'tape', tape: 'atas',
+    desc: 'Wie der Cluster-Chart in ATAS: in jeder Kerze Bid × Ask je Preisstufe, die Zelle nach dem Delta gefärbt (grün = mehr Käufe, rot = mehr Verkäufe), POC-Rahmen, Imbalances fett. Unten die Tabelle wie die ATAS Cluster Statistic: Ask, Bid, Delta, Delta %, Cum Delta, Volumen. Daneben das Tape im ATAS-Stil (ganze Zeile grün / rot, große Orders kräftig). Die Historie lädt dort, wo du hinschiebst, und bleibt gespeichert. Stellt beim Auswählen auf 1 Min. und zoomt hinein.',
+    list: [
+      { type: 'footprint', s: { mode: 'bidask', fill: 'delta', statsPos: 'bottom', statsOrder: 'atas', sBuy: true, sSell: true, sDelta: true, sDeltaPct: true, sCum: true, sVol: true, imbStyle: 'text', pocStyle: 'box', numSpacing: 56 } },
+    ],
+  },
+  ex: {
+    // ab 1.9.15 – die Ansicht zum Ausführen. Im Menü öffnet der Eintrag das Layout „Ausführung“ (wie „4 Charts“);
+    // diese Liste ist die der linken Zelle: Delta-Kerzen 30 Min. in deinem weißen Layout.
+    // look.reset = eigene Chart-Farben des normalen Charts gelten hier nicht (die Ansicht hat ihr festes Aussehen).
+    name: 'Ausführung (Delta-Kerzen · Heatmap · Tape)', theme: 'light', look: { candles: 'sw', grid: false, tape: { up: FP_GREY, dn: '#000000' }, reset: true },
+    zoom: { tf: '30m', maxTf: '1h', sp: 96, spMobile: 62, ro: 1.2 },
+    desc: 'Zum Ausführen, in deinem weißen Layout: links Delta-Kerzen 30 Min. (Bid × Ask je Preisstufe, Zelle nach Delta gefärbt, starkes Delta orange umrahmt, unten Ask / Bid / Delta), daneben die Orderbuch-Heatmap mit großen Orders als Kreisen, Volumen und CVD, das Orderbuch mit Ask- und Bid-Menge und das Tape. Oben steht dein nächster Alarm mit Abstand zum Kurs. Öffnet mit dem Coin dieses Charts.',
+    // Die Einstellungen stehen hier vollständig, soweit sie das Aussehen betreffen: eigene Standardwerte aus anderen
+    // Charts (z. B. eine feste Preisstufe für 1-Min.-Kerzen) sollen die Ansicht nicht verstellen.
+    list: [
+      { type: 'footprint', s: {
+        mode: 'bidask', fill: 'deltaSolid', row: 0, width: 94, candle: true, fontSize: 0, numSpacing: 56, hideZero: false, outline: false, deltaHi: 0,
+        strong: true, strongPct: 6, strongMin: 0, strongCol: '#ff9500',
+        stats: true, statsPos: 'bottom', statsOrder: 'atas', sBuy: true, sSell: true, sDelta: true, sDeltaPct: true, sDeltaChg: false, sCum: true, sVol: true,
+        imbStyle: 'text', stacked: false, poc: true, pocStyle: 'box', pocCol: '#5d606b', va: false, maxTf: '1h', hours: 12,
+        posCol: FP_GREY, negCol: '#000000', askCol: FP_GREY, bidCol: '#000000', txtOwn: true, txtCol: '#ffffff', imbBuyCol: '#ffffff', imbSellCol: '#ffffff',
+      } },
+    ],
+  },
+  exheat: {
+    // rechte Zelle der Ansicht „Ausführung“: Kurs als Linie vor der Orderbuch-Heatmap (Weiß → Grau → Schwarz), große
+    // Market-Orders als Kreise, unten Volumen (nach Delta) und CVD; rechts die Orderbuch-Spalte und das Tape im ATAS-Stil.
+    // hidden = steht in keiner Vorlagen-Liste (sie gehört zum Layout).
+    name: 'Ausführung · Heatmap', hidden: true, theme: 'light', chart: 'line', look: { candles: 'sw', grid: false, line: '#131722', tape: { up: FP_GREY, dn: '#000000' }, reset: true },
+    zoom: { tf: '1m', maxTf: '15m', sp: 8, spMobile: 6 }, panel: 'tape', tape: 'atas',
+    desc: 'Rechte Zelle der Ansicht „Ausführung“: Orderbuch-Heatmap in Weiß / Grau / Schwarz hinter dem Kurs, große Market-Orders als Kreise, Volumen und CVD, rechts das Orderbuch mit Ask- und Bid-Menge und das Tape.',
+    // Aussehen vollständig vorgegeben (siehe „ex“); der Filter der Big Trades (Auto / Stärke / Mindestgröße) bleibt der eigene
+    list: [
+      { type: 'liqheat', s: { palette: 'weissgrau', auto: true, contrast: 1, minSize: 0, gamma: 0.62, floor: 0, opacity: 1, dark: false, dom: false, col: true, colW: 140, bubbles: false, hint: false } },
+      { type: 'bigtrades', s: { hours: 2, group: 'none', fixed: false, size: 7, minSize: 4, maxSize: 34, text: true, unit: 'coin', buy: FP_GREY + 'd9', sell: '#000000cc', bBuy: '#5d606b', bSell: '#000000', bw: 1, textColor: '#ffffff' } },
+      { type: 'volume', s: { mode: 'delta', ma: false, up: FP_GREY, down: '#131722' } },
+      { type: 'cvd', s: { style: 'line', reset: 'none', color: '#131722' } },
+    ],
+  },
   fpweiss: {
     name: 'Footprint weiß (Delta + Tape)', theme: 'light', look: { candles: 'sw', grid: false, tape: { up: FP_GREY, dn: '#000000' } },
     // fertige Ansicht: beim Auswählen auf 1 Min. (falls über 5 Min.), hineingezoomt; am PC das Tape daneben
@@ -197,7 +249,9 @@ export const TEMPLATES = {
 
 export const DEFAULT_STATE = {
   // lastTf (ab 1.9.14 gespeichert): Zeiteinheit vor der TPO-Ansicht – so stimmt sie auch nach einem Seitenwechsel wieder
-  market: 'binance-perp', base: 'BTC', tf: '15m', chartType: 'candles', lastType: 'candles', lastTf: '',
+  // lineCol (ab 1.9.15 gespeichert): Farbe der Kurs-Linie einer Vorlage mit Linien-Chart (Heatmap) – bis dahin war die Linie
+  // nach jedem Neuladen wieder blau
+  market: 'binance-perp', base: 'BTC', tf: '15m', chartType: 'candles', lastType: 'candles', lastTf: '', lineCol: '',
   tpo: { block: '30m', rowSize: 0, display: 'auto', colors: 'mono', vaPct: 68, ibMin: 60, poc: true, va: true, vaFill: true, ib: true, openClose: true, singles: true, vp: true, vpWidth: 0.3, nakedPoc: true, extendVa: false },
   theme: 'light', candles: 'auto', tz: 'local', sessionOffsetMin: 0,
   session: { mode: 'utc', start: '02:00', end: '22:00', tz: 'Europe/Berlin' }, vaStep: 2,

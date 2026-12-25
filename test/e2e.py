@@ -133,8 +133,25 @@ def agg_trades(q):
     f = factor_for(q.get('symbol', ['BTCUSDT'])[0])
     max_id = len(t1) * K_TR - 1
     limit = min(1000, int(q.get('limit', ['500'])[0]))
+    step = MIN // K_TR
     if 'fromId' in q:
         a = int(q['fromId'][0]); b = min(max_id, a + limit - 1)
+    elif 'startTime' in q:
+        # wie Binance: Trades ab startTime (aufsteigend), höchstens bis endTime
+        ts = int(q['startTime'][0])
+        m = int(np.searchsorted(t1, ts // MIN * MIN))
+        if m >= len(t1): return []
+        j = 0 if t1[m] > ts else -(-(ts - int(t1[m])) // step)
+        a = m * K_TR + j
+        if j >= K_TR: a = (m + 1) * K_TR
+        b = min(max_id, a + limit - 1)
+        if 'endTime' in q:
+            te = int(q['endTime'][0])
+            me = int(np.searchsorted(t1, te // MIN * MIN, side='right')) - 1
+            if me < 0: return []
+            last = me * K_TR + min(K_TR - 1, (te - int(t1[me])) // step)
+            b = min(b, last)
+        if a > b: return []
     else:
         b = max_id; a = max(0, b - limit + 1)
     out = []

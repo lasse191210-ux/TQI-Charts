@@ -17,7 +17,8 @@ import { stars, STARS_KEY } from './stars.js';
 import { qrSvg } from './qr.js';
 import { parseJoin } from './remoteproto.js';
 import { renderScan, scanCoins } from './scanui.js';
-import { listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout } from './layouts.js';
+import { listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout, activeLayout } from './layouts.js';
+import { BookCol } from './bookcol.js';
 import { TIMEFRAMES, fmtPrice, fmtPct, fmtCompact, fmtTime, fmtDateTime, tzOffsetLabel, escapeHtml as esc, nf, deepClone, mergeDefaults, niceStep, periodStart, cssColor, splitColor, joinColor, mixHex, SESSION_MODES } from './util.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -68,6 +69,11 @@ export class UI {
   // ================================================================ Aufbau
   build() {
     const a = this.app;
+    // Zelle der Ansicht „Ausführung“ (ab 1.9.15): ohne die Symbol-Leiste rechts; die Heatmap-Zelle zeigt immer das Tape
+    if (APP.ex) document.body.classList.add('ex-cell', 'ex-' + APP.ex);
+    // Orderbuch-Spalte neben der Preisachse (Indikator „Orderbuch-Heatmap & DOM“)
+    this.bookCol = new BookCol(a, $('#obcol'));
+    setInterval(() => this.bookCol.tick(), 200);
     $('#brandLogo').innerHTML = logoSvg();
     $('#tfMore').innerHTML = ICON.chev;
     $('#indBtn').innerHTML = `${ICON.fx}<span>Indikatoren</span>`;
@@ -90,18 +96,14 @@ export class UI {
     $('#layoutBtn').innerHTML = layIcon('4');
     $('#layoutBtn').onclick = (e) => {
       const saved = listLayouts();
-      const box = el(`<div class="menu">${LAYOUTS.map(([k, l]) => `<div class="mi act" data-lay="${k}">${layIcon(k)}<span>${l}</span></div>`).join('')}<div class="msep">Gespeicherte Layouts</div>${saved.map(x => `<div class="mi tpl" data-lload="${x.id}" title="Laden"><b>${esc(x.name)}</b><small>${esc(layoutInfo(x))}</small><button class="tb icon del" data-ldel="${x.id}" title="Layout löschen">${ICON.trash}</button></div>`).join('')}<div class="mi act" data-lsave="1" title="Merkt Coin, Börse, Zeiteinheit, Chart-Art und Vorlage. In einem Layout mit mehreren Charts speicherst du oben über „Layouts“ alle Zellen.">${ICON.save}<span>Diesen Chart als Layout speichern …</span></div><div class="msep"></div><div class="mi act" data-newwin="1" title="Öffnet TQI Charts in einem weiteren Fenster mit eigenem Speicher">${ICON.plus}<span>Neues Fenster (eigene Einstellungen und Zeichnungen)</span></div><div class="msep"></div><div class="mi muted"><span>Jede Zelle hat eigene Zeiteinheit, Indikatoren und Zeichnungen. Fadenkreuz und Zeichnungen im Layout koppelbar.</span></div></div>`);
+      // das „offene“ Layout dieses Charts (zuletzt hier gespeichert oder geladen): ein Klick überschreibt es (ab 1.9.15, auch Strg + S)
+      const cur = APP.slot === 1 && !APP.embed ? activeLayout('') : null;
+      const box = el(`<div class="menu">${LAYOUTS.map(([k, l]) => `<div class="mi act" data-lay="${k}">${layIcon(k)}<span>${l}</span></div>`).join('')}<div class="msep">Gespeicherte Layouts</div>${saved.map(x => `<div class="mi tpl ${cur && cur.id === x.id ? 'on' : ''}" data-lload="${x.id}" title="Laden"><b>${esc(x.name)}</b><small>${esc(layoutInfo(x))}</small><button class="tb icon del" data-ldel="${x.id}" title="Layout löschen">${ICON.trash}</button></div>`).join('')}${cur ? `<div class="mi act" data-lcur="1" title="Überschreibt „${esc(cur.name)}“ mit dem jetzigen Stand (Strg + S)">${ICON.save}<span>„${esc(cur.name)}“ speichern</span></div>` : ''}<div class="mi act" data-lsave="1" title="Merkt Coin, Börse, Zeiteinheit, Chart-Art, Vorlage, Design, Zoom und Seitenleiste. In einem Layout mit mehreren Charts speicherst du oben über „Layouts“ alle Zellen.">${ICON.save}<span>${cur ? 'Speichern unter …' : 'Diesen Chart als Layout speichern …'}</span></div><div class="msep"></div><div class="mi act" data-newwin="1" title="Öffnet TQI Charts in einem weiteren Fenster mit eigenem Speicher">${ICON.plus}<span>Neues Fenster (eigene Einstellungen und Zeichnungen)</span></div><div class="msep"></div><div class="mi muted"><span>Jede Zelle hat eigene Zeiteinheit, Indikatoren und Zeichnungen. Fadenkreuz und Zeichnungen im Layout koppelbar.</span></div></div>`);
       box.onclick = (ev) => {
         const del = ev.target.closest('[data-ldel]');
         if (del) { ev.stopPropagation(); const x = listLayouts().find(y => y.id === del.dataset.ldel); if (x && confirm(`Layout „${x.name}“ löschen?`)) { deleteLayout(x.id); this.closePop?.(); } return; }
-        if (ev.target.closest('[data-lsave]')) {
-          this.closePop?.();
-          const name = prompt('Name für dieses Layout (z. B. „BTC TPO“)', '');
-          if (!name || !name.trim()) return;
-          const it = saveLayout(name, snapshotLayout('', { 1: this.app.state }));
-          this.toast(it ? `Layout „${it.name}“ gespeichert – im Layout-Menü mit einem Klick laden` : 'Speichern nicht möglich', it ? 'info' : 'error', 3500);
-          return;
-        }
+        if (ev.target.closest('[data-lcur]')) { this.closePop?.(); this.saveChartLayout(false); return; }
+        if (ev.target.closest('[data-lsave]')) { this.closePop?.(); this.saveChartLayout(true); return; }
         const ld = ev.target.closest('[data-lload]');
         if (ld) {
           const x = listLayouts().find(y => y.id === ld.dataset.lload);
@@ -128,6 +130,11 @@ export class UI {
       };
       this.pop(e.currentTarget, box);
     };
+    // Heatmap-Zelle der „Ausführung“: Breite von Tape und Orderbuch-Spalte folgt der Zellen-Breite
+    if (APP.ex === 'heat') {
+      this._exNarrow = window.innerWidth < 900;
+      window.addEventListener('resize', () => { const n = window.innerWidth < 900; if (n !== this._exNarrow) { this._exNarrow = n; this.renderRight(); } });
+    }
     $('#replayBtn').innerHTML = `${ICON.replay}<span>Replay</span>`;
     $('#replayBtn').onclick = () => this.app.replay.toggle();
     $('#traderBtn').innerHTML = `${ICON.trade}<span>Trader</span>`;
@@ -168,6 +175,28 @@ export class UI {
     }, 5000);
     // Sterne aus einem anderen Fenster desselben Browsers: Watchlist neu zeichnen
     window.addEventListener('storage', (e) => { if (e.key === STARS_KEY) this.refreshStars(); });
+  }
+
+  /**
+   * Diesen Chart als Layout speichern (ab 1.9.15 wie bei TradingView): mit Design, Zoom und Seitenleiste. ask = nach
+   * einem Namen fragen („Speichern unter“); sonst überschreibt es das offene Layout – gibt es keins, wird gefragt.
+   */
+  saveChartLayout(ask = false) {
+    const cur = APP.slot === 1 && !APP.embed ? activeLayout('') : null;
+    let name = !ask && cur ? cur.name : null;
+    if (!name) { name = prompt('Name für dieses Layout (z. B. „BTC TPO“)', ''); if (!name || !name.trim()) return null; }
+    this.app.saveState?.();
+    const it = saveLayout(name, snapshotLayout('', { 1: this.app.layoutCell() }));
+    this.toast(it ? `Layout „${it.name}“ gespeichert${!ask && cur ? '' : ' – im Layout-Menü mit einem Klick laden'}` : 'Speichern nicht möglich', it ? 'info' : 'error', !ask && cur ? 1800 : 3500);
+    return it;
+  }
+  /** Handy-Ansicht der „Ausführung“: die Heatmap-Zelle zeigt die Heatmap oder – bildschirmfüllend – das Tape. */
+  exView(view) {
+    const tape = view === 'tape', st = this.app.state;
+    document.body.classList.toggle('ex-tape', tape);
+    if (!tape) return;
+    if (!(st.rightOpen && st.rightPanel === 'tape')) { st.rightOpen = true; st.rightPanel = 'tape'; this.renderRight(); }
+    this.renderTape();
   }
 
   /** Sternliste hat sich geändert: offene Watchlist (rechts bzw. Handy) neu zeichnen. */
@@ -1392,9 +1421,27 @@ export class UI {
       $('#domStep').onchange = (e) => { a.setState({ domStep: +e.target.value }, { render: false }); this.renderDom(); };
     }
     this.reconnectDom();
-    // Breite der Leiste: Watchlist mit zusätzlichen Spalten und der Scanner brauchen mehr Platz
-    const rw = p === 'watch' ? this.wlWidth() : p === 'scan' ? 348 : 300;
+    // Breite der Leiste: Watchlist mit zusätzlichen Spalten und der Scanner brauchen mehr Platz; in der Heatmap-Zelle der
+    // Ansicht „Ausführung“ in schmalen Zellen etwas weniger, damit der Heatmap Platz bleibt
+    const rw = p === 'watch' ? this.wlWidth() : p === 'scan' ? 348 : APP.ex === 'heat' && window.innerWidth < 900 ? 240 : 300;
     if (rw !== this._rw) { this._rw = rw; document.body.style.setProperty('--rw', rw + 'px'); }
+    this.syncBookCol();
+  }
+  /**
+   * Orderbuch-Spalte neben der Preisachse zeigen oder wegnehmen: an, solange ein sichtbarer Indikator „Orderbuch-Heatmap
+   * & DOM“ die Einstellung „Eigene Spalte“ hat und die Börse ein öffentliches Orderbuch liefert (nicht im TPO-Chart).
+   */
+  syncBookCol() {
+    const a = this.app, bc = this.bookCol;
+    if (!bc) return;
+    const ind = !a.market.local && a.market.dom && !a.isTpo ? a.state.indicators.find(x => x.type === 'liqheat' && x.visible && x.s.col && a.visOnTf(x)) : null;
+    const on = !!ind;
+    if (on) {
+      const w = Math.max(80, Math.min(260, Math.round(+ind.s.colW || 140)));
+      const ww = APP.ex === 'heat' && window.innerWidth < 900 ? Math.min(w, 112) : w;
+      if (ww !== this._obw) { this._obw = ww; document.body.style.setProperty('--obw', ww + 'px'); }
+    }
+    if (on !== bc.on) { bc.set(on); document.body.classList.toggle('ob-on', on); }
   }
 
   // ---------------------------------------------------------------- Watchlist-Spalten (ab 1.9.7)
@@ -1770,9 +1817,22 @@ export class UI {
     const min = a.state.tapeMin || 0;
     const big = a.bigUsd();
     const rows = [];
+    // Tape im ATAS-Stil (Vorlage „Footprint + Tape“): ganze Zeile in der Farbe der Seite, dazu die Menge
+    const atas = TEMPLATES[a.state.template]?.tape === 'atas';
+    if (box._atas !== atas) {
+      box._atas = atas;
+      box.classList.toggle('atas', atas);
+      const head = box.previousElementSibling;
+      if (head && head.classList.contains('tp-head')) {
+        head.classList.toggle('atas', atas);
+        head.innerHTML = atas ? '<span>Zeit</span><span>Preis</span><span>Menge</span><span>$</span>' : '<span>Zeit</span><span>Preis</span><span>Größe $</span>';
+      }
+    }
+    const qty = (q) => (q >= 10000 ? fmtCompact(q, 1) : nf(q >= 100 ? 0 : q >= 10 ? 1 : q >= 1 ? 2 : 3).format(q));
     for (let k = a.tape.length - 1; k >= 0 && rows.length < 120; k--) {
       const x = a.tape[k];
       if (x.usd < min) continue;
+      if (atas && !x.liq) { rows.push(`<div class="tp-row ${x.buy ? 'up' : 'dn'} ${x.usd >= big ? 'big' : x.usd >= big / 4 ? 'mid' : ''}"><span>${fmtTime(x.t, a.tz, true)}</span><span>${a.fmt(x.p)}</span><span>${qty(x.q)}</span><span>${fmtCompact(x.usd, 1)}</span></div>`); continue; }
       if (x.liq) rows.push(`<div class="tp-row liq ${x.liq === 'long' ? 'dn' : 'up'}"><span>${fmtTime(x.t, a.tz, true)}</span><span>${a.fmt(x.p)}</span><span>⚡ ${x.liq === 'long' ? 'Long' : 'Short'} ${fmtCompact(x.usd, 1)}</span></div>`);
       else rows.push(`<div class="tp-row ${x.buy ? 'up' : 'dn'} ${x.usd >= big ? 'big' : x.usd >= big / 4 ? 'mid' : ''}"><span>${fmtTime(x.t, a.tz, true)}</span><span>${a.fmt(x.p)}</span><span>${fmtCompact(x.usd, 1)}</span></div>`);
     }
@@ -1856,6 +1916,7 @@ export class UI {
       <div class="sec-t">Mehr</div>
       <button class="row-btn" data-k="tpl">${ICON.grid}<span>Vorlagen</span></button>
       ${APP.embed ? '' : `<button class="row-btn" data-k="mtf">${layIcon('mtf')}<span>4 Zeiteinheiten (30m · 1h · 4h · 1D)</span></button>`}
+      ${APP.embed || a.market.local ? '' : `<button class="row-btn" data-k="ex">${layIcon('ex')}<span>Ausführung (Delta-Kerzen · Heatmap · Tape)</span></button>`}
       <button class="row-btn" data-k="layers">${ICON.layers}<span>Ebenen ein/aus</span></button>
       <button class="row-btn" data-k="tree">${ICON.tree}<span>Objektbaum</span><b>${st.indicators.length + a.drawings.items.length || ''}</b></button>
       <button class="row-btn" data-k="focus">${ICON.focus}<span>${a.focus ? 'Fokus beenden' : 'Fokus: nur Kerzen'}</span></button>
@@ -1907,6 +1968,8 @@ export class UI {
       if (k === 'tpl') this.openTemplateSheet();
       // Handy: Layout „4 Zeiteinheiten“ mit dem Coin dieses Charts (ein Chart in voller Größe, oben vier Knöpfe)
       if (k === 'mtf') { a.saveState?.(); location.href = layoutUrl('mtf', st); }
+      // Handy: Ansicht „Ausführung“ mit dem Coin dieses Charts (oben drei Knöpfe: Delta · Heatmap · Tape)
+      if (k === 'ex') { a.saveState?.(); location.href = layoutUrl('ex', st); }
       if (k === 'layers') this.openLayers();
       if (k === 'tree') this.openObjects();
       if (k === 'focus') a.toggleFocus();
@@ -2023,7 +2086,8 @@ export class UI {
     const cur = this.app.state.template;
     const main = TPL_MAIN.filter(k => TEMPLATES[k]);
     const shown = [...main, ...(TEMPLATES[cur] && !main.includes(cur) ? [cur] : [])];
-    return { shown, rest: Object.keys(TEMPLATES).filter(k => !shown.includes(k)) };
+    // hidden = gehört zu einem Layout (rechte Zelle der „Ausführung“) und steht in keiner Liste
+    return { shown, rest: Object.keys(TEMPLATES).filter(k => !shown.includes(k) && !TEMPLATES[k].hidden) };
   }
   templateRow(k) { const t = TEMPLATES[k]; return `<div class="mi tpl ${this.app.state.template === k ? 'on' : ''}" data-tpl="${k}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></div>`; }
   /** Alle übrigen eingebauten Vorlagen (NQ, Orderflow, Footprint …) – ab 1.9.14 nicht mehr im Menü selbst. */
@@ -2039,9 +2103,15 @@ export class UI {
    */
   pickTemplate(key) {
     const a = this.app, st = a.state;
-    const inFour = APP.embed && !!APP.init?.pin;
-    if (key === 'mtf' && !inFour) { a.saveState?.(); window.top.location.href = new URL(layoutUrl('mtf', st), location.href).href; return; }
-    if (inFour && key !== st.template && TEMPLATES[key]) { a.saveState?.(); window.top.location.href = new URL(chartUrl({ base: st.base, market: st.market }, key), location.href).href; return; }
+    // Zelle eines Layouts mit fester Vorlage: „4 Charts“ oder (ab 1.9.15) „Ausführung“
+    const inLay = APP.embed && !!APP.init?.pin, cellLay = !inLay ? null : APP.ex ? 'ex' : 'mtf';
+    // „4 Charts“ und „Ausführung“ sind Ansichten mit mehreren Feldern: sie öffnen sich mit dem Coin dieses Charts
+    const lay = key === 'mtf' || key === 'ex' ? key : null;
+    if (lay && lay === cellLay) { this.toast('Diese Ansicht ist schon offen', 'info', 1800); return; }
+    if (lay === 'ex' && a.market.local) { this.toast('Die Ansicht „Ausführung“ gibt es für Coins (Binance, Bybit …), nicht für ' + a.market.ticker(st.base) + ' über ATAS', 'info', 4500); return; }
+    if (lay) { a.saveState?.(); window.top.location.href = new URL(layoutUrl(lay, st), location.href).href; return; }
+    if (cellLay === 'ex' && key === st.template) return;
+    if (inLay && key !== st.template && TEMPLATES[key]) { a.saveState?.(); window.top.location.href = new URL(chartUrl({ base: st.base, market: st.market }, key), location.href).href; return; }
     a.applyTemplate(key, { user: true });
     this.toast('Vorlage: ' + a.templateName(key), 'info', 2000);
   }
@@ -2504,6 +2574,13 @@ export class UI {
     const mod = e.ctrlKey || e.metaKey;
     if (mod && !e.altKey && e.code === 'KeyZ') { e.preventDefault(); this.app.undo(e.shiftKey); return; }
     if (mod && !e.altKey && e.code === 'KeyY') { e.preventDefault(); this.app.undo(true); return; }
+    // Strg + S: Layout speichern wie bei TradingView (ab 1.9.15) – in einer Zelle speichert die Layout-Seite alle Zellen
+    if (mod && !e.altKey && !e.shiftKey && e.code === 'KeyS') {
+      e.preventDefault();
+      if (APP.embed) { try { window.parent.postMessage({ type: 'tqi-save-layout' }, location.origin); } catch { /* egal */ } }
+      else if (APP.slot === 1) this.saveChartLayout(false);
+      return;
+    }
     if (e.altKey && !mod && e.code === 'KeyK') { e.preventDefault(); this.app.toggleFocus(); return; }
     if (e.altKey && !mod && !$('#modal .mback')) {
       const k = e.code.replace('Key', '');

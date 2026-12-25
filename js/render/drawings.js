@@ -2,6 +2,7 @@
 // Rechteck, Fibonacci, Preisspanne (Messen), Text, Long-/Short-Position. Speicherung je Coin im Browser,
 // getrennt je Fenster bzw. Zelle (Haupt-Chart = Slot 1); im Mehrfach-Layout auf Wunsch gekoppelt („Zeichnungen koppeln“).
 // Ab 1.9.14 haben die Vorlagen „4 Charts“ und „TPO-Ansicht (wie MMT)“ eigene Einzeichnungen (TPL_DRAW in config.js).
+// Die Ansicht „Ausführung“ (ab 1.9.15) zeigt in beiden Zellen die Einzeichnungen des normalen Charts.
 import { storage, floorIndex, tfMs, fmtPct, fmtDateTime, rgba, uid, nf, fmtCompact, lowerBound, niceStep, cssColor, splitColor, joinColor } from '../util.js';
 import { rangeProfile, autoRows } from '../calc/vprofile.js';
 import { valueArea } from '../calc/profile.js';
@@ -91,6 +92,9 @@ export class Drawings {
    * „4 Zeiteinheiten“ (Speicher 21 … 24) hat dafür einen eigenen Schalter, der anfangs an ist (ab 1.9.13).
    */
   get key() {
+    // Ansicht „Ausführung“ (ab 1.9.15): beide Zellen zeigen immer die Einzeichnungen des normalen Charts – deine Linien
+    // und Alarme stehen dort, wo du ausführst, und ein Alarm von dort gilt überall
+    if (APP.ex) return this.sharedKey;
     const m = storage.get('tqi-charts:multi', {}) || {};
     const linked = APP.embed && (APP.slot >= 21 ? m.drawMtf !== false : !!m.draw);
     return APP.slot > 1 && !linked ? 'tqi-charts:draw:s' + APP.slot + ':' + this.app.state.base : this.sharedKey;

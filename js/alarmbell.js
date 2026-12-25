@@ -49,22 +49,40 @@ function show(doc) {
     box.innerHTML = `<div style="background:#c62828;color:#fff;border-radius:14px;padding:22px 26px;min-width:300px;max-width:90vw;box-shadow:0 12px 40px rgba(0,0,0,.35);text-align:center">
       <div style="font-size:22px;font-weight:700;letter-spacing:.02em">🔔 ALARM</div>
       <div class="tqi-bell-lines" style="margin:12px 0 16px;font-size:16px;line-height:1.45"></div>
-      <button type="button" class="tqi-bell-stop" style="font:inherit;font-size:16px;font-weight:700;padding:10px 28px;border:0;border-radius:10px;background:#fff;color:#c62828;cursor:pointer">Stopp</button>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <button type="button" class="tqi-bell-stop" style="font:inherit;font-size:16px;font-weight:700;padding:10px 28px;border:0;border-radius:10px;background:#fff;color:#c62828;cursor:pointer">Stopp</button>
+        <button type="button" class="tqi-bell-go" hidden style="font:inherit;font-size:16px;font-weight:700;padding:10px 20px;border:2px solid #fff;border-radius:10px;background:transparent;color:#fff;cursor:pointer"></button>
+      </div>
       <div style="margin-top:8px;font-size:12px;opacity:.85">Klingelt, bis du auf Stopp drückst (höchstens 5 Minuten)</div></div>`;
     box.querySelector('.tqi-bell-stop').onclick = () => stopBell();
+    // ab 1.9.15: vom Alarm direkt in die Ansicht „Ausführung“ dieses Coins (Wecker aus, Seite wechselt)
+    box.querySelector('.tqi-bell-go').onclick = () => { const l = lines.find(x => x.go); stopBell(); if (l) { try { window.top.location.href = l.go; } catch { location.href = l.go; } } };
     box.addEventListener('pointerdown', (e) => { if (e.target === box) stopBell(); });
     doc.body.appendChild(box);
     doc.addEventListener('keydown', onKey, true);
   }
   box.querySelector('.tqi-bell-lines').innerHTML = lines.map(l => `<div>${esc(l.text)}</div>`).join('');
+  const go = box.querySelector('.tqi-bell-go'), l = lines.find(x => x.go);
+  go.hidden = !l;
+  if (l) go.textContent = 'Ausführung ' + l.base + ' öffnen';
 }
 function onKey(e) { if (box && (e.key === 'Escape' || e.key === 'Enter')) { e.preventDefault(); stopBell(); } }
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 
-/** Wecker starten (oder weiteren Alarm dazuschreiben). */
-export function ringBell(text, { maxMs = 300000 } = {}) {
+/** Coin eines Alarms → Adresse der Ansicht „Ausführung“ (nur für Coins: Name aus Buchstaben und Ziffern, Börse wie im Chart). */
+function exUrl(base, market) {
+  if (typeof base !== 'string' || !/^[A-Za-z0-9]{1,16}$/.test(base)) return null;
+  const m = typeof market === 'string' && /^[a-z0-9-]{1,32}$/.test(market) && !market.startsWith('atas') ? market : '';
+  return location.pathname.replace(/[^/]*$/, '') + '?multi=ex&b=' + encodeURIComponent(base) + (m ? '&m=' + encodeURIComponent(m) : '');
+}
+/**
+ * Wecker starten (oder weiteren Alarm dazuschreiben). base / market (ab 1.9.15) = Coin des Alarms: dann steht neben
+ * „Stopp“ der Knopf „Ausführung … öffnen“ (Delta-Kerzen, Heatmap, Tape dieses Coins).
+ */
+export function ringBell(text, { maxMs = 300000, base = null, market = null } = {}) {
   const { vol } = bellCfg();
-  lines.unshift({ text, t: Date.now() });
+  const go = base ? exUrl(base, market) : null;
+  lines.unshift({ text, t: Date.now(), ...(go ? { go, base } : {}) });
   lines = lines.slice(0, 6);
   show(document);
   until = Date.now() + maxMs;

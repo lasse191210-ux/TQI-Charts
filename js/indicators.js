@@ -1379,10 +1379,10 @@ const atasBook = (c) => !!(ATAS_INFO && ATAS_INFO.book && c.atas && c.base === A
 const liqHeatInd = {
   type: 'liqheat', name: 'Orderbuch-Heatmap & DOM', cat: 'of', pane: 'main',
   desc: 'Wie die Heatmap in ATAS: Limit-Orders (Liquidität) je Preis über die Zeit hinter den Kerzen – je kräftiger, desto mehr. Rechts das aktuelle Orderbuch als Balken. NQ: jede Sekunde aus deinem ATAS-Orderbuch (Rithmic), nur auf diesem PC, mit großen Orders aus dem Smart Tape als Blasen. Coins (ab 1.9.7): aus dem öffentlichen Orderbuch der Börse, im Browser mitgeschrieben – beginnt, sobald der Chart offen ist (keine Historie), und reicht so weit, wie die Börse das Buch herausgibt (Bybit Perp: 1000 Stufen je Seite). Größen bei Coins in Dollar.',
-  defaults: { palette: 'auto', auto: true, contrast: 1, maxSize: 300, minSize: 0, gamma: 0.75, floor: 0.3, opacity: 0.95, dark: true, bg: '#050309', bgAlpha: 0.94, dom: true, domW: 110, domAlpha: 0.8, bidCol: '#2bd17e', askCol: '#b05cff', domLabels: true, bubbles: true, bubMin: 0, bubBuy: '#22d3ee', bubSell: '#e040fb', hint: true },
+  defaults: { palette: 'auto', auto: true, contrast: 1, maxSize: 300, minSize: 0, gamma: 0.75, floor: 0.3, opacity: 0.95, dark: true, bg: '#050309', bgAlpha: 0.94, dom: true, domW: 110, domAlpha: 0.8, bidCol: '#2bd17e', askCol: '#b05cff', domLabels: true, col: false, colW: 140, bubbles: true, bubMin: 0, bubBuy: '#22d3ee', bubSell: '#e040fb', hint: true },
   schema: [
     { sec: 'Heatmap' },
-    { k: 'palette', label: 'Farben', t: 'select', opts: [['auto', 'Automatisch (dunkles Design: DeepDOM · helles Design: helle Farben ohne dunklen Hintergrund)'], ['hell', 'Hell (Asks pink, Bids grün – für helles Design)'], ['deepdom', 'DeepDOM (Asks lila, Bids grün)'], ['bookmap', 'Bookmap (Lila → Gelb)'], ['atas', 'ATAS (Blau → Gelb → Rot)'], ['feuer', 'Feuer'], ['grau', 'Grau']] },
+    { k: 'palette', label: 'Farben', t: 'select', opts: [['auto', 'Automatisch (dunkles Design: DeepDOM · helles Design: helle Farben ohne dunklen Hintergrund)'], ['hell', 'Hell (Asks pink, Bids grün – für helles Design)'], ['weissgrau', 'Weiß → Grau → Schwarz (für helles Design)'], ['deepdom', 'DeepDOM (Asks lila, Bids grün)'], ['bookmap', 'Bookmap (Lila → Gelb)'], ['atas', 'ATAS (Blau → Gelb → Rot)'], ['feuer', 'Feuer'], ['grau', 'Grau']] },
     { k: 'auto', label: 'Skala automatisch (größte 0,5 % = volle Farbe)', t: 'bool' },
     { k: 'contrast', label: 'Kontrast (höher = kleinere Orders heller)', t: 'num', min: 0.3, max: 5, step: 0.1 },
     { k: 'maxSize', label: 'Volle Farbe ab Kontrakten – Coins: ab Tsd. $ (wenn nicht automatisch)', t: 'num', min: 1, max: 100000, step: 1 },
@@ -1399,6 +1399,9 @@ const liqHeatInd = {
     { k: 'askCol', label: 'Asks (Verkaufsorders)', t: 'color' },
     { k: 'bidCol', label: 'Bids (Kauforders)', t: 'color' },
     { k: 'domLabels', label: 'Größe an großen Balken', t: 'bool' },
+    { sec: 'Orderbuch als Spalte (Coins)' },
+    { k: 'col', label: 'Eigene Spalte neben der Preisachse: Ask- und Bid-Menge je Preisstufe', t: 'bool' },
+    { k: 'colW', label: 'Breite der Spalte (Pixel)', t: 'int', min: 80, max: 260 },
     { sec: 'Smart Tape als Blasen' },
     { k: 'bubbles', label: 'Große Market-Orders (ATAS Smart Tape) als Blasen', t: 'bool' },
     { k: 'bubMin', label: 'ab Kontrakten (0 = automatisch: größte 4 %)', t: 'int', min: 0, max: 5000 },
@@ -2263,7 +2266,7 @@ const footprintInd = {
   desc: 'Verkauf (Bid) × Kauf (Ask) der aggressiven Orders je Preisstufe in jeder Kerze – aus den Trades der Börse bzw. den ATAS-Kerzen. Komplett einstellbar: Bid × Ask, Delta je Stufe, Delta-Profil, Volumen; Zellfarben nach Delta oder Volumen; Imbalances, POC, Value Area; Statistik-Tabelle mit Delta, Delta %, Delta-Änderung, Cum Delta, Volumen (unter der Kerze oder unten wie ATAS). Zum Lesen hineinzoomen.',
   defaults: {
     mode: 'bidask', fill: 'auto', row: 0, width: 94, candle: true, fontSize: 0, numSpacing: 60, hideZero: false, outline: false,
-    deltaHi: 0, statsPos: 'candle', stats: true, sDelta: true, sVol: true, sDeltaPct: false, sDeltaChg: false, sCum: false, sBuy: false, sSell: false,
+    deltaHi: 0, strong: false, strongPct: 6, strongMin: 0, strongCol: '#ff9500', statsPos: 'candle', statsOrder: 'std', stats: true, sDelta: true, sVol: true, sDeltaPct: false, sDeltaChg: false, sCum: false, sBuy: false, sSell: false,
     ratio: 250, minImb: 0, imbStyle: 'text', stacked: true, stackN: 3,
     poc: true, pocCol: POC, pocStyle: 'box', va: false, vaCol: '#787b86', vaPct: 70,
     hours: 2, maxTf: '1h',
@@ -2282,11 +2285,15 @@ const footprintInd = {
     { k: 'hideZero', label: 'Nullen ausblenden', t: 'bool' },
     { sec: '2 · Delta & Statistik' },
     { k: 'deltaHi', label: 'Delta fett/farbig ab (0 = aus)', t: 'num', min: 0, max: 1e9, step: 1 },
+    { k: 'strong', label: 'Starkes Delta markieren: Rahmen um die Preisstufe und um das Delta der Kerze in der Tabelle', t: 'bool', color: 'strongCol' },
+    { k: 'strongPct', label: 'Stark = die größten … % der sichtbaren Preisstufen', t: 'int', min: 1, max: 30, offIf: ['strong', false] },
+    { k: 'strongMin', label: 'Oder feste Grenze: Delta je Preisstufe ab … (0 = automatisch nach %)', t: 'num', min: 0, max: 1e9, step: 0.1, offIf: ['strong', false] },
     { k: 'statsPos', label: 'Statistik', t: 'select', opts: [['candle', 'unter jeder Kerze'], ['bottom', 'Tabelle unten im Chart (wie ATAS Cluster Statistic)'], ['off', 'aus']] },
+    { k: 'statsOrder', label: 'Reihenfolge der Tabelle', t: 'select', opts: [['std', 'Delta zuerst'], ['atas', 'wie ATAS (Ask, Bid, Delta, …)']] },
     { k: 'sDelta', label: 'Delta', t: 'bool' },
     { k: 'sDeltaPct', label: 'Delta % (Delta / Volumen)', t: 'bool' },
     { k: 'sDeltaChg', label: 'Delta-Änderung zur Vorkerze', t: 'bool' },
-    { k: 'sCum', label: 'Cum Delta (ab erster geladener Kerze)', t: 'bool' },
+    { k: 'sCum', label: 'Cum Delta (seit Tagesbeginn, sonst ab der ersten geladenen Kerze)', t: 'bool' },
     { k: 'sVol', label: 'Volumen', t: 'bool' },
     { k: 'sBuy', label: 'Kaufvolumen (Ask)', t: 'bool' },
     { k: 'sSell', label: 'Verkaufsvolumen (Bid)', t: 'bool' },
@@ -2302,7 +2309,7 @@ const footprintInd = {
     { k: 'va', label: 'Value Area als Strich rechts', t: 'bool', color: 'vaCol' },
     { k: 'vaPct', label: 'Value Area (%)', t: 'int', min: 10, max: 100 },
     { sec: '5 · Daten' },
-    { k: 'hours', label: 'Historie laden (Stunden)', t: 'int', min: 0, max: 24 },
+    { k: 'hours', label: 'Historie laden (Stunden, 0 = aus) – Binance lädt stattdessen, was du ansiehst (Perp: letzte 48 Std.)', t: 'int', min: 0, max: 24 },
     { k: 'maxTf', label: 'Nur zeigen bis Zeiteinheit', t: 'select', opts: [['5m', '5 Min.'], ['15m', '15 Min.'], ['1h', '1 Std.'], ['4h', '4 Std.']] },
     { sec: 'Farben', tab: 'style' },
     { k: 'bidCol', label: 'Verkauf (Bid)', t: 'color' }, { k: 'askCol', label: 'Kauf (Ask)', t: 'color' },
@@ -2316,15 +2323,37 @@ const footprintInd = {
     const fp = c.fp();
     if (c.isTpo || c.tfMs > tfMs(s.maxTf || '1h')) return { bars: [], rb: 1, note: 'nur bis ' + s.maxTf };
     if (!fp) return { bars: [], rb: 1, note: 'lädt …' };
-    const bars = c.bars, out = [];
-    for (let i = bars.length - 1; i >= 0 && out.length < 800; i--) {
+    const bars = c.bars, out = [], n = bars.length;
+    // Ab 1.9.15 nur der sichtbare Bereich (mit Rand) – dafür überall in der Historie, nicht nur am Ende. Gezeigt wird
+    // jede Kerze, zu der Trades da sind; „partial“ = noch nicht vollständig geladen.
+    const [v0, v1] = c.vis ? c.vis(240) : [Math.max(0, n - 800), n - 1];
+    if (c.fpWin) c.fpWin([v0, v1]);
+    const covered = fp.covered || ((t0) => t0 >= fp.from), some = fp.some || ((t0, t1) => t1 > fp.from);
+    for (let i = v1; i >= v0; i--) {
       const b = bars[i], t1 = b.t + c.tfMs;
-      if (t1 <= fp.from) break;
+      if (!some(b.t, t1)) continue;
       const cells = fp.bar(b.t, t1);
       if (!cells.size) continue;
-      out.push({ i, t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, cells, partial: b.t < fp.from });
+      out.push({ i, t: b.t, o: b.o, h: b.h, l: b.l, c: b.c, cells, partial: !covered(b.t, t1) });
     }
-    return { bars: out.reverse(), rb: fp.rb, note: fp.src === 'atas' ? 'aus den ATAS-Kerzen (volle Historie)' : c.btInfo() };
+    out.reverse();
+    // Cum Delta wie die Session-Delta in ATAS: seit Beginn der Session (Tag). Ist der Tag nicht lückenlos geladen, ab der
+    // ersten geladenen Kerze des zusammenhängenden Stücks. cum0 = Stand vor der Kerze, gap = Kerze davor fehlt.
+    let prev = null, sess = null;
+    for (const x of out) {
+      const ss = c.sessStart ? c.sessStart(x.t) : 0;
+      const adj = prev != null && x.i === prev + 1;
+      if (!adj || ss !== sess) {
+        if (!adj) x.gap = true;
+        if (fp.tot && fp.start) {
+          const a = fp.start(x.t - 1), from = Math.max(ss, a == null ? x.t : a);
+          const tt = from < x.t ? fp.tot(from, x.t) : [0, 0];
+          x.cum0 = tt[1] - tt[0];
+        } else x.cum0 = 0;
+      }
+      prev = x.i; sess = ss;
+    }
+    return { bars: out, rb: fp.rb, note: fp.src === 'atas' ? 'aus den ATAS-Kerzen (volle Historie)' : c.btInfo() };
   },
   draw(s, d, sc) { if (d.bars.length) sc.footprint({ bars: d.bars, rb: d.rb, o: s }); },
 };

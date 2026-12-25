@@ -12,6 +12,8 @@ export const LIQ_PALETTES = {
   atas: ['#0b1c45', '#0f3a8f', '#1260c4', '#0b9bd6', '#19c7a5', '#7fe04a', '#f4e23a', '#ff9f1c', '#ff4a1c', '#fff4e6'],
   feuer: ['#2a0700', '#5c1200', '#9a2300', '#d64000', '#ff7300', '#ffaa00', '#ffdd55', '#ffffff'],
   grau: ['#0e0e10', '#2a2a2e', '#4a4a50', '#707078', '#9a9aa2', '#c8c8ce', '#ffffff'],
+  // Weiß → Grau → Schwarz (ab 1.9.15, Ansicht „Ausführung“ im weißen Layout): leer = weiß, große Wände schwarz
+  weissgrau: ['#f3f4f6', '#e4e6ea', '#d3d5db', '#bfc2c9', '#a6a9b2', '#898d97', '#6a6e79', '#494c56', '#272a31', '#000000'],
   // für das helle Design: wenig Liquidität fast durchsichtig, Wände kräftig (Asks pink/violett, Bids grün)
   hell: { ask: ['#fbf1f7', '#f5d9e9', '#eab5d5', '#dc88bb', '#c9579d', '#ad2e80', '#841661', '#560a3e'], bid: ['#f0f9f3', '#d6f0e0', '#aee3c4', '#7bd0a0', '#48b87b', '#229a5b', '#107440', '#064a27'] },
 };

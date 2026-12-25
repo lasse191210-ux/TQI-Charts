@@ -1,12 +1,13 @@
 import { App } from './app.js';
-import { APP } from './config.js';
+import { APP, exCell } from './config.js';
 
 // Installation als App (Chrome/Edge auf PC und Android): Ereignis merken, Knopf zeigen
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__installEvt = e; window.tqi?.ui?.renderInstall?.(); });
 window.addEventListener('appinstalled', () => { window.__installEvt = null; window.tqi?.ui?.renderInstall?.(); window.tqi?.ui?.toast?.('TQI Charts ist installiert – du findest die App im Startmenü bzw. auf dem Desktop.', 'info', 6000); });
 
 // Mehrere Charts: ?multi=4 baut die Layout-Seite, jede Zelle lädt ?slot=N&embed=1 (eigener Speicher je Zelle).
-// ?slot=10 … 20 ohne embed = eigenes Fenster mit eigenen Einstellungen und Zeichnungen. 21 … 24 = Layout „4 Zeiteinheiten“.
+// ?slot=10 … 20 ohne embed = eigenes Fenster mit eigenen Einstellungen und Zeichnungen. 21 … 24 = Layout „4 Zeiteinheiten“,
+// 27 / 28 = Ansicht „Ausführung“.
 const q = new URLSearchParams(location.search);
 const multi = q.get('multi');
 if (multi && window.top === window) {
@@ -27,11 +28,13 @@ if (multi && window.top === window) {
   if (q.get('embed') === '1') document.body.classList.add('embed');
   import('./flowview.js').then(m => { window.tqiFlow = m.hostFlow(document.getElementById('app'), { market: q.get('m'), base: q.get('b') }); });
 } else {
-  const slot = Math.max(1, Math.min(24, +q.get('slot') || 1));
+  // 27 / 28 = Zellen der Ansicht „Ausführung“ (ab 1.9.15)
+  const slot = Math.max(1, Math.min(28, +q.get('slot') || 1));
   // erste Öffnung einer Zelle: Vorlage, Zeiteinheit und Symbol aus der Adresse (z. B. Orderflow-Layout); sp = Kerzenabstand;
   // pin = die Vorlage der Zelle bleibt beim Wechsel des Symbols (Layout „4 Zeiteinheiten“)
   APP.init = { tpl: q.get('tpl'), tf: q.get('tf'), market: q.get('m'), base: q.get('b'), sp: +q.get('sp') || 0, theme: q.get('th'), pin: q.get('pin') === '1' };
   APP.slot = slot;
+  APP.ex = exCell(slot);
   APP.embed = q.get('embed') === '1' && window.parent !== window;
   if (slot > 1) APP.key = APP.key + ':s' + slot;
   if (APP.embed) document.body.classList.add('embed');

@@ -50,7 +50,11 @@ def main():
         names.append('ETH Stunde')
         p.click('#layoutBtn'); p.wait_for_timeout(300); p.click('.pop [data-lsave]'); p.wait_for_timeout(500)
         R['gespeichert'] = p.evaluate("JSON.parse(localStorage.getItem('tqi-charts:layouts')).map(x => [x.name, x.lay, x.cells])")
-        need(R['gespeichert'] == [['ETH Stunde', '', {'1': {'base': 'ETH', 'market': 'binance-perp', 'tf': '1h', 'chartType': 'candles', 'template': 'bild'}}]], 'Layout eines Charts falsch gespeichert: ' + str(R['gespeichert']))
+        # ab 1.9.15 hält ein Layout auch Design, Zoom und Seitenleiste fest (wie bei TradingView) – der Kern bleibt, wie er war
+        g = R['gespeichert']
+        c1 = g[0][2].get('1', {}) if len(g) == 1 and isinstance(g[0][2], dict) else {}
+        need(len(g) == 1 and g[0][:2] == ['ETH Stunde', ''] and list(g[0][2]) == ['1'] and {k: c1.get(k) for k in ('base', 'market', 'tf', 'chartType', 'template')} == {'base': 'ETH', 'market': 'binance-perp', 'tf': '1h', 'chartType': 'candles', 'template': 'bild'}, 'Layout eines Charts falsch gespeichert: ' + str(R['gespeichert']))
+        need(c1.get('theme') in ('light', 'dark') and isinstance(c1.get('chartCol'), dict) and isinstance(c1.get('rightOpen'), bool) and (c1.get('sp') or 0) > 0, 'Layout eines Charts ohne Design, Zoom oder Seitenleiste (ab 1.9.15): ' + str(c1))
         p.evaluate("tqi.setSymbol('SOL')"); p.wait_for_function("tqi.state.base === 'SOL' && tqi.bars.length > 50", timeout=20000)
         p.evaluate("tqi.setTf('5m'); tqi.applyTemplate('leer')"); p.wait_for_timeout(1500)
         need(p.evaluate(CELL) == 'SOL binance-perp 5m candles leer', 'Verstellen hat nicht geklappt: ' + p.evaluate(CELL))

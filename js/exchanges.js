@@ -220,27 +220,53 @@ function binanceBase(perp) {
       return binanceBook(perp, symbol, onBook, onStatus);
     },
     /**
-     * Trades rückwärts (neueste zuerst), Seiten zu 1000 aggTrades.
-     * Futures: Gewicht 20 je Abfrage, Grenze 2400/Min. → höchstens 40 Abfragen/Min. (800), damit nie eine Sperre droht.
+     * Trades rückwärts (neueste zuerst), Seiten zu 1000 aggTrades (über die Nummer des aggTrade).
+     * Futures: Gewicht 20 je Abfrage, Grenze 2400/Min. → höchstens 50 Abfragen/Min. (1000), damit nie eine Sperre droht –
+     * auch wenn Handy und PC gleichzeitig laden. Alle Fenster eines Browsers fragen nacheinander (Web Locks).
+     * Ab 1.9.15 mit Sprung: { before } beginnt direkt unterhalb dieser Zeit – der erste Trade ab „before“ gibt die
+     * Nummer, ab der rückwärts geblättert wird; die erste Seite trägt dann upto = before („bis hierher vollständig“).
+     * Klappt der Sprung nicht, geht es von vorn los.
      */
-    async *tradeHistory(symbol) {
+    tradeSeek: true,
+    // Perp: Binance gibt über diese Abfrage nur noch die Trades der letzten 48 Stunden heraus (Stand Dez. 2026, davor
+    // 24 Std.) – mit etwas Abstand zur Grenze. Älteres bleibt, wenn es schon im Browser gespeichert ist.
+    tradeBack: perp ? 47.5 * HOUR : undefined,
+    async *tradeHistory(symbol, { before } = {}) {
       const path = perp ? '/fapi/v1/aggTrades' : '/api/v3/aggTrades';
-      const pace = perp ? 1500 : 300;
+      const pace = perp ? 1200 : 300;
       const parse = (j) => j.map(x => ({ t: +x.T, p: +x.p, q: +x.q, buy: !x.m, id: +x.a }));
-      let host = null, j = null, err;
-      for (const h of this.hosts) {
-        try { j = await getJson(`${h}${path}?${qs({ symbol, limit: 1000 })}`); host = h; break; } catch (e) { err = e; }
+      let host = null, j = null, err, minId = null, upto;
+      const first = async (params) => {
+        for (const h of (host ? [host] : this.hosts)) {
+          try { const r = await getJson(`${h}${path}?${qs(params)}`); host = h; return r; } catch (e) { err = e; if (e.status === 400) break; }
+        }
+        throw err;
+      };
+      if (Number.isFinite(before) && before > 0) {
+        try {
+          const t = Math.floor(before);
+          const a = await first({ symbol, startTime: t, endTime: t + 3599999, limit: 1 });
+          if (Array.isArray(a) && a.length && +a[0].T >= t && +a[0].a > 0) { minId = +a[0].a; upto = t; }
+        } catch (e) {
+          // Zeit liegt außerhalb dessen, was die Börse herausgibt (400): dort gibt es nichts – nicht von vorn beginnen
+          if (e && e.status === 400) return;
+        }
       }
-      if (!host) throw err;
-      if (!Array.isArray(j) || !j.length) return;
-      let minId = +j[0].a;
-      yield { trades: parse(j), pace };
-      while (minId > 0) {
-        const from = Math.max(0, minId - 1000);
-        j = await getJson(`${host}${path}?${qs({ symbol, fromId: from, limit: minId - from })}`);
+      if (minId == null) {
+        j = await first({ symbol, limit: 1000 });
         if (!Array.isArray(j) || !j.length) return;
         minId = +j[0].a;
         yield { trades: parse(j), pace };
+      }
+      while (minId > 0) {
+        const from = Math.max(0, minId - 1000);
+        try { j = await getJson(`${host}${path}?${qs({ symbol, fromId: from, limit: minId - from })}`); }
+        catch (e) { if (e && e.status === 400) return; throw e; }   // älter als die Grenze der Börse: Ende der Historie
+        // nur Trades vor dem bisherigen Stand; kommt nichts Älteres (Börse beginnt später), ist hier Schluss
+        if (Array.isArray(j)) j = j.filter(x => +x.a < minId);
+        if (!Array.isArray(j) || !j.length) return;
+        minId = +j[0].a;
+        if (upto != null) { yield { trades: parse(j), pace, upto }; upto = null; } else yield { trades: parse(j), pace };
       }
     },
     /** Ticker; funding = true: bei Perpetuals zusätzlich die aktuelle Funding-Rate in % (eigene Abfrage). */

@@ -76,6 +76,21 @@ body.right-closed .body { grid-template-columns: 50px minmax(0, 1fr) 0 46px; }
 body.right-closed .right { display: none; }
 /* Seitenleiste zu: die Symbol-Leiste rechts bleibt in ihrer Spalte (bis 1.9.12 rutschte sie in die leere Spalte davor und lag halb unter der Preisachse – auch in jeder Layout-Zelle) */
 body.right-closed .widgets { grid-column: 4; }
+/* Orderbuch-Spalte neben der Preisachse (ab 1.9.15, Indikator „Orderbuch-Heatmap & DOM“): eigene Spalte zwischen Chart und Seitenleiste */
+.obcol { position: relative; min-width: 0; min-height: 0; overflow: hidden; border-left: 1px solid var(--border); background: var(--bg); }
+.obcol[hidden] { display: none; }
+.obcol canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
+body.ob-on .body { grid-template-columns: 50px minmax(0, 1fr) var(--obw, 140px) var(--rw, 300px) 46px; }
+body.ob-on.right-closed .body { grid-template-columns: 50px minmax(0, 1fr) var(--obw, 140px) 0 46px; }
+body.ob-on.right-closed .widgets { grid-column: 5; }
+/* Zellen der Ansicht „Ausführung“: ohne die Symbol-Leiste rechts (mehr Platz für Kerzen, Heatmap und Tape) */
+body.ex-cell .widgets { display: none; }
+body.ex-cell .body { grid-template-columns: 50px minmax(0, 1fr) var(--rw, 300px); }
+body.ex-cell.right-closed .body { grid-template-columns: 50px minmax(0, 1fr) 0; }
+body.ex-cell.ob-on .body { grid-template-columns: 50px minmax(0, 1fr) var(--obw, 140px) var(--rw, 300px); }
+body.ex-cell.ob-on.right-closed .body { grid-template-columns: 50px minmax(0, 1fr) var(--obw, 140px) 0; }
+body.ex-cell #replayBtn, body.ex-cell #tpoBtn, body.ex-cell .symtabs, body.ex-cell .mb-tpo { display: none; }
+body.ex-heat #traderBtn { display: none; }
 .tools { border-right: 1px solid var(--border); background: var(--bg2); overflow-y: auto; scrollbar-width: none; }
 .tools::-webkit-scrollbar { display: none; }
 .tools-in { display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 2px; }
@@ -102,10 +117,11 @@ body.right-closed .widgets { grid-column: 4; }
 .lg-inds.closed { display: none; }
 .lg-ind { font-size: 12.5px; color: var(--text2); }
 .lg-ind:hover, .plg:hover { background: color-mix(in srgb, var(--panel) 80%, transparent); }
-.lg-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; }
-.lg-vals { display: flex; gap: 7px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.lg-vals b { font-weight: 500; }
-.lg-vals i { color: var(--muted); font-style: normal; font-size: 11.5px; }
+/* ab 1.9.15: in schmalen Charts kürzt sich der Hinweis hinter dem Namen (…), nicht mehr der Name selbst */
+.lg-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 360px; flex: none; }
+.lg-vals { display: flex; gap: 7px; font-variant-numeric: tabular-nums; white-space: nowrap; min-width: 0; overflow: hidden; }
+.lg-vals b { font-weight: 500; flex: none; }
+.lg-vals i { color: var(--muted); font-style: normal; font-size: 11.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .lg-ind.off .lg-title, .plg.off .lg-title { color: var(--muted); opacity: .75; }
 .lg-acts { display: flex; gap: 1px; opacity: 0; transition: opacity .12s; }
 .lg-row:hover .lg-acts, .plg:hover .lg-acts { opacity: 1; }
@@ -233,6 +249,22 @@ body.right-closed .widgets { grid-column: 4; }
 .tp-row.liq { background: rgba(240, 169, 59, .14); font-weight: 600; }
 /* Liquidation: eigene Spalten und kein Umbruch – „⚡ Short 101,4 K“ ist breiter als die Größen-Spalte und lief sonst zweizeilig in die nächste Zeile */
 .tp-row.liq { grid-template-columns: auto 1fr auto; white-space: nowrap; }
+/* Tape im ATAS-Stil (Vorlage „Footprint + Tape (wie ATAS)“): ganze Zeile in der Farbe der Seite, große Orders kräftig; dazu die Menge */
+.tp-head.atas, .tape.atas .tp-row { grid-template-columns: 1.2fr 1.2fr .8fr .8fr; }
+.tape.atas .tp-row { color: var(--text); height: 20px; margin-bottom: 1px; }
+.tape.atas .tp-row span:first-child { color: inherit; opacity: .7; }
+.tape.atas .tp-row.up { background: rgba(38, 166, 154, .22); } .tape.atas .tp-row.dn { background: rgba(239, 83, 80, .22); }
+.tape.atas .tp-row.mid.up { background: rgba(38, 166, 154, .48); } .tape.atas .tp-row.mid.dn { background: rgba(239, 83, 80, .48); }
+.tape.atas .tp-row.big.up { background: rgb(38, 166, 154); color: #fff; } .tape.atas .tp-row.big.dn { background: rgb(239, 83, 80); color: #fff; }
+@supports (background: color-mix(in srgb, red 10%, transparent)) {
+  .tape.atas .tp-row.up { background: color-mix(in srgb, var(--tp-up, var(--up)) 22%, transparent); }
+  .tape.atas .tp-row.dn { background: color-mix(in srgb, var(--tp-dn, var(--dn)) 22%, transparent); }
+  .tape.atas .tp-row.mid.up { background: color-mix(in srgb, var(--tp-up, var(--up)) 48%, transparent); }
+  .tape.atas .tp-row.mid.dn { background: color-mix(in srgb, var(--tp-dn, var(--dn)) 48%, transparent); }
+  .tape.atas .tp-row.big.up { background: var(--tp-up, var(--up)); }
+  .tape.atas .tp-row.big.dn { background: var(--tp-dn, var(--dn)); }
+}
+.tape.atas .tp-row.liq { grid-template-columns: auto 1fr auto; background: rgba(240, 169, 59, .3); }
 .dom { font-size: 12px; }
 .dm-row { position: relative; display: grid; grid-template-columns: 1.1fr 1fr .9fr; gap: 6px; padding: 0 12px; height: 21px; align-items: center; }
 .dm-row span { position: relative; text-align: right; } .dm-row span:first-child { text-align: left; font-weight: 600; }
@@ -366,6 +398,7 @@ input[type=color]:disabled { opacity: .35; }
   .app { grid-template-rows: auto minmax(0, 1fr) auto; padding-top: env(safe-area-inset-top); background: #000; }
   .topbar, .bottombar, .right, .widgets { display: none !important; }
   .body { grid-template-columns: minmax(0, 1fr) !important; position: relative; background: var(--bg); border-radius: 0 0 18px 18px; overflow: hidden; }
+  body.ob-on .body { grid-template-columns: minmax(0, 1fr) min(var(--obw, 140px), 84px) !important; }
   .mhead { min-width: 0; overflow: hidden; display: flex; align-items: flex-start; gap: 8px; padding: 12px 12px 2px 12px; margin-top: 6px; background: var(--bg); border-radius: 18px 18px 0 0; }
   .mh-title { display: flex; flex-direction: column; min-width: 0; flex: 1 1 auto; }
   .mh-sym { display: flex; align-items: center; gap: 9px; min-width: 0; text-align: left; color: var(--text); }
@@ -429,6 +462,7 @@ input[type=color]:disabled { opacity: .35; }
 body.fullchart .fs-exit { display: flex; }
 body.fullchart .right, body.fullchart .widgets { display: none !important; }
 body.fullchart .body { grid-template-columns: 50px minmax(0, 1fr) 0 0 !important; }
+body.fullchart .obcol { display: none; }
 @media (max-width: 760px) { body.fullchart .body { grid-template-columns: minmax(0, 1fr) !important; } .fs-exit { right: 74px; top: 6px; } }
 
 /* ------------------------------------------------------------ Einstellungen wie TradingView */
@@ -642,7 +676,8 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-bar .tb.on { background: var(--accentw); color: var(--accent2); }
 .mh-bar .tb svg { width: 22px; height: 22px; }
 /* Layout-Knöpfe etwas enger (ab 1.9.12 sind es acht), damit die Leiste nicht breiter wird als vorher */
-.mh-bar .tb[data-lay] { padding: 0 5px; }
+/* ab 1.9.15 neun Layout-Knöpfe (mit „Ausführung“): je 2 px schmaler, damit die Leiste bei 1600 px weiter ungekürzt passt */
+.mh-bar .tb[data-lay] { padding: 0 4px; min-width: 30px; }
 .mh-bar .sep { width: 1px; height: 22px; background: var(--border); margin: 0 4px; }
 .mh-bar .grow { flex: 1; }
 .mh-bar .chk { margin: 0 6px; white-space: nowrap; flex: none; }
@@ -678,6 +713,50 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-grid.lay-3 .mh-cell:first-child { grid-row: 1 / span 2; }
 .mh-cell { position: relative; overflow: hidden; background: var(--bg); min-width: 0; min-height: 0; }
 .mh-cell iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; }
+/* ------------------------------------------------------------ Ansicht „Ausführung“ (ab 1.9.15) */
+.mh-grid.lay-ex { grid-template-columns: minmax(0, .42fr) minmax(0, .58fr); }
+.mh-cell.ex { display: flex; flex-direction: column; }
+.mh-cap { flex: none; height: 28px; display: flex; align-items: stretch; background: var(--bg2); border-bottom: 1px solid var(--border); font-size: 12.5px; white-space: nowrap; overflow: hidden; }
+.mh-cs { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; overflow: hidden; }
+.mh-cs.fix { flex: none; border-left: 1px solid var(--border); }
+.mh-cs[hidden] { display: none; }
+.mh-cs b { font-weight: 600; flex: none; }
+.mh-cs small { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mh-frame { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
+.mh-ex { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; margin: 0 4px 0 2px; }
+.mh-ex b { font-weight: 600; } .mh-ex b + .coin { margin-left: 6px; } .mh-ex .coin + b { font-weight: 700; font-size: 14px; }
+.mh-ex small { color: var(--muted); font-size: 12px; }
+.mh-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 13px; background: rgba(240, 169, 59, .16); color: #f0a93b; font-weight: 600; font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+.mh-bar > .mh-chip { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.mh-chip span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mh-chip svg { width: 16px; height: 16px; flex: none; }
+.mh-chip.none { background: transparent; color: var(--muted); font-weight: 500; cursor: default; padding: 0 4px; }
+[data-theme="light"] .mh-chip.on { background: rgba(240, 169, 59, .2); color: #b45309; }
+.mh-bar.t3 .mh-ex small { display: none; }
+.mh-bar.t4 .mh-ex > b:first-child { display: none; }
+.mh-bar #mhLay.named span { max-width: 180px; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--text); }
+.mh-menu .mi small { white-space: nowrap; }
+/* Handy: beide Zellen liegen übereinander und laden gleich (die Heatmap schreibt dann sofort mit); Zeile mit dem nächsten Alarm */
+.mh-grid.one.stack { position: relative; }
+.mh-grid.one.stack .mh-cell { display: block; position: absolute; inset: 0; height: auto; visibility: hidden; }
+.mh-grid.one.stack .mh-cell.on { visibility: visible; }
+.mh-alarm { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 26px; padding: 3px 10px; background: rgba(240, 169, 59, .16); color: #f0a93b; font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--border); }
+.mh-alarm[hidden] { display: none; }
+.mh-alarm svg { width: 15px; height: 15px; flex: none; }
+[data-theme="light"] .mh-alarm { background: rgba(240, 169, 59, .2); color: #b45309; }
+/* Handy, Knopf „Tape“: das Tape der Heatmap-Zelle über die ganze Zelle */
+body.ex-tape .right { display: flex !important; position: fixed; inset: 0; z-index: 40; width: auto; border: 0; }
+/* ------------------------------------------------------------ Größen der Felder: Trenner zum Ziehen (ab 1.9.15) */
+.mh-grid { position: relative; }
+.mh-split { position: absolute; z-index: 6; touch-action: none; }
+.mh-split.v { top: 0; bottom: 0; width: 11px; margin-left: -5.5px; cursor: col-resize; }
+.mh-split.h { height: 11px; margin-top: -5.5px; cursor: row-resize; }
+.mh-split::after { content: ''; position: absolute; background: transparent; transition: background .12s; }
+.mh-split.v::after { top: 0; bottom: 0; left: 4px; width: 3px; }
+.mh-split.h::after { left: 0; right: 0; top: 4px; height: 3px; }
+.mh-split:hover::after, .mh-split.on::after { background: var(--accent); }
+.mh-grid.sizing iframe { pointer-events: none; }
+.mh-grid.sizing { user-select: none; -webkit-user-select: none; }
 body.embed .brand-t, body.embed #installBtn, body.embed #fullBtn, body.embed #layoutBtn, body.embed #shotBtn { display: none; }
 body.embed .topbar { gap: 2px; }
 @media (max-width: 760px) { #layoutBtn { display: none; } }

@@ -8,12 +8,14 @@ import { OverlayPrimitive, Scene } from './render/overlay.js';
 import { Drawings } from './render/drawings.js';
 import { TpoPaneView, buildTpoSessions } from './render/tpo.js';
 import { BigTrades } from './bigtrades.js';
+import { FpStore } from './fpstore.js';
 import { OptionsData, GexMapData } from './options.js';
 import { AtasBridge } from './atas.js';
 import { AtasPanels } from './atasui.js';
 import { Alerts } from './alerts.js';
 import { ObjAlerts } from './objalerts.js';
-import { AlertWatch } from './alertwatch.js';
+import { AlertWatch, allAlerts } from './alertwatch.js';
+import { lineAt } from './linealarm.js';
 import { Trader } from './trader.js';
 import { Replay } from './replay.js';
 import { LevelAlerts } from './levelalerts.js';
@@ -88,15 +90,22 @@ export class App {
         // Zelle im Coin-Orderflow: Design wie der große Chart statt des Designs der Vorlage
         if (ini.theme === 'light' || ini.theme === 'dark') this.state.theme = ini.theme;
         if (T.look?.candles) this.state.candles = T.look.candles;
-        if (T.look) this.state.chartCol = { ...(this.state.chartCol || {}), gridV: !!T.look.grid, gridH: !!T.look.grid, ...(T.look.tape ? { tapeUp: T.look.tape.up, tapeDn: T.look.tape.dn } : {}) };
+        // look.reset (Ansicht „Ausführung“): festes Aussehen der Vorlage – eigene Chart-Farben des normalen Charts gelten hier nicht
+        if (T.look) this.state.chartCol = { ...(T.look.reset ? U.deepClone(DEFAULT_STATE.chartCol) : (this.state.chartCol || {})), gridV: !!T.look.grid, gridH: !!T.look.grid, ...(T.look.tape ? { tapeUp: T.look.tape.up, tapeDn: T.look.tape.dn } : {}) };
         if (T.chart === 'line') this.state.chartType = 'line';
-        this.state.lineCol = T.look?.line || null;
+        else if (T.look?.reset && !['candles', 'hollow', 'bars', 'ha'].includes(this.state.chartType)) this.state.chartType = 'candles';
+        this.state.lineCol = T.look?.line || '';
       }
       if (APP.embed || APP.slot > 1) this.state.rightOpen = false;
     }
+    // Ansicht „Ausführung“ (ab 1.9.15): die Heatmap-Zelle zeigt daneben immer das Tape (sie hat keine Symbol-Leiste zum Umschalten),
+    // die Zelle mit den Delta-Kerzen beginnt ohne Seitenleiste
+    if (APP.ex === 'heat') { this.state.rightOpen = true; this.state.rightPanel = 'tape'; }
+    else if (APP.ex && this._fresh) this.state.rightOpen = false;
     // Zelle der „4 Charts“ (ab 1.9.14): Design (hell/dunkel, Kerzen, Farben) wie der normale Chart – überall derselbe Chart.
-    // _lookSig = Kennung des zuletzt abgeglichenen Designs (null = diese Zelle gleicht nichts ab)
-    this._lookSig = APP.embed && ini?.pin ? this._takeMainLook() : null;
+    // _lookSig = Kennung des zuletzt abgeglichenen Designs (null = diese Zelle gleicht nichts ab; die Ansicht „Ausführung“
+    // hat ihr eigenes, weißes Aussehen)
+    this._lookSig = APP.embed && ini?.pin && !APP.ex ? this._takeMainLook() : null;
     // Handy: Legende anfangs eingeklappt (übersichtlich wie die TradingView-App)
     if (!saved && matchMedia('(max-width: 760px)').matches) this.state.legendOpen = false;
     // Indikatoren überall gleich (ab 1.9.6): die Liste der Vorlage gilt für jedes Symbol, jede Zelle und jedes Fenster
@@ -143,7 +152,16 @@ export class App {
     // Options-Terminal → Chart: ein dort angeklickter Strike / Level wird hier als Linie markiert (gleicher PC, BroadcastChannel)
     this._link = null;
     try { this._bc = new BroadcastChannel('tqi-link'); this._bc.onmessage = (e) => this._onLink(e.data); } catch { /* alter Browser */ }
-    this.bt = new BigTrades();
+    // Trades für Big Trades und Footprint (ab 1.9.15 mit Speicher im Browser und Laden des sichtbaren Bereichs)
+    this.bt = new BigTrades({
+      source: (marketId, base) => {
+        const m = MARKETS[marketId];
+        if (!m || !m.ad.tradeHistory) return null;
+        return { iter: (o) => m.ad.tradeHistory(m.inst(base), o), seek: !!m.ad.tradeSeek, back: m.ad.tradeBack, host: m.ad.hosts ? m.ad.hosts[0] : marketId.split('-')[0], local: !!m.local };
+      },
+      db: new FpStore(),
+      locks: typeof navigator !== 'undefined' && navigator.locks ? navigator.locks : null,
+    });
     this.bt.on('change', () => this._recompute());
     setInterval(() => this.bt.save(), 30000);
     window.addEventListener('pagehide', () => this.bt.save());
@@ -172,6 +190,8 @@ export class App {
       else if (e.key === SYM_MODE) this._onSymMode();
       else if (e.key === 'tqi-charts:v1' && this._lookSig != null) { clearTimeout(this._lookT); this._lookT = setTimeout(() => this._onMainLook(), 250); }
     });
+    // Ansicht „Ausführung“: ein Alarm dieses Coins wurde woanders gesetzt, gelöscht oder ausgelöst → Linien auffrischen
+    if (APP.ex) window.addEventListener('storage', (e) => { if (e.key && e.key.startsWith('tqi-charts:draw:')) { this._xAlerts = null; this._recompute(); } });
     this.tpoSel = null;
     // Daten anderer Börsen (Indikator-Einstellung „Daten von“): alle 30 s abgleichen
     setInterval(() => this.refreshFeeds(), 30000);
@@ -349,7 +369,11 @@ export class App {
     this.applyTheme();
     this.hub.on('trade', (tr) => this.onTrade(tr));
     this.hub.on('liq', (lq) => this.onLiq(lq));
-    this.hub.on('status', (st) => this.ui.setStatus(st));
+    this.hub.on('status', (st) => {
+      this.ui.setStatus(st);
+      // Stream abgerissen: das Live-Stück der Trades endet hier, die Lücke wird nach dem Wiederverbinden nachgeladen
+      if (st !== 'live') this.bt.liveBreak();
+    });
     this.hub.on('resync', (store) => { if (store === this.chartStore) this.fullRender(); else this._recompute(); });
     this._takeUrlCoin();
     // die Vorlage aus der Adresse, sobald die ersten Kerzen stehen (ab da ginge es auch von Hand über das Menü)
@@ -402,18 +426,57 @@ export class App {
     try { history.replaceState(null, '', location.pathname + location.hash); } catch { /* egal */ }
   }
 
-  /** Gespeichertes Layout wurde geladen: diese Zelle stellt Vorlage, Coin, Zeiteinheit und Chart-Art darauf um. */
+  /**
+   * Stand dieses Charts für ein gespeichertes Layout (ab 1.9.15 wie bei TradingView): Coin, Börse, Zeiteinheit, Chart-Art
+   * und Vorlage, dazu das Design (hell / dunkel, Kerzen, Farben), der Zoom (Kerzenabstand) und die Seitenleiste.
+   * Die Indikatoren gehören zur Vorlage (überall gleich) und stehen deshalb nicht im Layout.
+   */
+  layoutCell() {
+    const st = this.state;
+    const c = { base: st.base, market: st.market, tf: st.tf, chartType: st.chartType, template: st.template };
+    // „4 Charts“ übernehmen ihr Design vom normalen Chart: dort nichts festhalten
+    if (this._lookSig == null) Object.assign(c, U.deepClone({ theme: st.theme, candles: st.candles, chartCol: st.chartCol || {}, lineCol: st.lineCol || '' }));
+    if (!APP.embed) { c.rightOpen = !!st.rightOpen; c.rightPanel = st.rightPanel; }
+    const sp = this.chart && !this.isTpo ? this.chart.timeScale().options().barSpacing : 0;
+    if (sp > 0) c.sp = Math.round(sp * 100) / 100;
+    return c;
+  }
+  /**
+   * Gespeichertes Layout wurde geladen: diese Zelle stellt Vorlage, Coin, Zeiteinheit und Chart-Art darauf um – ab
+   * 1.9.15 auch Design, Seitenleiste und Zoom, soweit das Layout sie enthält (ältere Layouts lassen sie, wie sie sind).
+   */
   applyPendingLayout() {
     const c = takePending(APP.slot);
     if (!c) return false;
     const st = this.state;
     try {
       if (c.template && c.template !== st.template && (TEMPLATES[c.template] || (st.userTpls || []).some(t => t.id === c.template))) this.applyTemplate(c.template);
+      // Design nach der Vorlage (sie bringt sonst ihr eigenes mit); nicht in den „4 Charts“ (Design des normalen Charts)
+      if (this._lookSig == null && (c.theme === 'light' || c.theme === 'dark')) {
+        const look = { theme: c.theme, candles: typeof c.candles === 'string' ? c.candles : st.candles, chartCol: c.chartCol && typeof c.chartCol === 'object' ? { ...U.deepClone(DEFAULT_STATE.chartCol), ...U.deepClone(c.chartCol) } : st.chartCol };
+        const lineCol = 'lineCol' in c ? (c.lineCol || '') : (st.lineCol || '');
+        if (this._lookSigOf(this._lookOf(look)) !== this._lookSigOf(this._lookOf(st)) || lineCol !== (st.lineCol || '')) {
+          Object.assign(st, look, { lineCol });
+          this._save(); this.applyTheme(); this.ui.renderAll();
+        }
+      }
       if (c.chartType && c.chartType !== st.chartType && c.chartType !== 'tpo') this.setChartType(c.chartType);
+      // Seitenleiste (nur im einzelnen Chart und in eigenen Fenstern – die Zellen eines Layouts haben ihre feste Aufteilung)
+      if (!APP.embed && typeof c.rightOpen === 'boolean' && (c.rightOpen !== !!st.rightOpen || (c.rightOpen && c.rightPanel && c.rightPanel !== st.rightPanel))) {
+        st.rightOpen = c.rightOpen; if (c.rightPanel) st.rightPanel = c.rightPanel;
+        this._save(); this.ui.renderAll();
+        if (st.rightPanel === 'trader' && st.rightOpen) this.trader?.start();
+      }
+      const seq = this.loadSeq;
       const mk = c.market && MARKETS[c.market] ? c.market : st.market;
       if (c.base && (c.base !== st.base || mk !== st.market)) this.setSymbol(c.base, mk);
       if (c.chartType === 'tpo' && !this.isTpo) this.setChartType('tpo');
       else if (c.tf && c.tf !== this.state.tf && U.TIMEFRAMES.some(x => x.id === c.tf)) this.setTf(c.tf);
+      // Zoom: nach dem Laden der Kerzen (applySpacing), sonst gleich
+      if (c.sp > 0 && c.chartType !== 'tpo') {
+        this._layoutSp = Math.max(0.5, Math.min(400, +c.sp));
+        if (seq === this.loadSeq && !this.isTpo) { this.chart.timeScale().applyOptions({ barSpacing: this._layoutSp }); this._layoutSp = 0; }
+      }
     } catch (e) { console.error('Layout', e); }
     return true;
   }
@@ -836,9 +899,11 @@ export class App {
   onRange(r) {
     // Footprint beim Reinzoomen: beim Überschreiten der Schwelle die Trades holen (bzw. nicht mehr) und neu zeichnen
     if (r && this.bars.length && this.fpAutoOn() !== !!this._fpAuto) { this._fpAuto = !this._fpAuto; this.syncBigTrades(); this._recompute(); }
-    if (r && this.bt.active && this.bars.length) {
-      const i = Math.max(0, Math.min(this.bars.length - 1, Math.floor(r.from)));
-      this.bt.want(this.bars[i].t, this.btHours());
+    if (r && this.bt.active && this.bars.length) this._btWant(r);
+    // Footprint: nah an den Rand des zuletzt berechneten Bereichs gescrollt → dort neu berechnen
+    if (r && this._fpWin) {
+      const [w0, w1] = this._fpWin, n = this.bars.length;
+      if ((Math.floor(r.from) - 40 < w0 && w0 > 0) || (Math.ceil(r.to) + 40 > w1 && w1 < n - 1)) this._recompute();
     }
     if (!r || !this.chartStore || this._loadingOlder) return;
     if (r.from < 30 && !this.chartStore.done && this.bars.length) {
@@ -950,10 +1015,28 @@ export class App {
           const tm = U.tfMs(this.state.tf) / 60000;
           if (tm >= 1 && tm <= 240 && Number.isInteger(tm)) {
             const f = this.atas.fpFor(tm, (this.bars[Math.max(0, this.bars.length - 400)]?.t) ?? Date.now() - 86400e3);
-            return f ? { bar: (t0) => (t0 <= cut ? f.bars.get(t0) : null) || new Map(), from: f.from, rb: f.tick, src: 'atas' } : null;
+            if (!f) return null;
+            // Summen [Verkauf, Kauf] der ATAS-Kerzen in [a, b) – für das Cum Delta seit Session-Beginn
+            const tot = (a, b) => { let sell = 0, buy = 0; for (const [t0, cells] of f.bars) { if (t0 < a || t0 >= b || t0 > cut) continue; for (const c of cells.values()) { sell += c[0]; buy += c[1]; } } return [sell, buy]; };
+            return { bar: (t0) => (t0 <= cut ? f.bars.get(t0) : null) || new Map(), from: f.from, rb: f.tick, src: 'atas', covered: (t0) => t0 >= f.from, some: (t0, t1) => t1 > f.from, tot, start: (t) => (t >= f.from ? f.from : null) };
           }
         }
-        const f = this.bt.fp; return f && this.bt.key === `${mk}|${base}` ? { bar: (t0, t1) => f.bar(t0, Math.min(t1, cut)), from: this.bt.fpFrom, rb: f.rb } : null; },
+        // from = ab hier zusammenhängend bis jetzt; covered / some = ist dieser Bereich vollständig bzw. überhaupt etwas da
+        // (ab 1.9.15 auch einzelne, weiter zurückliegende Stücke); tot = Summen [Verkauf, Kauf] ohne die Zellen aufzubauen
+        const f = this.bt.fp, bt = this.bt;
+        return f && bt.key === `${mk}|${base}` ? {
+          bar: (t0, t1) => f.bar(t0, Math.min(t1, cut)), from: bt.fpFrom, rb: f.rb,
+          covered: (t0, t1) => bt.covered(t0, Math.min(t1, cut)), some: (t0, t1) => bt.cov.overlaps(t0, Math.min(t1, cut)),
+          tot: (t0, t1) => f.tot(t0, Math.min(t1, cut)), start: (t) => bt.cov.startOf(t),
+        } : null; },
+      /** Sichtbare Kerzen [i0, i1] mit Rand (für Indikatoren, die nur dort rechnen – z. B. der Footprint). */
+      vis: (pad = 0) => {
+        const r = this.chart ? this.chart.timeScale().getVisibleLogicalRange() : null, n = this.bars.length;
+        if (!r || !n) return [Math.max(0, n - 800), n - 1];
+        return [Math.max(0, Math.floor(r.from) - pad), Math.min(n - 1, Math.ceil(r.to) + pad)];
+      },
+      /** Der Footprint hat für diesen Bereich gerechnet (bei Verlassen wird neu gerechnet). */
+      fpWin: (w) => { this._fpWin = w; },
       options: (cur, maxAge, src) => this.opt.get(cur, maxAge, src),
       gexmap: (sym, from) => this.gexm.get(sym, from),
       atas: this.atas,
@@ -979,7 +1062,8 @@ export class App {
       return this._tsec;
     }
     const f = this.bt.fp;
-    if (f && this.bt.key === `${this.state.market}|${this.state.base}`) return { sec: f.sec, from: this.bt.fpFrom, src: 'trades', what: 'Trades' };
+    // Sekunden-Daten gibt es nur für die letzten Stunden (secFrom), auch wenn die Historie weiter zurückreicht
+    if (f && this.bt.key === `${this.state.market}|${this.state.base}`) return { sec: f.sec, from: Math.max(this.bt.fpFrom, f.secFrom), src: 'trades', what: 'Trades' };
     return null;
   }
 
@@ -1110,6 +1194,9 @@ export class App {
     try { this.lvAlerts?.update(hidden || scene); } catch (e) { console.error('Level-Alarme', e); }
     try { this.objAlerts?.refresh(hidden || scene); } catch (e) { console.error('Alarme auf Linien', e); }
     if (!this.focus) this.journal?.draw(scene, this.replay?.on ? this.replay.cut : Infinity);
+    // Ansicht „Ausführung“: Alarme dieses Coins aus anderen Speichern (z. B. in den „4 Charts“ gesetzt) als Linie zeigen –
+    // nach den Alarm-Zielen oben, damit an diesen Linien nicht noch ein Alarm hängt
+    if (APP.ex && !this.focus) { try { this._drawOtherAlerts(scene); } catch (e) { console.error('Alarme', e); } }
     if (this.isTpo && this.tpoView && !this.focus) this.updateTpo(scene, ctx);
     this.applyBarColors(scene);
     // überzählige Panels entfernen
@@ -1119,6 +1206,33 @@ export class App {
     this.ui.updateZTable();
     this.ui.updateHeader();
     if (this._paneLayoutDirty) { this._paneLayoutDirty = false; this.ui.placePaneLegends(); }
+  }
+
+  /**
+   * Ansicht „Ausführung“: Alarme dieses Coins, die nicht in den Einzeichnungen dieses Charts liegen (z. B. in den
+   * „4 Charts“ oder der TPO-Ansicht gesetzt). Die Liste wird höchstens alle 5 Sekunden neu gelesen.
+   */
+  _otherAlerts() {
+    const now = Date.now(), base = this.state.base, key = this.drawings?._key || '';
+    const c = this._xAlerts;
+    if (c && c.base === base && c.key === key && now - c.t < 5000) return c.list;
+    let list = [];
+    try { list = (allAlerts().get(base) || []).filter(o => !o.keys.includes(key)); } catch { /* Speicher nicht lesbar */ }
+    this._xAlerts = { base, key, t: now, list };
+    return list;
+  }
+  _drawOtherAlerts(scene) {
+    const from = this.bars[0]?.t;
+    if (from == null) return;
+    const NAME = { 25: '4 Charts', 26: 'TPO-Ansicht' };
+    for (const o of this._otherAlerts()) {
+      const p = o.ln ? lineAt(o.ln, Date.now()) : o.p;
+      if (!(p > 0)) continue;
+      const m = /:draw:s(\d+):/.exec(o.keys[0] || '');
+      const src = m ? (NAME[m[1]] || (+m[1] >= 10 && +m[1] <= 20 ? 'Fenster' : 'Layout')) : '';
+      scene.level({ p, from, color: '#131722', dash: 'dashed', label: `Alarm ${this.fmt(p)}${src ? ' · ' + src : ''}`, lc: '#131722' });
+      scene.axisLabel(p, null, '#131722', '#ffffff');
+    }
   }
 
   // ---------------------------------------------------------------- Panels (eigene Fenster unter dem Chart)
@@ -1671,7 +1785,7 @@ export class App {
     else st.indicators = this.templateIndicators(key);
     this.afterIndicatorChange(true);
     const chartOf = (k) => (st.userTpls || []).find(t => t.id === k)?.chart || TEMPLATES[k]?.chart || null;
-    st.lineCol = TEMPLATES[key]?.look?.line || null;
+    st.lineCol = TEMPLATES[key]?.look?.line || '';
     if (chartOf(key) === 'tpo' && !this.isTpo) this.setChartType('tpo');
     else if (chartOf(prev) === 'tpo' && chartOf(key) !== 'tpo' && this.isTpo) this.toggleTpo();
     // Vorlagen mit Linie (Orderflow-Heatmap): Linie an, beim Wechsel zurück zu Kerzen
@@ -1720,7 +1834,8 @@ export class App {
   _tplZoom() {
     const z = TEMPLATES[this.state.template]?.zoom;
     if (!z || this.isTpo || U.tfMs(this.state.tf) > U.tfMs(z.maxTf || '1h')) return null;
-    return this.ui.mobile ? { barSpacing: z.spMobile || z.sp, rightOffset: 1 } : { barSpacing: z.sp, rightOffset: 4 };
+    // ro = Platz rechts in Kerzen (breite Footprint-Kerzen: wenig, sonst bliebe ein großes Stück leer)
+    return this.ui.mobile ? { barSpacing: z.spMobile || z.sp, rightOffset: 1 } : { barSpacing: z.sp, rightOffset: z.ro ?? 4 };
   }
   /** Aktuelle Indikatoren als eigene Vorlage sichern (oder eine eigene Vorlage überschreiben). */
   saveUserTemplate(name, id = null) {
@@ -1940,6 +2055,7 @@ export class App {
     const on = !this.market.local && this.market.dom && !this.replay?.on && this.state.indicators.some(x => x.type === 'liqheat' && x.visible && this.visOnTf(x));
     if (on) this.coinHeat.start(this.state.market, this.state.base);
     else if (this.coinHeat.key) this.coinHeat.stop();
+    this.ui?.syncBookCol?.();   // Orderbuch-Spalte neben der Preisachse (gleiche Bedingung, eigene Einstellung)
   }
   syncBigTrades() {
     this.syncCoinHeat();
@@ -1951,19 +2067,52 @@ export class App {
       // merken ab einem Viertel der kleinsten Auto-Schwelle (Schwach) bzw. der halben festen Mindestgröße
       const px = this.bars[this.bars.length - 1].c, amv = this.avgMinVol();
       const keep = ind ? Math.min(amv ? BT_AUTO.weak * amv * px / 4 : this.autoBigUsd() / 8, ind.s.auto ? Infinity : (+ind.s.minVol || 0) * px / 2 || Infinity) : this.autoBigUsd() / 4;
-      this.bt.start(this.state.market, this.state.base, keep);
-      this.bt.footprint(fpOn, px);
-      const r = this.chart.timeScale().getVisibleLogicalRange();
-      const i = r ? Math.max(0, Math.min(this.bars.length - 1, Math.floor(r.from))) : Math.max(0, this.bars.length - 100);
-      this.bt.want(this.bars[i].t, this.btHours());
+      this.bt.start(this.state.market, this.state.base, keep, px);
+      this.bt.footprint(fpOn);
+      this._btWant(this.chart.timeScale().getVisibleLogicalRange());
     } else if (this.bt.active && this.bt.key !== key) this.bt.stop();
     else if (this.bt.fp && !fpOn) this.bt.footprint(false);
+    if (!this.state.indicators.some(x => x.type === 'footprint' && x.visible) && !this.fpAutoOn()) this._fpWin = null;
   }
+  /**
+   * Der Trade-Historie sagen, was gebraucht wird: zusammenhängend zurück bis zur ersten sichtbaren Kerze (höchstens die
+   * Stunden von Big Trades / Speed of Tape) – und, wenn der Footprint gerade gezeichnet wird, den sichtbaren Bereich
+   * selbst, auch weit zurück (höchstens die Stunden des Footprints).
+   */
+  _btWant(r) {
+    const n = this.bars.length;
+    if (!n || !this.bt.active) return;
+    const i0 = r ? Math.max(0, Math.min(n - 1, Math.floor(r.from))) : Math.max(0, n - 100);
+    const h = this.btHours();
+    let win = null;
+    if (r && h.fp > 0 && this.fpDrawn()) {
+      const i1 = Math.max(i0, Math.min(n - 1, Math.ceil(r.to)));
+      // dazu links eine halbe Bildbreite Vorrat (das Sichtbare kommt zuerst); höchstens 600 Kerzen auf einmal –
+      // weiter herausgezoomt wird der Footprint ohnehin nicht gezeichnet
+      const a = Math.max(0, i0 - Math.ceil((i1 - i0) / 2), i1 - 600);
+      win = [this.bars[a].t, this.bars[i1].t + U.tfMs(this.state.tf)];
+    }
+    this.bt.want(this.bars[i0].t, h.other, win, h.fp);
+  }
+  /** Stunden Historie: other = Big Trades / Speed of Tape (zusammenhängend ab jetzt), fp = Footprint (so weit zurück darf der sichtbare Bereich geladen werden). */
   btHours() {
-    let h = 0;
-    for (const x of this.state.indicators) if (x.visible && (x.type === 'bigtrades' || x.type === 'footprint' || TAPE_TYPES.includes(x.type))) h = Math.max(h, +x.s.hours || (TAPE_TYPES.includes(x.type) ? 2 : 0));
-    if (this.fpAutoOn()) h = Math.max(h, +this._fpAutoSettings().hours || 2);
-    return h;
+    let other = 0, fp = 0;
+    for (const x of this.state.indicators) {
+      if (!x.visible) continue;
+      if (x.type === 'footprint') fp = Math.max(fp, +x.s.hours || 0);
+      else if (x.type === 'bigtrades' || TAPE_TYPES.includes(x.type)) other = Math.max(other, +x.s.hours || (TAPE_TYPES.includes(x.type) ? 2 : 0));
+    }
+    if (this.fpAutoOn()) fp = Math.max(fp, +this._fpAutoSettings().hours || 2);
+    return { other, fp };
+  }
+  /** Wird der Footprint gerade gezeichnet (Indikator sichtbar bzw. automatisch beim Hineinzoomen, und weit genug hineingezoomt)? */
+  fpDrawn() {
+    if (!this.chart || this.isTpo) return false;
+    const x = this.state.indicators.find(i => i.type === 'footprint' && i.visible && this.visOnTf(i));
+    if (!x && !this.fpAutoOn()) return false;
+    const s = x ? x.s : this._fpAutoSettings();
+    if (U.tfMs(this.state.tf) > U.tfMs(s.maxTf || '1h')) return false;
+    return (this.chart.timeScale().options().barSpacing || 0) >= (s.minSpacing || 34);
   }
   // ---------------------------------------------------------------- Footprint beim Reinzoomen (wie ATAS)
   /** Einstellungen dafür: der Footprint aus der Liste (auch ausgeblendet), sonst die eigenen Standardwerte bzw. die Werkseinstellung. */
@@ -2027,6 +2176,8 @@ export class App {
     // Vorlage mit fertiger Ansicht („Footprint weiß“): auch nach Coin- oder Zeiteinheit-Wechsel hineingezoomt, sonst wäre der Footprint weg
     else if (this._tplZoom()) ts.applyOptions(this._tplZoom());
     else ts.applyOptions({ barSpacing: 7, rightOffset: 12 });
+    // gerade geladenes Layout: sein Zoom gilt einmal (Kerzenabstand wie beim Speichern)
+    if (this._layoutSp > 0 && !this.isTpo) { ts.applyOptions({ barSpacing: this._layoutSp }); this._layoutSp = 0; }
   }
   setTheme(theme) { this.state.theme = theme; this._save(); this.applyTheme(); this.ui.renderAll(); }
 

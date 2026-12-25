@@ -4,6 +4,7 @@
 // Nachricht aufs Handy (ntfy, Discord, Telegram). Funktioniert, solange TQI Charts offen ist (PC reicht, auch im Hintergrund).
 import { fmtPrice, claimOnce, alarmClaimKey } from './util.js';
 import { APP } from './config.js';
+import { ATAS_INFO } from './exchanges.js';
 import { ringBell, bellCfg } from './alarmbell.js';
 import { logAlarm } from './alarmlog.js';
 
@@ -85,8 +86,11 @@ export class Alerts {
   ring(full, { id, base, level } = {}) {
     const bell = bellCfg().bell;
     if (bell) {
+      // Coin des Alarms (ab 1.9.15): der Wecker bietet dann „Ausführung … öffnen“ an. Nicht für NQ & Co. über ATAS;
+      // Börse = die des offenen Charts, wenn er selbst auf einer Börse steht
+      const m = this.app.market, coin = base && !(ATAS_INFO && base === ATAS_INFO.symbol) ? { base, market: m && !m.local ? this.app.state.market : null } : {};
       // im Mehrfach-Layout klingelt das Hauptfenster (dort ist der Ton sicher freigeschaltet)
-      if (APP.embed) { try { window.parent.postMessage({ type: 'tqi-alarm', text: full }, location.origin); } catch { ringBell(full); } } else ringBell(full);
+      if (APP.embed) { try { window.parent.postMessage({ type: 'tqi-alarm', text: full, ...coin }, location.origin); } catch { ringBell(full, coin); } } else ringBell(full, coin);
     } else {
       this.beep();
       try { navigator.vibrate?.([200, 100, 200]); } catch { /* egal */ }

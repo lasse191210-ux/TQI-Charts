@@ -112,7 +112,9 @@ def main():
           rw.pong = keep; a.drawings.remove(x1); a.drawings.remove(x3); await sleep(100);
           return { n0, n1, n2, txt, left: a.alerts.list().length }; }""")
         R['hinweis'] = hint
-        need(R['waechter_version'] == ['1.9.11', '', '1.9.11'], 'Version des Wächters: ' + str(R['waechter_version']))
+        # der nachgestellte Wächter meldet die Version der Seite (nicht fest 1.9.11 – sonst scheitert der Test mit jeder neuen Version)
+        ver = pc.evaluate("import('./js/config.js').then(m => m.APP.version)")
+        need(R['waechter_version'] == [ver, '', ver], 'Version des Wächters: ' + str(R['waechter_version']))
         need(hint['n0'] == 0 and hint['n1'] == 1 and hint['n2'] == 1 and '1.9.9' in hint['txt'] and 'F5' in hint['txt'] and hint['left'] == 2, 'Hinweis auf den alten Wächter: ' + str(hint))
         wait_list(pc_dev, lambda m: len(m['a']) == 2); vsync()
 

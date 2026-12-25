@@ -1,6 +1,7 @@
 // Footprint-Kerzen wie ATAS / TradingView: je Preisstufe Verkauf (Bid, links) × Kauf (Ask, rechts) der aggressiven
 // Orders, POC und Value Area der Kerze, Imbalances (diagonal: Ask gegen Bid eine Stufe tiefer), Delta je Stufe
 // und eine Statistik-Tabelle (Delta, Volumen, Delta %, Cum Delta …) unter der Kerze oder unten im Chart wie ATAS.
+// Ab 1.9.15 lässt sich starkes Delta markieren (Rahmen um die Preisstufe und um das Delta der Kerze in der Tabelle).
 // Alles über die Einstellungen des Indikators „Footprint“ einstellbar.
 
 const fmtV = (x, dec) => {
@@ -9,7 +10,8 @@ const fmtV = (x, dec) => {
   if (x >= 1e4) return (x / 1e3).toFixed(x >= 1e5 ? 0 : 1).replace('.', ',') + 'K';
   return x.toFixed(dec).replace('.', ',');
 };
-const fmtS = (x, dec) => (x > 0 ? '+' : x < 0 ? '−' : '') + fmtV(Math.abs(x), dec);
+// Vorzeichen nur, wenn nach dem Runden etwas übrig bleibt (kein „−0,0“)
+const fmtS = (x, dec) => { const s = fmtV(Math.abs(x), dec); return (/[1-9]/.test(s) ? (x > 0 ? '+' : x < 0 ? '−' : '') : '') + s; };
 const niceMult = (m) => { const steps = [1, 2, 4, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000]; for (const s of steps) if (s >= m) return s; return Math.ceil(m / 1000) * 1000; };
 const FONT = '-apple-system, "Segoe UI", Roboto, sans-serif';
 
@@ -17,6 +19,12 @@ const FONT = '-apple-system, "Segoe UI", Roboto, sans-serif';
 export const FP_STATS = [
   ['sDelta', 'Delta'], ['sDeltaPct', 'Delta %'], ['sDeltaChg', 'Delta-Änderung'], ['sCum', 'Cum Delta'],
   ['sVol', 'Volumen'], ['sBuy', 'Kauf (Ask)'], ['sSell', 'Verkauf (Bid)'],
+];
+
+/** Reihenfolge und Namen wie die ATAS „Cluster Statistic“ (Einstellung „Reihenfolge der Tabelle“). */
+export const FP_STATS_ATAS = [
+  ['sBuy', 'Ask'], ['sSell', 'Bid'], ['sDelta', 'Delta'], ['sDeltaPct', 'Delta %'], ['sCum', 'Cum Delta'],
+  ['sDeltaChg', 'Delta-Änderung'], ['sVol', 'Volumen'],
 ];
 
 /**
@@ -54,24 +62,53 @@ export function drawFootprint(ctx, fp, g) {
   const hideZero = !!o.hideZero, deltaHi = +o.deltaHi || 0;
   const withCandle = o.candle !== false;
   const statsPos = o.stats === false ? 'off' : (o.statsPos || 'candle');
-  const rows = FP_STATS.filter(([k]) => k === 'sDelta' || k === 'sVol' ? o[k] !== false : !!o[k]);
+  const rows = (o.statsOrder === 'atas' ? FP_STATS_ATAS : FP_STATS).filter(([k]) => k === 'sDelta' || k === 'sVol' ? o[k] !== false : !!o[k]);
   const px = (n) => Math.round(n * g.vr);
 
   // Cum Delta über alle geladenen Kerzen (für die Statistik)
   const cum = new Map(); const dlt = new Map();
-  { let s = 0, prev = null; for (const b of fp.bars) { let d = 0; for (const c of b.cells.values()) d += c[1] - c[0]; s += d; cum.set(b.i, s); dlt.set(b.i, [d, prev]); prev = d; } }
+  // cum0 (vom Indikator): Stand vor dieser Kerze – neue Session oder Beginn eines geladenen Stücks; gap: Kerze davor fehlt
+  { let s = 0, prev = null; for (const b of fp.bars) { let d = 0; for (const c of b.cells.values()) d += c[1] - c[0]; if (b.cum0 != null) s = b.cum0; if (b.gap) prev = null; s += d; cum.set(b.i, s); dlt.set(b.i, [d, prev]); prev = d; } }
   const statCols = [];
 
-  ctx.save();
-  ctx.textBaseline = 'middle';
+  // Zellen je Kerze auf Zeilenhöhe zusammenfassen
+  const aggs = new Map();
   for (const b of vis) {
-    // Zellen auf Zeilenhöhe zusammenfassen
     const agg = new Map();
     for (const [r, c] of b.cells) {
       const k = Math.floor(r / mult);
       const x = agg.get(k);
       if (x) { x[0] += c[0]; x[1] += c[1]; } else agg.set(k, [c[0], c[1]]);
     }
+    aggs.set(b, agg);
+  }
+  // Starkes Delta markieren (ab 1.9.15, wie die kräftigen Zellen in ATAS): Preisstufen mit besonders großem Delta bekommen
+  // einen Rahmen in der Markier-Farbe, in der Tabelle unten ebenso das Delta von Kerzen mit besonders großem Delta.
+  // Stark = feste Grenze (strongMin) oder automatisch die größten strongPct % der sichtbaren Preisstufen; bei den Kerzen
+  // das 2,2-Fache des mittleren (Median) Betrags der berechneten Kerzen.
+  const strongOn = !!o.strong, strongCol = o.strongCol || '#ff9500';
+  let thrCell = Infinity, thrBar = Infinity;
+  if (strongOn) {
+    if (+o.strongMin > 0) thrCell = +o.strongMin;
+    else {
+      const ds = [];
+      for (const agg of aggs.values()) for (const c of agg.values()) if (c[0] + c[1] > 0) ds.push(Math.abs(c[1] - c[0]));
+      ds.sort((x, y) => x - y);
+      const pct = Math.max(1, Math.min(30, +o.strongPct || 6));
+      if (ds.length >= 12) thrCell = ds[Math.min(ds.length - 1, Math.floor(ds.length * (1 - pct / 100)))];
+      else if (ds.length) thrCell = ds[ds.length - 1] * 0.6;
+      if (!(thrCell > 0)) thrCell = Infinity;
+    }
+    const bd = [];
+    for (const v of dlt.values()) bd.push(Math.abs(v[0]));
+    bd.sort((x, y) => x - y);
+    if (bd.length >= 6) { const med = bd[bd.length >> 1]; if (med > 0) thrBar = med * 2.2; }
+  }
+
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  for (const b of vis) {
+    const agg = aggs.get(b);
     if (!agg.size) continue;
     let kMin = Infinity, kMax = -Infinity, maxV = 0, pocK = null, sumB = 0, sumA = 0, maxD = 0;
     for (const [k, c] of agg) {
@@ -199,6 +236,13 @@ export function drawFootprint(ctx, fp, g) {
         else if (o.pocStyle === 'line') { ctx.fillStyle = pc; ctx.fillRect(cellL, (yt + yb) / 2 - g.vr, cellW, 2 * g.vr); }
         else { ctx.strokeStyle = pc; ctx.lineWidth = Math.max(1, 1.2 * g.hr); ctx.strokeRect(cellL + 0.5, yt + g.vr, cellW - 1, Math.max(1, h - 2 * g.vr)); }
       }
+      // starkes Delta: Rahmen in der Markier-Farbe (liegt über dem POC-Rahmen)
+      const strong = strongOn && v > 0 && Math.abs(d) >= thrCell;
+      if (strong) {
+        const lw = Math.max(1.5, Math.min(2.5, h / (7 * g.vr))) * g.hr;
+        ctx.strokeStyle = strongCol; ctx.lineWidth = lw;
+        ctx.strokeRect(cellL + lw / 2, cy + lw / 2, cellW - lw, Math.max(1, ch - lw));
+      }
       if (!numOk) {
         if (imbStyle === 'text') {
           if (askImb.has(k)) { ctx.fillStyle = imbBuy; ctx.fillRect(xr - 3 * g.hr, yt + g.vr, 3 * g.hr, Math.max(1, h - 2 * g.vr)); }
@@ -207,7 +251,7 @@ export function drawFootprint(ctx, fp, g) {
         continue;
       }
       const ym = (yt + yb) / 2;
-      const hiD = deltaHi > 0 && Math.abs(d) >= deltaHi;
+      const hiD = (deltaHi > 0 && Math.abs(d) >= deltaHi) || strong;
       // vollfarbige Zelle: eigene Textfarbe, sonst hell auf dunkel / dunkel auf hell – nie in der Zellfarbe
       const solid = fill === 'deltaSolid';
       const cellTxt = solid ? (v > 0 ? (o.txtOwn && o.txtCol ? o.txtCol : onColor(d >= 0 ? posCol : negCol)) : txtBase) : txt;
@@ -231,11 +275,11 @@ export function drawFootprint(ctx, fp, g) {
         const mid = cellL + (cellW - wD) / 2;
         const boldB = bidImb.has(k) && imbStyle !== 'cell', boldA = askImb.has(k) && imbStyle !== 'cell';
         ctx.textAlign = 'right';
-        ctx.font = `${boldB ? 700 : 400} ${px(fsz)}px ${FONT}`;
+        ctx.font = `${boldB || strong ? 700 : 400} ${px(fsz)}px ${FONT}`;
         ctx.fillStyle = boldB ? imbSell : cellTxt;
         if (!(hideZero && c[0] === 0)) ctx.fillText(fmtV(c[0], dd), mid - 4 * g.hr, ym);
         ctx.textAlign = 'left';
-        ctx.font = `${boldA ? 700 : 400} ${px(fsz)}px ${FONT}`;
+        ctx.font = `${boldA || strong ? 700 : 400} ${px(fsz)}px ${FONT}`;
         ctx.fillStyle = boldA ? imbBuy : cellTxt;
         if (!(hideZero && c[1] === 0)) ctx.fillText(fmtV(c[1], dd), mid + 4 * g.hr, ym);
         if (fill !== 'profile') {
@@ -268,14 +312,15 @@ export function drawFootprint(ctx, fp, g) {
     const bd = sumA - sumB;
     if (o.outline) { ctx.strokeStyle = hexA(bd >= 0 ? posCol : negCol, 0.9); ctx.lineWidth = Math.max(1, g.hr); ctx.strokeRect(xl + 0.5, yTop + 0.5, colW - 1, yBot - yTop - 1); }
     const [dNow, dPrev] = dlt.get(b.i) || [bd, null];
-    const st = { xc, xl, colW, delta: bd, vol: sumA + sumB, buy: sumA, sell: sumB, pct: sumA + sumB > 0 ? bd / (sumA + sumB) * 100 : 0, chg: dPrev == null ? null : dNow - dPrev, cum: cum.get(b.i) ?? bd, dec: ints || Math.max(sumA, sumB) >= 100 ? 0 : 1 };
+    const st = { xc, xl, colW, delta: bd, vol: sumA + sumB, buy: sumA, sell: sumB, pct: sumA + sumB > 0 ? bd / (sumA + sumB) * 100 : 0, chg: dPrev == null ? null : dNow - dPrev, cum: cum.get(b.i) ?? bd, dec: ints || Math.max(sumA, sumB) >= 100 ? 0 : 1, strong: strongOn && Math.abs(bd) >= thrBar };
     // Statistik unter der Kerze
     if (statsPos === 'candle' && rows.length) {
       const fz = +o.fontSize > 0 ? Math.max(7, +o.fontSize - 1) : Math.max(8, Math.min(11, sp / 8));
       let yy = yBot + 9 * g.vr;
       for (const [k] of rows) {
         const [t, col] = statText(k, st, posCol, negCol, g.dark);
-        ctx.font = `${k === 'sDelta' ? 600 : 400} ${px(fz)}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = col;
+        const mark = k === 'sDelta' && st.strong;   // starkes Delta der Kerze: fett in der Markier-Farbe
+        ctx.font = `${mark ? 800 : k === 'sDelta' ? 600 : 400} ${px(fz)}px ${FONT}`; ctx.textAlign = 'center'; ctx.fillStyle = mark ? strongCol : col;
         ctx.fillText(t, xc, yy); yy += (fz + 3) * g.vr;
       }
     }
@@ -286,7 +331,7 @@ export function drawFootprint(ctx, fp, g) {
     }
   }
   // Statistik-Tabelle unten im Chart (wie ATAS „Cluster Statistic“)
-  if (statsPos === 'bottom' && rows.length && statCols.length) drawStatTable(ctx, statCols, rows, g, { fs, posCol, negCol, txt });
+  if (statsPos === 'bottom' && rows.length && statCols.length) drawStatTable(ctx, statCols, rows, g, { fs, posCol, negCol, txt, strongCol });
   ctx.restore();
   return true;
 }
@@ -305,7 +350,7 @@ function statText(k, st, posCol, negCol, dark) {
   return ['', grey];
 }
 
-function drawStatTable(ctx, cols, rows, g, { fs, posCol, negCol, txt }) {
+function drawStatTable(ctx, cols, rows, g, { fs, posCol, negCol, txt, strongCol }) {
   const fz = Math.max(8, Math.min(11, fs));
   const rh = Math.round((fz + 7) * g.vr), n = rows.length;
   const top = g.H - n * rh - 2 * g.vr;
@@ -324,12 +369,23 @@ function drawStatTable(ctx, cols, rows, g, { fs, posCol, negCol, txt }) {
       const a = mx > 0 ? Math.abs(v) / mx : 0;
       const signed = f !== 'vol' && f !== 'buy' && f !== 'sell';
       const base = signed ? (v >= 0 ? posCol : negCol) : f === 'buy' ? posCol : f === 'sell' ? negCol : (g.dark ? '#d1d4dc' : '#131722');
-      ctx.fillStyle = hexA(base, signed || f !== 'vol' ? 0.12 + 0.55 * a : 0.06 + 0.3 * a);
+      const al = signed || f !== 'vol' ? 0.12 + 0.55 * a : 0.06 + 0.3 * a;
+      ctx.fillStyle = hexA(base, al);
       ctx.fillRect(c.xl + 0.5 * g.hr, y + 0.5 * g.vr, c.colW - g.hr, rh - g.vr);
       ctx.font = `${f === 'delta' ? 600 : 400} ${Math.round(fz * g.vr)}px ${FONT}`;
-      ctx.textAlign = 'center'; ctx.fillStyle = txt;
+      // Schrift muss auf der Zelle lesbar bleiben (z. B. Schwarz als Delta-Farbe im hellen Design, weiße Schrift auf hellen Zellen)
+      const cellLum = lumOf(base) * al + (g.dark ? 0.07 : 0.96) * (1 - al), txtLum = lumOf(txt);
+      ctx.textAlign = 'center'; ctx.fillStyle = txtLum < 0.5 && cellLum < 0.42 ? '#ffffff' : txtLum >= 0.5 && cellLum > 0.6 ? '#131722' : txt;
       const t = f === 'pct' ? fmtS(Math.round(v), 0) + ' %' : signed ? fmtS(v, c.dec) : fmtV(v, c.dec);
+      // Kerze mit starkem Delta: ihr Delta fett, mit Rahmen in der Markier-Farbe
+      const mark = f === 'delta' && c.strong;
+      if (mark) ctx.font = `800 ${Math.round(fz * g.vr)}px ${FONT}`;
       ctx.fillText(t, c.xc, y + rh / 2);
+      if (mark) {
+        const lw = 2 * g.hr;
+        ctx.strokeStyle = strongCol || '#ff9500'; ctx.lineWidth = lw;
+        ctx.strokeRect(c.xl + 0.5 * g.hr + lw / 2, y + 0.5 * g.vr + lw / 2, c.colW - g.hr - lw, rh - g.vr - lw);
+      }
     }
     // Beschriftung links
     ctx.fillStyle = g.dark ? 'rgba(12,12,16,.96)' : 'rgba(255,255,255,.97)';
@@ -340,6 +396,14 @@ function drawStatTable(ctx, cols, rows, g, { fs, posCol, negCol, txt }) {
     ctx.fillStyle = g.dark ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)';
     ctx.fillRect(0, y + rh - g.vr, g.W, g.vr);
   });
+}
+
+/** Helligkeit einer Farbe 0 … 1 (#rrggbb). */
+function lumOf(hex) {
+  const m = /^#?([0-9a-f]{6})/i.exec(hex || '');
+  if (!m) return 0.5;
+  const n = parseInt(m[1], 16);
+  return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
 }
 
 /** Lesbare Schrift auf einer vollfarbigen Zelle: dunkel auf hellen, weiß auf dunklen Farben. */
