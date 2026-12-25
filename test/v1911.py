@@ -75,7 +75,7 @@ def main():
         c = context(plain)
         p = page_of(c, 'pc'); ready(p)
         R['version'] = p.evaluate("import('./js/config.js').then(m => m.APP.version)")
-        need(R['version'] == '1.9.11', 'Version: ' + str(R['version']))
+        need(tuple(int(x) for x in R['version'].split('.')) >= (1, 9, 11), 'Version: ' + str(R['version']))   # ab 1.9.11 (spätere Versionen laufen denselben Test)
         # Indikator-Fenster: „VWAP mit VAH / VAL“ fünfmal hinzufügen – der Knopf bleibt „+ Hinzufügen“
         p.evaluate("tqi.ui.openIndicatorDialog()"); p.wait_for_timeout(300)
         BTN = "document.querySelector('#indList .ind-row[data-type=\"vwap\"] [data-add]')"

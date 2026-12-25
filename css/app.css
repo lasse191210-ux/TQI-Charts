@@ -74,6 +74,8 @@ a { color: var(--accent2); }
 .bottombar, .mbar { grid-row: 3; }
 body.right-closed .body { grid-template-columns: 50px minmax(0, 1fr) 0 46px; }
 body.right-closed .right { display: none; }
+/* Seitenleiste zu: die Symbol-Leiste rechts bleibt in ihrer Spalte (bis 1.9.12 rutschte sie in die leere Spalte davor und lag halb unter der Preisachse – auch in jeder Layout-Zelle) */
+body.right-closed .widgets { grid-column: 4; }
 .tools { border-right: 1px solid var(--border); background: var(--bg2); overflow-y: auto; scrollbar-width: none; }
 .tools::-webkit-scrollbar { display: none; }
 .tools-in { display: flex; flex-direction: column; align-items: center; padding: 6px 0; gap: 2px; }
@@ -632,7 +634,7 @@ body.focus-mode #legend:hover { opacity: 1; }
 @media (max-width: 760px) { .journal .jr-stats { grid-template-columns: repeat(3, 1fr); } .journal .jr-note { flex-wrap: wrap; } .journal .jr-note input[data-n="note"] { flex: 1 1 100%; order: 3; } }
 
 /* ---------- Mehrere Charts */
-body.multi-host { margin: 0; height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); overflow: hidden; }
+body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text); overflow: hidden; }
 .mh-bar { height: 42px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--border); background: var(--bg2); font-size: 13px; }
 .mh-bar .brand { display: flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; margin-right: 4px; }
 .mh-bar .brand svg { width: 22px; height: 22px; }
@@ -645,6 +647,29 @@ body.multi-host { margin: 0; height: 100vh; display: flex; flex-direction: colum
 .mh-bar .grow { flex: 1; }
 .mh-bar .chk { margin: 0 6px; white-space: nowrap; flex: none; }
 .mh-bar .tb span { white-space: nowrap; }
+/* Leiste passt sich der Breite an (ab 1.9.13): nichts schrumpft oder läuft ineinander, stattdessen kürzt die Seite
+   stufenweise (t1 … t4: Namen der Knöpfe rechts, „koppeln“ nur einmal davor, Schriftzug) und bricht zuletzt um (t5, Handy) */
+.mh-bar > * { flex-shrink: 0; }
+.mh-bar > .grow { flex: 1 1 0; min-width: 0; }
+.mh-bar #mhMsg { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.mh-bar .chk em { font-style: normal; }
+.mh-kop { display: none; color: var(--muted); white-space: nowrap; margin-left: 4px; }
+.mh-bar.t1 #mhOpt span { display: none; }
+.mh-bar.t2 #mhLay span, .mh-bar.t2 #mhOne span { display: none; }
+.mh-bar.t3 .chk em { display: none; }
+.mh-bar.t3 .mh-kop { display: inline; }
+.mh-bar.t3 .chk { margin: 0 3px; }
+.mh-bar.t4 .brand span { display: none; }
+.mh-bar.t5 { flex-wrap: wrap; height: auto; min-height: 42px; padding: 4px 10px; row-gap: 2px; }
+.mh-bar.t5 .mh-menu { position: fixed; left: 8px; right: 8px; top: auto; min-width: 0; max-width: none; }
+/* Handy-Ansicht „4 Zeiteinheiten“ (ab 1.9.13): ein Chart in voller Größe, oben vier Knöpfe für die Zeiteinheiten */
+.mh-bar.one { gap: 4px; padding: 0 8px; padding-top: env(safe-area-inset-top); height: calc(44px + env(safe-area-inset-top)); }
+.mh-bar.one .brand { margin-right: 2px; }
+.mh-tabs { display: flex; gap: 4px; }
+.mh-bar .tb.mh-tab { min-width: 54px; justify-content: center; padding: 0 12px; height: 34px; border-radius: 17px; font-size: 14px; font-weight: 600; }
+.mh-grid.one { display: block; }
+.mh-grid.one .mh-cell { display: none; height: 100%; }
+.mh-grid.one .mh-cell.on { display: block; }
 .mh-grid { flex: 1; min-height: 0; display: grid; gap: 3px; background: var(--border); }
 .mh-grid.lay-2h { grid-template-columns: 1fr 1fr; }
 .mh-grid.lay-2v { grid-template-rows: 1fr 1fr; }

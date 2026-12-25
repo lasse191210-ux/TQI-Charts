@@ -78,9 +78,13 @@ export class Drawings {
 
   /** Gemeinsamer Speicher (Haupt-Chart und gekoppelte Zellen). */
   get sharedKey() { return 'tqi-charts:draw:' + this.app.state.base; }
-  /** Eigene Zeichnungen je Fenster/Zelle; gekoppelt nur, wenn im Layout „Zeichnungen koppeln“ an ist. */
+  /**
+   * Eigene Zeichnungen je Fenster/Zelle; gekoppelt nur, wenn im Layout „Zeichnungen koppeln“ an ist. Das Layout
+   * „4 Zeiteinheiten“ (Speicher 21 … 24) hat dafür einen eigenen Schalter, der anfangs an ist (ab 1.9.13).
+   */
   get key() {
-    const linked = APP.embed && !!(storage.get('tqi-charts:multi', {}) || {}).draw;
+    const m = storage.get('tqi-charts:multi', {}) || {};
+    const linked = APP.embed && (APP.slot >= 21 ? m.drawMtf !== false : !!m.draw);
     return APP.slot > 1 && !linked ? 'tqi-charts:draw:s' + APP.slot + ':' + this.app.state.base : this.sharedKey;
   }
   load() {

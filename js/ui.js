@@ -11,7 +11,7 @@ import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE, NTFY_RE, newNtfyTopic }
 import { allAlerts } from './alertwatch.js';
 import { bellCfg, setBellCfg, ringBell } from './alarmbell.js';
 import { alarmLog, clearAlarmLog } from './alarmlog.js';
-import { LAYOUTS, layIcon, openOnOtherScreen } from './multi.js';
+import { LAYOUTS, layIcon, layoutUrl, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
 import { stars, STARS_KEY } from './stars.js';
 import { qrSvg } from './qr.js';
@@ -123,7 +123,8 @@ export class UI {
           openOnOtherScreen(location.origin + location.pathname + '?slot=' + n, 'tqi-win-' + n).then(r => { if (!r.ok) this.toast('Fenster blockiert – Pop-ups für diese Seite erlauben', 'error'); });
           this.closePop?.(); return;
         }
-        const it = ev.target.closest('[data-lay]'); if (it) location.href = '?multi=' + it.dataset.lay;
+        // „4 Zeiteinheiten“ öffnet mit dem Coin dieses Charts (Stand vorher sichern, neue Zellen übernehmen ihn)
+        const it = ev.target.closest('[data-lay]'); if (it) { this.app.saveState?.(); location.href = layoutUrl(it.dataset.lay, this.app.state); }
       };
       this.pop(e.currentTarget, box);
     };
@@ -1854,6 +1855,7 @@ export class UI {
       <div id="mPanel" class="mpanel"></div>
       <div class="sec-t">Mehr</div>
       <button class="row-btn" data-k="tpl">${ICON.grid}<span>Vorlagen</span></button>
+      ${APP.embed ? '' : `<button class="row-btn" data-k="mtf">${layIcon('mtf')}<span>4 Zeiteinheiten (30m · 1h · 4h · 1D)</span></button>`}
       <button class="row-btn" data-k="layers">${ICON.layers}<span>Ebenen ein/aus</span></button>
       <button class="row-btn" data-k="tree">${ICON.tree}<span>Objektbaum</span><b>${st.indicators.length + a.drawings.items.length || ''}</b></button>
       <button class="row-btn" data-k="focus">${ICON.focus}<span>${a.focus ? 'Fokus beenden' : 'Fokus: nur Kerzen'}</span></button>
@@ -1903,6 +1905,8 @@ export class UI {
       const k = b.dataset.k;
       close();
       if (k === 'tpl') this.openTemplateSheet();
+      // Handy: Layout „4 Zeiteinheiten“ mit dem Coin dieses Charts (ein Chart in voller Größe, oben vier Knöpfe)
+      if (k === 'mtf') { a.saveState?.(); location.href = layoutUrl('mtf', st); }
       if (k === 'layers') this.openLayers();
       if (k === 'tree') this.openObjects();
       if (k === 'focus') a.toggleFocus();

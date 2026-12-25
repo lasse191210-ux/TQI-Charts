@@ -2,11 +2,12 @@
 // TQI Charts (Rahmen) mit eigener Zeiteinheit und eigenen Indikatoren. Zelle 1 = dein normaler Chart.
 // Fadenkreuz und Symbol lassen sich zwischen den Zellen koppeln (postMessage über diese Seite); ab 1.9.12 bleibt das
 // Fadenkreuz ohne den Schalter im eigenen Chart.
-// Zeichnungen sind je Zelle getrennt; „Zeichnungen koppeln“ legt sie wieder in einen gemeinsamen Speicher je Coin.
+// Zeichnungen sind je Zelle getrennt; „Zeichnungen koppeln“ legt sie wieder in einen gemeinsamen Speicher je Coin
+// (im Layout „4 Zeiteinheiten“ ab 1.9.13 von Anfang an).
 import { ICON } from './icons.js';
 import { storage } from './util.js';
 import { ringBell } from './alarmbell.js';
-import { LAYOUTS_KEY, listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout } from './layouts.js';
+import { LAYOUTS_KEY, slotKey, listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout } from './layouts.js';
 
 export const LAYOUTS = [['2h', '2 nebeneinander', 2, 1], ['2v', '2 übereinander', 1, 2], ['3', '3 (1 groß + 2)', 2, 2], ['4', '4 (2 × 2)', 2, 2], ['mtf', '4 Zeiteinheiten: 30 Min. · 1 Std. · 4 Std. · 1 Tag – VWAP je Chart eine Stufe höher', 2, 2], ['cf', 'Coin-Orderflow: Chart mit deinen Leveln · Tape + Orderbuch · Footprint wie ATAS', 2, 2], ['of', 'Orderflow wie ATAS: Heatmap · Footprint · Orderbuch + Tape', 2, 2], ['of4', 'Chart + Orderflow: Chart · Heatmap · Footprint · Orderbuch + Tape', 2, 2]];
 /**
@@ -27,7 +28,11 @@ const cfCells = (b, m, theme, third = 'fp') => ({
  * höher (Woche · Monat · Quartal · Jahr). pin = die Vorlage bleibt beim Coin-Wechsel. Ein Coin-Wechsel gilt hier für alle vier.
  */
 export const MTF_TFS = ['30m', '1h', '4h', '1D'];
-const mtfCells = () => ({ src: MTF_TFS.map((tf, i) => `index.html?slot=${21 + i}&embed=1&tpl=mtf&pin=1&tf=${tf}`), titles: ['30 Minuten', '1 Stunde', '4 Stunden', '1 Tag'] });
+/** coin = Coin, mit dem eine Zelle startet, die noch nie offen war (sonst der des normalen Charts). */
+const mtfCells = (coin) => ({
+  src: MTF_TFS.map((tf, i) => `index.html?slot=${21 + i}&embed=1&tpl=mtf&pin=1&tf=${tf}${coin && coin.base && coin.market ? `&m=${encodeURIComponent(coin.market)}&b=${encodeURIComponent(coin.base)}` : ''}`),
+  titles: ['30 Minuten', '1 Stunde', '4 Stunden', '1 Tag'],
+});
 /** Zellen des Orderflow-Layouts (eigener Speicher je Zelle, beim ersten Öffnen mit passender Vorlage). */
 const OF_CELLS = (sym) => [
   `index.html?slot=5&embed=1&tpl=ofheat&tf=1m&m=atas-cme&b=${sym}`,
@@ -57,6 +62,41 @@ export async function openOnOtherScreen(url, name) {
   return { ok: !!w, placed: feat !== 'popup=no' };
 }
 const KEY = 'tqi-charts:multi';
+/** Adresse eines Layouts. „4 Zeiteinheiten“ nimmt den Coin des Charts mit, von dem man kommt (st = dessen Stand). */
+export const layoutUrl = (lay, st) => '?multi=' + lay + (lay === 'mtf' && st && st.base ? `&b=${encodeURIComponent(st.base)}&m=${encodeURIComponent(st.market || '')}` : '');
+const MTF_SLOTS = [21, 22, 23, 24];
+const DRAW = 'tqi-charts:draw:';
+/**
+ * Layout „4 Zeiteinheiten“: Coin einer Zelle vorgeben, bevor sie lädt (Coin des Charts, von dem man kommt, bzw. der Coin
+ * der anderen Zellen). Die Zelle hat eine feste Vorlage, ein Symbolwechsel ändert dort nur Coin und Börse – deshalb reicht
+ * es, beides in ihrem gespeicherten Stand einzutragen. Eine Zelle, die noch nie offen war, bekommt den Coin über ihre Adresse.
+ */
+function presetCoin(n, coin) {
+  const st = storage.get(slotKey(n), null);
+  if (!st || !coin || !coin.base) return;
+  const market = coin.market || st.market;
+  if (st.base !== coin.base || st.market !== market) storage.set(slotKey(n), { ...st, base: coin.base, market });
+}
+/**
+ * Layout „4 Zeiteinheiten“ mit gekoppelten Zeichnungen (ab 1.9.13 von Anfang an): was nur in einer der vier Zellen liegt,
+ * in den gemeinsamen Speicher des Coins übernehmen (nichts geht verloren) und die Zellen-Speicher leeren – so bleibt auch
+ * kein Alarm in einer alten Kopie zurück.
+ */
+function mergeCellDrawings() {
+  const keys = [];
+  try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && /^tqi-charts:draw:s2[1-4]:/.test(k)) keys.push(k); } } catch { return; }
+  for (const k of keys) {
+    const own = storage.get(k, null), sharedKey = DRAW + k.replace(/^tqi-charts:draw:s\d+:/, '');
+    if (Array.isArray(own) && own.length) {
+      const shared = storage.get(sharedKey, []);
+      const list = Array.isArray(shared) ? shared : [];
+      const have = new Set(list.map(x => x && x.id));
+      const add = own.filter(x => x && x.id && !have.has(x.id));
+      if (add.length && !storage.set(sharedKey, [...list, ...add])) continue;   // Speicher voll: Zellen-Speicher behalten
+    }
+    storage.del(k);
+  }
+}
 
 export function hostMulti(lay) {
   const L = LAYOUTS.find(x => x[0] === lay) || LAYOUTS[3];
@@ -76,7 +116,22 @@ export function hostMulti(lay) {
   // „Symbol koppeln“: im Layout „4 Zeiteinheiten“ ein eigener Schalter, anfangs an (derselbe Coin in allen vier Charts)
   const symKey = isMtf ? 'symMtf' : 'sym';
   if (isMtf && typeof cfg.symMtf !== 'boolean') cfg.symMtf = true;
+  // „Zeichnungen koppeln“: dort ab 1.9.13 ebenfalls ein eigener Schalter, anfangs an (eine Linie aus dem 1D steht in allen vier)
+  const drawKey = isMtf ? 'drawMtf' : 'draw';
+  if (isMtf && typeof cfg.drawMtf !== 'boolean') cfg.drawMtf = true;
+  // „4 Zeiteinheiten“ öffnet mit dem Coin des Charts, von dem man kommt (?multi=mtf&b=…&m=…), sonst mit dem zuletzt im
+  // Layout gewählten. Nur solange „Symbol koppeln“ an ist – sonst behält jede Zelle ihren eigenen Coin.
+  let coin = null;
+  if (isMtf) {
+    const q = new URLSearchParams(location.search), b = q.get('b'), m = q.get('m');
+    if (b) history.replaceState(null, '', location.pathname + '?multi=mtf');
+    if (cfg.symMtf) {
+      if (b && /^[A-Za-z0-9@._:/-]{1,24}$/.test(b) && (!m || /^[a-z0-9-]{1,32}$/.test(m))) cfg.mtfCoin = { base: b, market: m || '' };
+      coin = cfg.mtfCoin && cfg.mtfCoin.base ? cfg.mtfCoin : null;
+    } else delete cfg.mtfCoin;
+  }
   storage.set(KEY, cfg);
+  if (isMtf && cfg.drawMtf) mergeCellDrawings();
   const n = L[0] === '3' || L[0] === 'of' || isCf ? 3 : L[2] * L[3];
   // 1.9.6: in den Layouts „1 groß + 2“ lässt sich die Seite tauschen (großer Chart rechts, die zwei Felder links)
   const canFlip = L[0] === '3' || isCf;
@@ -90,8 +145,23 @@ export function hostMulti(lay) {
   const mainSt = storage.get('tqi-charts:v1', {}) || {};
   const cur = String(mainSt.market || '').startsWith('atas') || !mainSt.base ? { base: 'BTC', market: 'bybit-perp' } : { base: mainSt.base, market: mainSt.market || 'bybit-perp' };
   const third = cfg.cf3 === 'heat' ? 'heat' : 'fp';
-  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : isMtf ? mtfCells() : null;
-  document.body.innerHTML = `
+  // Handy oder schmales Fenster (ab 1.9.13): „4 Zeiteinheiten“ als ein Chart in voller Größe mit vier Knöpfen statt vier
+  // winziger Charts. Die anderen drei Zellen laden erst beim ersten Antippen und bleiben danach offen.
+  // (zweite Bedingung = Handy quer; ein breites, nur niedriges Fenster am PC bleibt bei den vier Charts)
+  const one = isMtf && matchMedia('(max-width: 900px), (max-height: 500px) and (max-width: 1000px)').matches;
+  const tab0 = one ? Math.max(0, Math.min(3, cfg.mtfTab | 0)) : -1;
+  if (isMtf && coin) for (const [i, s] of MTF_SLOTS.entries()) if (!one || i === tab0) presetCoin(s, coin);
+  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : isMtf ? mtfCells(coin) : null;
+  const frameHtml = (i, src) => `<iframe title="${OC ? OC.titles[i] : 'Chart ' + (i + 1)}" src="${src || (OC ? OC.src[i] : `index.html?slot=${i + 1}&embed=1`)}"></iframe>`;
+  const tabTf = (i) => ((storage.get(slotKey(MTF_SLOTS[i]), null) || {}).tf || MTF_TFS[i]);
+  document.body.innerHTML = one ? `
+    <header class="mh-bar one">
+      <a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}</a>
+      <div class="mh-tabs">${MTF_TFS.map((_, i) => `<button class="tb mh-tab ${i === tab0 ? 'on' : ''}" data-tab="${i}" title="${OC.titles[i]}">${tabTf(i)}</button>`).join('')}</div>
+      <div class="grow"></div>
+      <a class="tb" href="./" title="Zurück zu einem Chart">${ICON.close}</a>
+    </header>
+    <main class="mh-grid lay-mtf one">${MTF_TFS.map((_, i) => `<div class="mh-cell ${i === tab0 ? 'on' : ''}" data-slot="${i + 1}" data-noscale="1">${i === tab0 ? frameHtml(i) : ''}</div>`).join('')}</main>` : `
     <header class="mh-bar">
       <a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}<span>TQI <b>Charts</b></span></a>
       <span class="sep"></span>
@@ -99,32 +169,23 @@ export function hostMulti(lay) {
       ${canFlip ? `<button class="tb ${cfg.flip ? 'on' : ''}" id="mhFlip" title="Seiten tauschen: großer Chart rechts, die zwei kleinen Felder links (noch einmal klicken: wieder zurück)"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h17M18 6l4 4-4 4M23 18H6M10 14l-4 4 4 4"/></svg></button>` : ''}
       ${isCf ? `<span class="fv-seg mh-seg" title="Feld unten: Footprint wie ATAS oder Orderbuch-Heatmap (Buch der Börse, beginnt beim Öffnen)"><button data-cf3="fp" class="${third === 'fp' ? 'on' : ''}">Footprint</button><button data-cf3="heat" class="${third === 'heat' ? 'on' : ''}">Heatmap</button></span>` : ''}
       <span class="sep"></span>
-      <label class="chk" title="Aus: das Fadenkreuz bleibt in dem Chart, über dem die Maus steht. An: es bewegt sich in allen Zellen mit."><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz koppeln</span></label>
-      <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="${symKey}" ${cfg[symKey] ? 'checked' : ''}><i></i><span>Symbol koppeln</span></label>
-      <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin."><input type="checkbox" data-c="draw" ${cfg.draw ? 'checked' : ''}><i></i><span>Zeichnungen koppeln</span></label>
+      <span class="mh-kop">Koppeln:</span>
+      <label class="chk" title="Aus: das Fadenkreuz bleibt in dem Chart, über dem die Maus steht. An: es bewegt sich in allen Zellen mit."><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz<em> koppeln</em></span></label>
+      <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="${symKey}" ${cfg[symKey] ? 'checked' : ''}><i></i><span>Symbol<em> koppeln</em></span></label>
+      <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin (dieselben wie im normalen Chart)."><input type="checkbox" data-c="${drawKey}" ${cfg[drawKey] ? 'checked' : ''}><i></i><span>Zeichnungen<em> koppeln</em></span></label>
       <div class="grow"></div>
-      <span class="muted" id="mhMsg" style="font-size:12px"></span>
+      <span class="muted" id="mhMsg"></span>
       <div class="mh-lay"><button class="tb ws" id="mhLay" title="Layouts speichern und laden">${ICON.save}<span>Layouts</span></button><div class="menu mh-menu" id="mhLayMenu" hidden></div></div>
       <button class="tb ws" id="mhOpt" title="TQI Terminal (Options) auf dem anderen Bildschirm öffnen">${ICON.grid}<span>Options auf 2. Bildschirm</span></button>
-      <a class="tb" href="./">${ICON.close}<span>Ein Chart</span></a>
+      <a class="tb" id="mhOne" href="./" title="Zurück zu einem Chart">${ICON.close}<span>Ein Chart</span></a>
     </header>
-    <main class="mh-grid lay-${L[0]}${canFlip && cfg.flip ? ' flip' : ''}">${Array.from({ length: n }, (_, i) => `<div class="mh-cell" data-slot="${i + 1}" ${(isOf && i === n - 1) || (isCf && i === 1) ? 'data-noscale="1"' : ''}><iframe title="${OC ? OC.titles[i] : 'Chart ' + (i + 1)}" src="${OC ? OC.src[i] : `index.html?slot=${i + 1}&embed=1`}"></iframe></div>`).join('')}</main>`;
-  document.getElementById('mhOpt').onclick = async () => {
-    const r = await openOnOtherScreen(location.origin + '/', 'tqi-options');
-    const m = document.getElementById('mhMsg');
-    m.textContent = !r.ok ? 'Fenster blockiert – Pop-ups für diese Seite erlauben' : r.placed ? '' : 'Tipp: Fenster mit Win + Umschalt + Pfeil auf den anderen Bildschirm schieben';
-  };
-  document.querySelectorAll('[data-lay]').forEach(b => b.onclick = () => { location.search = '?multi=' + b.dataset.lay; });
-  document.querySelectorAll('[data-c]').forEach(b => b.onchange = () => {
-    cfg[b.dataset.c] = b.checked; storage.set(KEY, cfg);
-    // Zeichnungen getrennt/gekoppelt: Zellen neu laden, damit sie den passenden Speicher lesen
-    if (b.dataset.c === 'draw') for (const f of frames()) f.contentWindow?.location.reload();
-  });
+    <main class="mh-grid lay-${L[0]}${canFlip && cfg.flip ? ' flip' : ''}">${Array.from({ length: n }, (_, i) => `<div class="mh-cell" data-slot="${i + 1}" ${(isOf && i === n - 1) || (isCf && i === 1) ? 'data-noscale="1"' : ''}>${frameHtml(i)}</div>`).join('')}</main>`;
   const frames = () => [...document.querySelectorAll('.mh-cell iframe')];
   // Desktop-Ansicht auch in schmalen Zellen: Rahmen breiter rendern und verkleinern
   const fit = () => {
     for (const f of frames()) {
       const c = f.parentElement, w = c.clientWidth, h = c.clientHeight;
+      if (!w || !h) continue;   // Zelle gerade nicht zu sehen (Handy-Ansicht): Größe behalten
       const s = c.dataset.noscale ? 1 : Math.min(1, w / 900);
       f.style.width = (w / s) + 'px'; f.style.height = (h / s) + 'px';
       f.style.transform = s < 1 ? `scale(${s})` : '';
@@ -132,37 +193,94 @@ export function hostMulti(lay) {
   };
   new ResizeObserver(fit).observe(document.querySelector('.mh-grid'));
   fit();
-  document.querySelectorAll('[data-cf3]').forEach(b => b.onclick = () => { if (cfg.cf3 === b.dataset.cf3 || (!cfg.cf3 && b.dataset.cf3 === 'fp')) return; cfg.cf3 = b.dataset.cf3; storage.set(KEY, cfg); location.reload(); });
-  // gespeicherte Layouts: speichern, laden, löschen
-  const layBtn = document.getElementById('mhLay'), layMenu = document.getElementById('mhLayMenu');
-  const esc = (x) => String(x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const drawLayMenu = () => {
-    const list = listLayouts();
-    layMenu.innerHTML = `<div class="mi act" data-lsave="1">${ICON.plus}<span>Dieses Layout speichern …</span></div>${list.length ? '<div class="msep">Gespeicherte Layouts</div>' + list.map(x => `<div class="mi tpl" data-lload="${x.id}" title="Laden"><b>${esc(x.name)}</b><small>${esc(layoutInfo(x))}</small><button class="tb icon del" data-ldel="${x.id}" title="Löschen">${ICON.trash}</button></div>`).join('') : '<div class="mi muted"><span>Noch nichts gespeichert. Coins, Zeiteinheiten und Vorlagen der Zellen einstellen, dann speichern.</span></div>'}`;
-  };
-  layBtn.onclick = (e) => { e.stopPropagation(); drawLayMenu(); layMenu.hidden = !layMenu.hidden; };
-  document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.mh-lay')) layMenu.hidden = true; });
-  window.addEventListener('blur', () => { layMenu.hidden = true; });
-  layMenu.onclick = (e) => {
-    const del = e.target.closest('[data-ldel]');
-    if (del) { e.stopPropagation(); const x = listLayouts().find(y => y.id === del.dataset.ldel); if (x && confirm(`Layout „${x.name}“ löschen?`)) { deleteLayout(x.id); drawLayMenu(); } return; }
-    if (e.target.closest('[data-lsave]')) {
-      const name = prompt('Name für dieses Layout (z. B. „4 Coins“ oder „BTC Orderflow“)', '');
-      if (!name || !name.trim()) return;
-      const it = saveLayout(name, snapshotLayout(L[0], {}, cfg));
-      document.getElementById('mhMsg').textContent = it ? `Layout „${it.name}“ gespeichert` : 'Speichern nicht möglich';
-      layMenu.hidden = true; return;
-    }
-    const ld = e.target.closest('[data-lload]');
-    if (ld) { const x = listLayouts().find(y => y.id === ld.dataset.lload); if (x) { const url = loadLayout(x); if (url === location.search) location.reload(); else location.href = url; } }
-  };
-  const flipBtn = document.getElementById('mhFlip');
-  if (flipBtn) flipBtn.onclick = () => {
-    cfg.flip = !cfg.flip; storage.set(KEY, cfg);
-    flipBtn.classList.toggle('on', cfg.flip);
-    document.querySelector('.mh-grid').classList.toggle('flip', cfg.flip);
-    fit();
-  };
+  if (one) {
+    // Handy-Ansicht: Knöpfe 30m · 1h · 4h · 1D schalten zwischen den vier Charts um
+    const cells = [...document.querySelectorAll('.mh-cell')], tabs = [...document.querySelectorAll('.mh-tab')];
+    const show = (i) => {
+      cfg.mtfTab = i; storage.set(KEY, cfg);
+      cells.forEach((c, k) => c.classList.toggle('on', k === i));
+      tabs.forEach((b, k) => b.classList.toggle('on', k === i));
+      if (!cells[i].firstElementChild) {
+        // erste Öffnung in dieser Sitzung: mit dem Coin, den die anderen Charts gerade zeigen
+        if (coin) presetCoin(MTF_SLOTS[i], coin);
+        cells[i].innerHTML = frameHtml(i, mtfCells(coin).src[i]);
+      }
+      fit();
+    };
+    tabs.forEach((b, i) => b.onclick = () => show(i));
+    // andere Zeiteinheit in einem Chart gewählt: der Knopf zeigt sie
+    window.addEventListener('storage', (e) => { const i = MTF_SLOTS.findIndex(s => slotKey(s) === e.key); if (i >= 0) tabs[i].textContent = tabTf(i); });
+  } else {
+    // Leiste passt sich der Breite an (ab 1.9.13), damit nichts ineinander läuft: erst die Namen der Knöpfe rechts weg
+    // (Symbol und Tooltip bleiben), dann „koppeln“ nur noch einmal davor, dann der Schriftzug; reicht das nicht (Handy),
+    // bricht die Leiste um.
+    const bar = document.querySelector('.mh-bar'), msg = document.getElementById('mhMsg');
+    const fitBar = () => {
+      bar.classList.remove('t1', 't2', 't3', 't4', 't5');
+      for (let lv = 1; lv <= 5 && (bar.scrollWidth > bar.clientWidth + 1 || msg.scrollWidth > msg.clientWidth + 1); lv++) bar.classList.add('t' + lv);
+    };
+    new ResizeObserver(fitBar).observe(bar);
+    fitBar();
+    // Meldung zeigen; sie verschwindet nach ein paar Sekunden wieder, damit die Leiste ihre Beschriftungen zurückbekommt
+    let sayT = 0;
+    const say = (t) => { msg.textContent = t; fitBar(); clearTimeout(sayT); if (t) sayT = setTimeout(() => { msg.textContent = ''; fitBar(); }, 8000); };
+    document.getElementById('mhOpt').onclick = async () => {
+      const r = await openOnOtherScreen(location.origin + '/', 'tqi-options');
+      say(!r.ok ? 'Fenster blockiert – Pop-ups für diese Seite erlauben' : r.placed ? '' : 'Tipp: Fenster mit Win + Umschalt + Pfeil auf den anderen Bildschirm schieben');
+    };
+    document.querySelectorAll('[data-lay]').forEach(b => b.onclick = () => { location.search = '?multi=' + b.dataset.lay; });
+    document.querySelectorAll('[data-c]').forEach(b => b.onchange = () => {
+      cfg[b.dataset.c] = b.checked;
+      // „4 Zeiteinheiten“ ohne „Symbol koppeln“: jede Zelle behält ihren Coin, das Layout gibt keinen mehr vor
+      if (b.dataset.c === 'symMtf' && !b.checked) { coin = null; delete cfg.mtfCoin; }
+      storage.set(KEY, cfg);
+      // Zeichnungen getrennt/gekoppelt: Zellen neu laden, damit sie den passenden Speicher lesen
+      if (b.dataset.c === drawKey) {
+        if (isMtf && b.checked) mergeCellDrawings();
+        for (const f of frames()) f.contentWindow?.location.reload();
+      }
+    });
+    document.querySelectorAll('[data-cf3]').forEach(b => b.onclick = () => { if (cfg.cf3 === b.dataset.cf3 || (!cfg.cf3 && b.dataset.cf3 === 'fp')) return; cfg.cf3 = b.dataset.cf3; storage.set(KEY, cfg); location.reload(); });
+    // gespeicherte Layouts: speichern, laden, löschen
+    const layBtn = document.getElementById('mhLay'), layMenu = document.getElementById('mhLayMenu');
+    const esc = (x) => String(x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const drawLayMenu = () => {
+      const list = listLayouts();
+      layMenu.innerHTML = `<div class="mi act" data-lsave="1">${ICON.plus}<span>Dieses Layout speichern …</span></div>${list.length ? '<div class="msep">Gespeicherte Layouts</div>' + list.map(x => `<div class="mi tpl" data-lload="${x.id}" title="Laden"><b>${esc(x.name)}</b><small>${esc(layoutInfo(x))}</small><button class="tb icon del" data-ldel="${x.id}" title="Löschen">${ICON.trash}</button></div>`).join('') : '<div class="mi muted"><span>Noch nichts gespeichert. Coins, Zeiteinheiten und Vorlagen der Zellen einstellen, dann speichern.</span></div>'}`;
+    };
+    layBtn.onclick = (e) => { e.stopPropagation(); drawLayMenu(); layMenu.hidden = !layMenu.hidden; };
+    document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.mh-lay')) layMenu.hidden = true; });
+    window.addEventListener('blur', () => { layMenu.hidden = true; });
+    layMenu.onclick = (e) => {
+      const del = e.target.closest('[data-ldel]');
+      if (del) { e.stopPropagation(); const x = listLayouts().find(y => y.id === del.dataset.ldel); if (x && confirm(`Layout „${x.name}“ löschen?`)) { deleteLayout(x.id); drawLayMenu(); } return; }
+      if (e.target.closest('[data-lsave]')) {
+        const name = prompt('Name für dieses Layout (z. B. „4 Coins“ oder „BTC Orderflow“)', '');
+        if (!name || !name.trim()) return;
+        // Stand der offenen Zellen direkt lesen (ab 1.9.13): eine Zelle, die noch nie verändert wurde, hat noch nichts
+        // gespeichert und fehlte sonst im Layout
+        const live = {};
+        for (const f of frames()) {
+          try {
+            const s = +(new URL(f.src, location.href).searchParams.get('slot') || 0), st = f.contentWindow?.tqi?.state;
+            if (s && st && st.base) live[s] = st;
+          } catch { /* Zelle lädt noch */ }
+        }
+        const it = saveLayout(name, snapshotLayout(L[0], live, cfg));
+        say(it ? `Layout „${it.name}“ gespeichert` : 'Speichern nicht möglich');
+        layMenu.hidden = true; return;
+      }
+      const ld = e.target.closest('[data-lload]');
+      if (ld) { const x = listLayouts().find(y => y.id === ld.dataset.lload); if (x) { const url = loadLayout(x); if (url === location.search) location.reload(); else location.href = url; } }
+    };
+    const flipBtn = document.getElementById('mhFlip');
+    if (flipBtn) flipBtn.onclick = () => {
+      cfg.flip = !cfg.flip; storage.set(KEY, cfg);
+      flipBtn.classList.toggle('on', cfg.flip);
+      document.querySelector('.mh-grid').classList.toggle('flip', cfg.flip);
+      fit();
+    };
+  }
   window.addEventListener('message', (e) => {
     if (e.origin !== location.origin || !e.data || typeof e.data !== 'object') return;
     const m = e.data;
@@ -182,6 +300,8 @@ export function hostMulti(lay) {
     if (m.type === 'tqi-xhair' && !cfg.xhair) return;
     if (m.type === 'tqi-sym' && !cfg[symKey]) return;
     if (m.type !== 'tqi-xhair' && m.type !== 'tqi-sym') return;
+    // „4 Zeiteinheiten“: den gewählten Coin merken – für Zellen, die erst später laden (Handy), und fürs nächste Öffnen
+    if (isMtf && m.type === 'tqi-sym' && typeof m.base === 'string') { coin = { base: m.base, market: m.market || coin?.market || '' }; cfg.mtfCoin = coin; storage.set(KEY, cfg); }
     for (const f of frames()) if (f.contentWindow !== e.source) f.contentWindow?.postMessage(m, location.origin);
   });
 }
