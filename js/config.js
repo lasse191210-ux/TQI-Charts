@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.16', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.17', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -164,16 +164,19 @@ export const TEMPLATES = {
     // look.reset = eigene Chart-Farben des normalen Charts gelten hier nicht (die Ansicht hat ihr festes Aussehen).
     name: 'Ausführung (Delta-Kerzen · Heatmap · Tape)', theme: 'light', look: { candles: 'sw', grid: false, tape: { up: FP_GREY, dn: '#000000' }, reset: true },
     zoom: { tf: '30m', maxTf: '1h', sp: 96, spMobile: 62, ro: 1.2 },
-    desc: 'Zum Ausführen, in deinem weißen Layout: links Delta-Kerzen 30 Min. (Bid × Ask je Preisstufe, Zelle nach Delta gefärbt, starkes Delta orange umrahmt, unten Ask / Bid / Delta), daneben die Orderbuch-Heatmap mit großen Orders als Kreisen, Volumen und CVD, das Orderbuch mit Ask- und Bid-Menge und das Tape. Oben steht dein nächster Alarm mit Abstand zum Kurs. Öffnet mit dem Coin dieses Charts.',
+    desc: 'Zum Ausführen, in deinem weißen Layout: links Delta-Kerzen 30 Min. (Bid × Ask je Preisstufe, das Delta der Stufe als Balken – je größer, desto länger –, starkes Delta orange umrahmt, unten Ask / Bid / Delta), daneben die Orderbuch-Heatmap mit großen Orders als Kreisen, Volumen und CVD, das Orderbuch mit Ask- und Bid-Menge und das Tape. Oben steht dein nächster Alarm mit Abstand zum Kurs. Öffnet mit dem Coin dieses Charts.',
     // Die Einstellungen stehen hier vollständig, soweit sie das Aussehen betreffen: eigene Standardwerte aus anderen
     // Charts (z. B. eine feste Preisstufe für 1-Min.-Kerzen) sollen die Ansicht nicht verstellen.
     list: [
       { type: 'footprint', s: {
-        mode: 'bidask', fill: 'deltaSolid', row: 0, width: 94, candle: true, fontSize: 0, numSpacing: 56, hideZero: false, outline: false, deltaHi: 0,
+        // ab 1.9.17: Delta der Stufe als Balken (vorher die ganze Zelle in der Farbe des Vorzeichens)
+        mode: 'bidask', fill: 'deltaBar', barScale: 'all', row: 0, width: 94, candle: true, fontSize: 0, numSpacing: 56, hideZero: false, outline: false, deltaHi: 0,
         strong: true, strongPct: 6, strongMin: 0, strongCol: '#ff9500',
         stats: true, statsPos: 'bottom', statsOrder: 'atas', sBuy: true, sSell: true, sDelta: true, sDeltaPct: true, sDeltaChg: false, sCum: true, sVol: true,
         imbStyle: 'text', stacked: false, poc: true, pocStyle: 'box', pocCol: '#5d606b', va: false, maxTf: '1h', hours: 12,
-        posCol: FP_GREY, negCol: '#000000', askCol: FP_GREY, bidCol: '#000000', txtOwn: true, txtCol: '#ffffff', imbBuyCol: '#ffffff', imbSellCol: '#ffffff',
+        // Zahlen: neben dem Balken die Schriftfarbe des Charts, auf dem Balken dunkel (grau) bzw. weiß (schwarz);
+        // Imbalances fett in der Schriftfarbe
+        posCol: FP_GREY, negCol: '#000000', askCol: FP_GREY, bidCol: '#000000', txtOwn: false, txtCol: '#ffffff', imbBuyCol: '#131722', imbSellCol: '#131722',
       } },
     ],
   },
@@ -255,7 +258,7 @@ export const DEFAULT_STATE = {
   tpo: { block: '30m', rowSize: 0, display: 'auto', colors: 'mono', vaPct: 68, ibMin: 60, poc: true, va: true, vaFill: true, ib: true, openClose: true, singles: true, vp: true, vpWidth: 0.3, nakedPoc: true, extendVa: false },
   theme: 'light', candles: 'auto', tz: 'local', sessionOffsetMin: 0,
   session: { mode: 'utc', start: '02:00', end: '22:00', tz: 'Europe/Berlin' }, vaStep: 2,
-  template: 'bild', indicators: null, tplState: {}, userTpls: [], tpoEdits: {}, colorsV: 0, tplV: 0, btV: 0, paintV: 0, hvbV: 0, vwapV: 0, levelsV: 0, tvwapV: 0, rvwapV: 0, bandsV: 0, indPatchT: 0, favLowCorr: 0, drawDefaults: {}, drawTpls: {},
+  template: 'bild', indicators: null, tplState: {}, userTpls: [], tpoEdits: {}, colorsV: 0, tplV: 0, btV: 0, exV: 0, paintV: 0, hvbV: 0, vwapV: 0, levelsV: 0, tvwapV: 0, rvwapV: 0, bandsV: 0, indPatchT: 0, favLowCorr: 0, drawDefaults: {}, drawTpls: {},
   // Indikatoren überall gleich (ab 1.9.6, Standard): die Liste einer Vorlage gilt für jedes Symbol, jede Zelle und jedes Fenster.
   // symMem an = alte Art: eigener Satz je Symbol (Vorlagen-Menü). sharedT = Stand der gemeinsamen Listen, kindTpl = Vorlage je Art (Coin / NQ).
   symMem: false, perSym: {}, shareV: 0, sharedT: {}, kindTpl: {}, symModeT: 0,

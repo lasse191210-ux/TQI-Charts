@@ -59,6 +59,20 @@ function paneSig(v, upto) {
 const IND_PATCH = 'tqi-charts:ind-patch';
 /** Gemeinsame Indikator-Listen je Vorlage: dieselbe Vorlage zeigt überall dieselben Indikatoren (Symbol, Zelle, Fenster). */
 const TPL_SHARED = 'tqi-charts:tpl-shared';
+/**
+ * 1.9.17: Footprint der Vorlage „Ausführung“ von „ganze Zelle in der Farbe des Vorzeichens“ auf „Delta als Balken“ –
+ * nur wer die bisherige Vorgabe noch hat (eine eigene Wahl bleibt). Die Zahlen waren dort weiß (für die vollfarbigen
+ * Zellen) und wären neben dem Balken auf Weiß nicht zu sehen: eigene weiße Schrift aus, Imbalances in der Schriftfarbe.
+ * true = geändert.
+ */
+function exBars(ind) {
+  if (!ind || ind.type !== 'footprint' || !ind.s || ind.s.fill !== 'deltaSolid' || ind.s.mode !== 'bidask') return false;
+  const white = (c) => String(c || '').toLowerCase() === '#ffffff';
+  ind.s.fill = 'deltaBar';
+  if (ind.s.txtOwn && white(ind.s.txtCol)) ind.s.txtOwn = false;
+  for (const k of ['imbBuyCol', 'imbSellCol']) if (white(ind.s[k])) ind.s[k] = '#131722';
+  return true;
+}
 /** Schalter „Eigene Indikatoren je Symbol“ für alle Fenster und Zellen: { v: an/aus, t: Zeit }. */
 const SYM_MODE = 'tqi-charts:sym-mode';
 
@@ -200,7 +214,7 @@ export class App {
   /** Alte gespeicherte Stände anpassen (neue Farben, Session, Vorlagen). */
   migrate(saved) {
     const st = this.state;
-    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 2; st.rvwapV = 1; st.bandsV = 1; st.shareV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
+    if (!saved) { st.colorsV = 2; st.tplV = 2; st.btV = 3; st.exV = 1; st.paintV = 1; st.hvbV = 1; st.vwapV = 1; st.levelsV = 1; st.tvwapV = 2; st.rvwapV = 1; st.bandsV = 1; st.shareV = 1; st.favLowCorr = LOW_CORR_STEPS.at(-1)[0]; st.favLowCorrAtas = 1; return; }
     // 1.9.6: Indikatoren überall gleich – „Eigene Indikatoren je Symbol“ einmal aus (die Sätze je Symbol bleiben gespeichert)
     if ((saved.shareV || 0) < 1) { st.symMem = false; st.shareV = 1; }
     if ((saved.tplV || 0) < 2) {
@@ -245,6 +259,12 @@ export class App {
         delete ind.s.opacity; delete ind.s.border;
       }
       st.btV = 3;
+    }
+    if ((saved.exV || 0) < 1) {
+      // 1.9.17: Delta-Kerzen der Ansicht „Ausführung“ zeigen das Delta der Preisstufe als Balken
+      if (st.template === 'ex') for (const ind of st.indicators || []) exBars(ind);
+      for (const ind of st.tplState?.ex || []) exBars(ind);
+      st.exV = 1;
     }
     if ((saved.levelsV || 0) < 1) {
       // 1.9.1: Composites mit Vormonat; VWAP-Level nur noch große Zeiträume (Monat, Quartal, Jahr – keine Woche) – auch in den Sätzen je Symbol
@@ -1627,18 +1647,30 @@ export class App {
     // danach dieser Chart – so kommen alle Fenster und Zellen zum selben Stand, egal welcher zuerst startet
     const main = APP.key !== 'tqi-charts:v1' ? U.storage.get('tqi-charts:v1', null) : null;
     const ok = (l) => Array.isArray(l) && l.length;
-    const seeds = [];
-    if (main) { if (main.template && ok(main.indicators)) seeds.push([main.template, main.indicators]); for (const [k, l] of Object.entries(main.tplState || {})) if (ok(l)) seeds.push([k, l]); }
-    seeds.push([K, st.indicators]);
-    for (const [k, l] of Object.entries(st.tplState || {})) if (ok(l)) seeds.push([k, l]);
+    // dritter Eintrag: Liste ist schon auf dem Stand von 1.9.17 (Delta als Balken umgestellt bzw. danach selbst gewählt) –
+    // der eigene Stand ist es immer (migrate lief), der des Haupt-Charts nur, wenn er schon so gespeichert wurde
+    const seeds = [], mainDone = (main?.exV || 0) >= 1;
+    if (main) { if (main.template && ok(main.indicators)) seeds.push([main.template, main.indicators, mainDone]); for (const [k, l] of Object.entries(main.tplState || {})) if (ok(l)) seeds.push([k, l, mainDone]); }
+    seeds.push([K, st.indicators, true]);
+    for (const [k, l] of Object.entries(st.tplState || {})) if (ok(l)) seeds.push([k, l, true]);
+    const exDone = (k, done) => (k === 'ex' && done ? { v: 1 } : {});
     let wrote = false;
-    for (const [k, l] of seeds) {
+    for (const [k, l, done] of seeds) {
       if (sh[k] && Array.isArray(sh[k].list)) continue;
-      sh[k] = { t: 1, list: U.deepClone(l), src: this._instId }; wrote = true;
+      sh[k] = { ...exDone(k, done), t: 1, list: U.deepClone(l), src: this._instId }; wrote = true;
     }
     if ((st.sharedT[K] || 0) > (sh[K]?.t || 0)) {
       // dieser Stand ist neuer als der gemeinsame (z. B. nach „Sync PC ↔ Handy“): er wird der gemeinsame
-      sh[K] = { t: st.sharedT[K], list: U.deepClone(st.indicators), src: this._instId }; wrote = true;
+      sh[K] = { ...exDone(K, true), t: st.sharedT[K], list: U.deepClone(st.indicators), src: this._instId }; wrote = true;
+    }
+    // 1.9.17: auch eine gemeinsame Liste der „Ausführung“ aus 1.9.15/1.9.16 einmal auf „Delta als Balken“ (v merkt:
+    // erledigt – wer danach wieder die volle Farbe wählt, behält sie)
+    if (sh.ex && Array.isArray(sh.ex.list) && !(sh.ex.v >= 1)) {
+      let ch = false;
+      for (const ind of sh.ex.list) ch = exBars(ind) || ch;
+      sh.ex.v = 1;
+      if (ch) { sh.ex.t = Math.max(Date.now(), (sh.ex.t || 0) + 1); sh.ex.src = this._instId; }
+      wrote = true;
     }
     if (wrote) U.storage.set(TPL_SHARED, sh);
     return this._pullShared(false);
@@ -1683,7 +1715,7 @@ export class App {
     const list = U.deepClone(st.indicators);
     if (sh[K] && JSON.stringify(sh[K].list) === JSON.stringify(list)) return;
     const t = Math.max(Date.now(), (sh[K]?.t || 0) + 1);
-    sh[K] = { t, list, src: this._instId };
+    sh[K] = { ...(K === 'ex' ? { v: 1 } : {}), t, list, src: this._instId };
     if (!U.storage.set(TPL_SHARED, sh)) return;
     (st.sharedT ||= {})[K] = t;
     this._save();

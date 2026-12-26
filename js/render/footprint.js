@@ -2,6 +2,8 @@
 // Orders, POC und Value Area der Kerze, Imbalances (diagonal: Ask gegen Bid eine Stufe tiefer), Delta je Stufe
 // und eine Statistik-Tabelle (Delta, Volumen, Delta %, Cum Delta …) unter der Kerze oder unten im Chart wie ATAS.
 // Ab 1.9.15 lässt sich starkes Delta markieren (Rahmen um die Preisstufe und um das Delta der Kerze in der Tabelle).
+// Ab 1.9.17 gibt es das Delta der Preisstufe als Balken (Füllung „deltaBar“, wie ATAS „Bid x Ask Delta Profile“): der
+// Balken geht vom linken Rand zur Seite, je größer das Delta, desto länger; die Zahlen stehen darüber.
 // Alles über die Einstellungen des Indikators „Footprint“ einstellbar.
 
 const fmtV = (x, dec) => {
@@ -81,6 +83,17 @@ export function drawFootprint(ctx, fp, g) {
       if (x) { x[0] += c[0]; x[1] += c[1]; } else agg.set(k, [c[0], c[1]]);
     }
     aggs.set(b, agg);
+  }
+  // Delta als Balken (ab 1.9.17): Länge = Betrag des Deltas der Preisstufe. Maßstab über alle sichtbaren Kerzen – so sind
+  // die Balken von Kerze zu Kerze vergleichbar; als „voll“ gilt das stärkste Fünfzigstel, damit ein einzelner Ausreißer die
+  // anderen nicht zusammendrückt – oder je Kerze (barScale: 'bar': die stärkste Stufe jeder Kerze füllt die Breite).
+  const barFill = fill === 'deltaBar';
+  let barAll = 0;
+  if (barFill && o.barScale !== 'bar') {
+    const ds = [];
+    for (const agg of aggs.values()) for (const c of agg.values()) { const d = Math.abs(c[1] - c[0]); if (d > 0) ds.push(d); }
+    ds.sort((x, y) => x - y);
+    if (ds.length) barAll = ds.length >= 40 ? ds[Math.min(ds.length - 1, Math.floor(ds.length * 0.98))] : ds[ds.length - 1];
   }
   // Starkes Delta markieren (ab 1.9.15, wie die kräftigen Zellen in ATAS): Preisstufen mit besonders großem Delta bekommen
   // einen Rahmen in der Markier-Farbe, in der Tabelle unten ebenso das Delta von Kerzen mit besonders großem Delta.
@@ -188,8 +201,18 @@ export function drawFootprint(ctx, fp, g) {
       if (yt == null || yb == null) continue;
       const h = yb - yt, ch = Math.max(1, h - g.vr), cy = yt + 0.5 * g.vr;
       const v = c[0] + c[1], d = c[1] - c[0];
+      let barLen = 0;   // Füllung „Delta als Balken“: Länge des Balkens dieser Stufe (die Zahlen wechseln darüber die Farbe)
       // Zelle einfärben
-      if (fill === 'profile' || fill === 'volumeBar') {
+      if (barFill) {
+        ctx.fillStyle = g.dark ? 'rgba(209,212,220,.04)' : 'rgba(19,23,34,.04)';
+        ctx.fillRect(cellL, cy, cellW, ch);
+        const scale = barAll > 0 ? barAll : maxD;
+        if (scale > 0 && d !== 0) {
+          barLen = Math.max(2 * g.hr, Math.min(1, Math.abs(d) / scale) * cellW);
+          ctx.fillStyle = d > 0 ? posCol : negCol;
+          ctx.fillRect(cellL, cy, barLen, ch);
+        }
+      } else if (fill === 'profile' || fill === 'volumeBar') {
         // wie ATAS-Cluster: Balken = Volumen der Stufe, Farbe nach Überhang (Kauf / Verkauf)
         const a = maxV > 0 ? v / maxV : 0, dom = v > 0 ? d / v : 0;
         ctx.fillStyle = g.dark ? 'rgba(209,212,220,.035)' : 'rgba(19,23,34,.03)';
@@ -252,47 +275,59 @@ export function drawFootprint(ctx, fp, g) {
       }
       const ym = (yt + yb) / 2;
       const hiD = (deltaHi > 0 && Math.abs(d) >= deltaHi) || strong;
-      // vollfarbige Zelle: eigene Textfarbe, sonst hell auf dunkel / dunkel auf hell – nie in der Zellfarbe
+      // vollfarbige Zelle: eigene Textfarbe, sonst hell auf dunkel / dunkel auf hell – nie in der Zellfarbe.
+      // Delta als Balken: neben dem Balken die normale Schriftfarbe, auf dem Balken eine, die sich von seiner Farbe abhebt
+      // (dunkel auf hellen, weiß auf dunklen Balken) – dafür werden die Zahlen ein zweites Mal gezeichnet, auf den Balken
+      // beschnitten.
       const solid = fill === 'deltaSolid';
       const cellTxt = solid ? (v > 0 ? (o.txtOwn && o.txtCol ? o.txtCol : onColor(d >= 0 ? posCol : negCol)) : txtBase) : txt;
-      if (mode === 'delta' || mode === 'deltaProfile') {
-        if (hideZero && d === 0) continue;
-        ctx.font = `${hiD ? 800 : 600} ${px(fsz)}px ${FONT}`;
-        ctx.fillStyle = solid ? cellTxt : hiD ? (d >= 0 ? posCol : negCol) : txt;
-        if (mode === 'deltaProfile') {
-          // Zahl auf der freien Seite neben dem Balken
-          ctx.textAlign = d >= 0 ? 'right' : 'left';
-          ctx.fillText(fmtS(d, dd), cellL + cellW / 2 + (d >= 0 ? -3 : 3) * g.hr, ym);
-        } else { ctx.textAlign = 'center'; ctx.fillText(fmtS(d, dd), cellL + cellW / 2, ym); }
-      } else if (mode === 'volume') {
-        if (hideZero && v === 0) continue;
-        ctx.font = `${px(fsz)}px ${FONT}`;
-        ctx.textAlign = 'center'; ctx.fillStyle = cellTxt;
-        ctx.fillText(fmtV(v, dd), cellL + cellW / 2, ym);
-      } else {
-        // Bid × Ask (optional mit Delta rechts)
-        const wD = wDel;
-        const mid = cellL + (cellW - wD) / 2;
-        const boldB = bidImb.has(k) && imbStyle !== 'cell', boldA = askImb.has(k) && imbStyle !== 'cell';
-        ctx.textAlign = 'right';
-        ctx.font = `${boldB || strong ? 700 : 400} ${px(fsz)}px ${FONT}`;
-        ctx.fillStyle = boldB ? imbSell : cellTxt;
-        if (!(hideZero && c[0] === 0)) ctx.fillText(fmtV(c[0], dd), mid - 4 * g.hr, ym);
-        ctx.textAlign = 'left';
-        ctx.font = `${boldA || strong ? 700 : 400} ${px(fsz)}px ${FONT}`;
-        ctx.fillStyle = boldA ? imbBuy : cellTxt;
-        if (!(hideZero && c[1] === 0)) ctx.fillText(fmtV(c[1], dd), mid + 4 * g.hr, ym);
-        if (fill !== 'profile') {
-          ctx.fillStyle = muted; ctx.textAlign = 'center';
-          ctx.font = `${px(fsz * 0.85)}px ${FONT}`;
-          ctx.fillText('×', mid, ym);
-        }
-        if (wD > 0 && !(hideZero && d === 0)) {
-          ctx.textAlign = 'right';
+      const nums = (over) => {
+        if (mode === 'delta' || mode === 'deltaProfile') {
+          if (hideZero && d === 0) return;
           ctx.font = `${hiD ? 800 : 600} ${px(fsz)}px ${FONT}`;
-          ctx.fillStyle = solid ? cellTxt : d >= 0 ? posCol : negCol;
-          ctx.fillText(fmtS(d, dd), xr - 4 * g.hr, ym);
+          ctx.fillStyle = over || (solid ? cellTxt : hiD ? (d >= 0 ? posCol : negCol) : cellTxt);
+          if (mode === 'deltaProfile') {
+            // Zahl auf der freien Seite neben dem Balken
+            ctx.textAlign = d >= 0 ? 'right' : 'left';
+            ctx.fillText(fmtS(d, dd), cellL + cellW / 2 + (d >= 0 ? -3 : 3) * g.hr, ym);
+          } else { ctx.textAlign = 'center'; ctx.fillText(fmtS(d, dd), cellL + cellW / 2, ym); }
+        } else if (mode === 'volume') {
+          if (hideZero && v === 0) return;
+          ctx.font = `${px(fsz)}px ${FONT}`;
+          ctx.textAlign = 'center'; ctx.fillStyle = over || cellTxt;
+          ctx.fillText(fmtV(v, dd), cellL + cellW / 2, ym);
+        } else {
+          // Bid × Ask (optional mit Delta rechts)
+          const wD = wDel;
+          const mid = cellL + (cellW - wD) / 2;
+          const boldB = bidImb.has(k) && imbStyle !== 'cell', boldA = askImb.has(k) && imbStyle !== 'cell';
+          ctx.textAlign = 'right';
+          ctx.font = `${boldB || strong ? 700 : 400} ${px(fsz)}px ${FONT}`;
+          ctx.fillStyle = over || (boldB ? imbSell : cellTxt);
+          if (!(hideZero && c[0] === 0)) ctx.fillText(fmtV(c[0], dd), mid - 4 * g.hr, ym);
+          ctx.textAlign = 'left';
+          ctx.font = `${boldA || strong ? 700 : 400} ${px(fsz)}px ${FONT}`;
+          ctx.fillStyle = over || (boldA ? imbBuy : cellTxt);
+          if (!(hideZero && c[1] === 0)) ctx.fillText(fmtV(c[1], dd), mid + 4 * g.hr, ym);
+          if (fill !== 'profile') {
+            ctx.fillStyle = over || muted; ctx.textAlign = 'center';
+            ctx.font = `${px(fsz * 0.85)}px ${FONT}`;
+            ctx.fillText('×', mid, ym);
+          }
+          if (wD > 0 && !(hideZero && d === 0)) {
+            ctx.textAlign = 'right';
+            ctx.font = `${hiD ? 800 : 600} ${px(fsz)}px ${FONT}`;
+            ctx.fillStyle = over || (solid ? cellTxt : d >= 0 ? posCol : negCol);
+            ctx.fillText(fmtS(d, dd), xr - 4 * g.hr, ym);
+          }
         }
+      };
+      nums(null);
+      if (barLen > 0) {
+        ctx.save();
+        ctx.beginPath(); ctx.rect(cellL, cy, barLen, ch); ctx.clip();
+        nums(onColor(d > 0 ? posCol : negCol));
+        ctx.restore();
       }
     }
     // gestapelte Imbalances (≥ N übereinander) als Balken am Rand

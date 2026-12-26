@@ -176,7 +176,7 @@ def main():
         need(all(x['widgets'] == 'none' and 'ex-cell' in x['cls'] and x['key'] == 'tqi-charts:draw:ETH' for x in (a, b)) and 'ex-heat' in b['cls'] and 'ob-on' in b['cls'], 'Zellen: Symbol-Leiste, Klassen oder Speicher der Einzeichnungen falsch: ' + str([a['cls'], b['cls'], a['widgets'], a['key']]))
         need(p.evaluate("JSON.parse(localStorage.getItem('tqi-charts:v1')).theme") == 'dark', 'Der normale Chart hat sein Design verloren')
         fp = A.evaluate("(() => { const s = tqi.state.indicators[0].s; return [s.mode, s.fill, s.statsPos, s.statsOrder, s.sBuy, s.sSell, s.sCum, s.strong, s.posCol, s.negCol]; })()")
-        need(fp == ['bidask', 'deltaSolid', 'bottom', 'atas', True, True, True, True, '#a3a6af', '#000000'], 'Footprint der Delta-Kerzen falsch eingestellt: ' + str(fp))
+        need(fp == ['bidask', 'deltaBar', 'bottom', 'atas', True, True, True, True, '#a3a6af', '#000000'], 'Footprint der Delta-Kerzen falsch eingestellt: ' + str(fp))
         hs = B.evaluate("(() => { const s = tqi.state.indicators[0].s; return [s.palette, s.dark, s.dom, s.col, s.bubbles]; })()")
         need(hs == ['weissgrau', False, False, True, False], 'Heatmap der Ansicht falsch eingestellt: ' + str(hs))
         need(hst['on'] == 'ex' and hst['title'] == 'TQI Charts · Ausführung' and hst['coin'] == 'Ausführung ETH ETHUSDT.P Binance Perp' and hst['chip'] == 'Kein Alarm für ETH' and 'none' in hst['chipCls'] and hst['url'] == '?multi=ex', 'Leiste der Ansicht falsch: ' + str(hst))
