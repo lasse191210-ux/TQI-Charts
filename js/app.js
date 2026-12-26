@@ -1229,7 +1229,8 @@ export class App {
       const p = o.ln ? lineAt(o.ln, Date.now()) : o.p;
       if (!(p > 0)) continue;
       const m = /:draw:s(\d+):/.exec(o.keys[0] || '');
-      const src = m ? (NAME[m[1]] || (+m[1] >= 10 && +m[1] <= 20 ? 'Fenster' : 'Layout')) : '';
+      // (neben den „4 Charts“ sind die Alarme des normalen Charts die „fremden“ – dort steht dann „Chart“ dabei)
+      const src = m ? (NAME[m[1]] || (+m[1] >= 10 && +m[1] <= 20 ? 'Fenster' : 'Layout')) : (APP.exIn ? 'Chart' : '');
       scene.level({ p, from, color: '#131722', dash: 'dashed', label: `Alarm ${this.fmt(p)}${src ? ' · ' + src : ''}`, lc: '#131722' });
       scene.axisLabel(p, null, '#131722', '#ffffff');
     }

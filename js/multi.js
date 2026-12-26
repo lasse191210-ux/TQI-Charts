@@ -8,6 +8,8 @@
 // Ab 1.9.15: Ansicht „Ausführung“ (Delta-Kerzen 30 Min. · Heatmap · Orderbuch · Tape, oben der nächste Alarm), die Felder
 // lassen sich an den Trennern in der Größe ziehen, und das Layout lässt sich speichern wie bei TradingView (Speichern
 // überschreibt das offene Layout, Speichern unter, Umbenennen, auf Wunsch von allein).
+// Ab 1.9.16: die „Ausführung“ gibt es auch in den „4 Charts“ – als Spalte rechts neben den vier Charts (Schalter in der
+// Leiste), am Handy als Knopf neben 30m · 1h · 4h · 1D.
 import { ICON, coinBadge } from './icons.js';
 import { storage, fmtPrice, nf, escapeHtml as esc } from './util.js';
 import { ringBell } from './alarmbell.js';
@@ -44,9 +46,11 @@ const mtfCells = (coin) => ({
 /**
  * Ausführung (ab 1.9.15): links Delta-Kerzen 30 Min. (Speicher 27, Vorlage „ex“), rechts die Heatmap mit Orderbuch-Spalte
  * und Tape (Speicher 28, Vorlage „exheat“). Beide Zellen zeigen denselben Coin und die Einzeichnungen des normalen Charts.
+ * host = 'mtf' (ab 1.9.16): dieselben zwei Zellen als Spalte neben den „4 Charts“ – dort zeigen sie die Einzeichnungen
+ * dieser Ansicht (in=mtf in der Adresse sagt es der Zelle).
  */
-const exCells = (coin) => {
-  const q = coin && coin.base && coin.market ? `&m=${encodeURIComponent(coin.market)}&b=${encodeURIComponent(coin.base)}` : '';
+const exCells = (coin, host) => {
+  const q = (coin && coin.base && coin.market ? `&m=${encodeURIComponent(coin.market)}&b=${encodeURIComponent(coin.base)}` : '') + (host ? '&in=' + host : '');
   return {
     src: [`index.html?slot=${EX_SLOTS.fp}&embed=1&tpl=ex&pin=1&tf=30m${q}`, `index.html?slot=${EX_SLOTS.heat}&embed=1&tpl=exheat&pin=1&tf=1m${q}`],
     titles: ['Delta-Kerzen', 'Heatmap, Orderbuch und Tape'],
@@ -54,6 +58,17 @@ const exCells = (coin) => {
 };
 /** Coin für die Ansicht „Ausführung“: nur Börsen mit eigenen Daten (nicht NQ über ATAS). */
 const exCoinOk = (c) => !!(c && c.base && /^[A-Za-z0-9@._:/-]{1,24}$/.test(c.base) && MARKETS[c.market] && !MARKETS[c.market].local);
+/**
+ * Coin, den die Ausführung für den Coin c der „4 Charts“ zeigen kann – oder null (NQ über ATAS: dafür gibt es keine
+ * Börsen-Daten). Nennt c keine Börse, gilt die des normalen Charts (main), sonst Binance Perp.
+ */
+export const exCoinFor = (c, main) => {
+  if (!c || !c.base) return null;
+  // (ATAS-Märkte am Namen erkennen: auf der öffentlichen Seite stehen sie gar nicht in der Liste der Börsen)
+  if (c.market && (String(c.market).startsWith('atas') || (MARKETS[c.market] && MARKETS[c.market].local))) return null;
+  const x = { base: c.base, market: c.market && MARKETS[c.market] ? c.market : (exCoinOk(main) ? main.market : 'binance-perp') };
+  return exCoinOk(x) ? x : null;
+};
 const TF_TXT = { '1m': '1 Min.', '3m': '3 Min.', '5m': '5 Min.', '15m': '15 Min.', '30m': '30 Min.', '1h': '1 Std.', '2h': '2 Std.', '4h': '4 Std.', '6h': '6 Std.', '12h': '12 Std.', '1D': '1 Tag', '1W': '1 Woche', '1M': '1 Monat' };
 /** Zellen des Orderflow-Layouts (eigener Speicher je Zelle, beim ersten Öffnen mit passender Vorlage). */
 const OF_CELLS = (sym) => [
@@ -133,8 +148,16 @@ function mergeCellDrawings(store = MTF_STORE) {
   }
 }
 
-/** Feld-Größen: c = Anteil der ersten Spalte (bei „1 groß + 2“ die des großen Charts), r = Anteil der oberen Zeile. */
+/**
+ * Feld-Größen: c = Anteil der ersten Spalte (bei „1 groß + 2“ die des großen Charts), r = Anteil der oberen Zeile.
+ * „4 Charts“ mit Ausführung (ab 1.9.16): x = Anteil der Ausführungs-Spalte an der ganzen Breite (c teilt dann nur den Rest
+ * unter den Charts auf), xr = Anteil der Delta-Kerzen an der Höhe dieser Spalte.
+ */
 const clampF = (x) => Math.max(0.15, Math.min(0.85, x));
+// (Vorgabe 30 %: bei Full HD werden die vier Charts und die zwei Zellen der Ausführung dann etwa gleich stark verkleinert)
+const X_DEF = 0.3, clampX = (x) => Math.max(0.2, Math.min(0.7, x));
+/** Ab dieser Fensterbreite ist die Ausführung neben den „4 Charts“ beim ersten Öffnen an (darunter wird alles zu klein). */
+const EX_WIDE = 1800;
 const el = (html) => { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; };
 
 export function hostMulti(lay) {
@@ -153,6 +176,19 @@ export function hostMulti(lay) {
   const isCf = L[0] === 'cf';
   const isMtf = L[0] === 'mtf';
   const isEx = L[0] === 'ex';
+  // Handy oder schmales Fenster (ab 1.9.13): „4 Zeiteinheiten“ als ein Chart in voller Größe mit vier Knöpfen statt vier
+  // winziger Charts. Die anderen drei Zellen laden erst beim ersten Antippen und bleiben danach offen.
+  // (zweite Bedingung = Handy quer; ein breites, nur niedriges Fenster am PC bleibt bei den vier Charts)
+  // „Ausführung“ (ab 1.9.15): dort drei Knöpfe – Delta-Kerzen · Heatmap · Tape. Beide Zellen laden gleich, damit die
+  // Heatmap sofort mitschreibt und die Historie der Delta-Kerzen schon lädt.
+  const one = (isMtf && matchMedia('(max-width: 900px), (max-height: 500px) and (max-width: 1000px)').matches)
+    || (isEx && matchMedia('(max-width: 1100px), (max-height: 500px) and (max-width: 1200px)').matches);
+  // Ausführung in den „4 Charts“ (ab 1.9.16): rechts neben den vier Charts eine Spalte mit den beiden Zellen der Ansicht
+  // „Ausführung“ – oben die Delta-Kerzen, unten Heatmap · Orderbuch · Tape. Gleicher Coin, Einzeichnungen der „4 Charts“.
+  // Schalter in der Leiste; beim ersten Öffnen an, wenn das Fenster breit genug ist (Full HD und mehr). Am Handy gibt es
+  // stattdessen einen Knopf neben 30m · 1h · 4h · 1D – dort laden die beiden Zellen erst beim ersten Antippen.
+  if (isMtf && !one && typeof cfg.mtfEx !== 'boolean') cfg.mtfEx = window.innerWidth >= EX_WIDE;
+  const withEx = isMtf && !one && cfg.mtfEx === true;
   // „Symbol koppeln“: im Layout „4 Zeiteinheiten“ ein eigener Schalter, anfangs an (derselbe Coin in allen vier Charts)
   const symKey = isMtf ? 'symMtf' : 'sym';
   if (isMtf && typeof cfg.symMtf !== 'boolean') cfg.symMtf = true;
@@ -177,7 +213,7 @@ export function hostMulti(lay) {
     const q = new URLSearchParams(location.search), b = q.get('b'), m = q.get('m');
     if (b) history.replaceState(null, '', location.pathname + '?multi=ex');
     const main = { base: mainSt.base, market: mainSt.market };
-    const local = !!(m && MARKETS[m] && MARKETS[m].local);
+    const local = !!(m && (m.startsWith('atas') || (MARKETS[m] && MARKETS[m].local)));
     const want = b && !local ? { base: b, market: m && MARKETS[m] ? m : (exCoinOk(main) ? main.market : 'binance-perp') } : null;
     const c = exCoinOk(want) ? want : exCoinOk(cfg.exCoin) ? cfg.exCoin : exCoinOk(main) ? main : { base: 'BTC', market: 'binance-perp' };
     coin = cfg.exCoin = { base: c.base, market: c.market };
@@ -201,36 +237,49 @@ export function hostMulti(lay) {
   // Coin-Orderflow: Coin des Haupt-Charts (steht der auf NQ über ATAS, starten die Coin-Felder mit BTC auf Bybit Perp)
   const cur = String(mainSt.market || '').startsWith('atas') || !mainSt.base ? { base: 'BTC', market: 'bybit-perp' } : { base: mainSt.base, market: mainSt.market || 'bybit-perp' };
   const third = cfg.cf3 === 'heat' ? 'heat' : 'fp';
-  // Handy oder schmales Fenster (ab 1.9.13): „4 Zeiteinheiten“ als ein Chart in voller Größe mit vier Knöpfen statt vier
-  // winziger Charts. Die anderen drei Zellen laden erst beim ersten Antippen und bleiben danach offen.
-  // (zweite Bedingung = Handy quer; ein breites, nur niedriges Fenster am PC bleibt bei den vier Charts)
-  // „Ausführung“ (ab 1.9.15): dort drei Knöpfe – Delta-Kerzen · Heatmap · Tape. Beide Zellen laden gleich, damit die
-  // Heatmap sofort mitschreibt und die Historie der Delta-Kerzen schon lädt.
-  const one = (isMtf && matchMedia('(max-width: 900px), (max-height: 500px) and (max-width: 1000px)').matches)
-    || (isEx && matchMedia('(max-width: 1100px), (max-height: 500px) and (max-width: 1200px)').matches);
-  const tab0 = !one ? -1 : isEx ? Math.max(0, Math.min(2, cfg.exTab | 0)) : Math.max(0, Math.min(3, cfg.mtfTab | 0));
+  // Handy-Ansicht der „4 Charts“: Knöpfe 0 … 3 = die vier Charts, ab 1.9.16 dazu 4 … 6 = Delta · Heatmap · Tape (Ausführung)
+  const tab0 = !one ? -1 : isEx ? Math.max(0, Math.min(2, cfg.exTab | 0)) : Math.max(0, Math.min(6, cfg.mtfTab | 0));
   if (isMtf && coin) for (const [i, s] of MTF_SLOTS.entries()) if (!one || i === tab0) presetCoin(s, coin);
-  if (isEx) for (const s of [EX_SLOTS.fp, EX_SLOTS.heat]) presetCoin(s, coin);
+  // Coin der beiden Ausführungs-Zellen. In der Ansicht „Ausführung“ der dort gewählte; in den „4 Charts“ der Coin der vier
+  // Charts – gibt es dafür keine Börsen-Daten (NQ über ATAS) oder ist „Symbol koppeln“ aus, der zuletzt dort gezeigte.
+  const mainC = { base: mainSt.base, market: mainSt.market };
+  const exPick = (c) => exCoinFor(c, mainC);
+  let xCoin = isEx ? coin : null;
+  if (isMtf) {
+    xCoin = (cfg.symMtf ? exPick(coin) || exPick(storage.get(slotKey(MTF_SLOTS[0]), null)) : null)
+      || (exCoinOk(cfg.exCoin) ? { base: cfg.exCoin.base, market: cfg.exCoin.market } : null) || exPick(mainC) || { base: 'BTC', market: 'binance-perp' };
+  }
+  if (withEx) { cfg.exCoin = { base: xCoin.base, market: xCoin.market }; storage.set(KEY, cfg); }
+  if (isEx || withEx) for (const s of [EX_SLOTS.fp, EX_SLOTS.heat]) presetCoin(s, xCoin);
   const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : isMtf ? mtfCells(coin) : isEx ? exCells(coin) : null;
   const frameHtml = (i, src) => `<iframe title="${OC ? OC.titles[i] : 'Chart ' + (i + 1)}" src="${src || (OC ? OC.src[i] : `index.html?slot=${i + 1}&embed=1`)}"></iframe>`;
   const tabTf = (i) => ((storage.get(slotKey(MTF_SLOTS[i]), null) || {}).tf || MTF_TFS[i]);
   const exTf = () => TF_TXT[(storage.get(slotKey(EX_SLOTS.fp), null) || {}).tf || '30m'] || '30 Min.';
   const brandOne = `<a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}</a>`, closeOne = `<a class="tb" href="./" title="Zurück zu einem Chart">${ICON.close}</a>`;
   const grid = () => document.querySelector('.mh-grid');
+  // Die beiden Zellen der „Ausführung“ mit ihrer Titelzeile. num = mit „1 · 2 · 3“ (eigene Ansicht); chip = die Alarm-Anzeige
+  // steht in der Titelzeile der Delta-Kerzen (in den „4 Charts“ – dort ist die Leiste oben schon voll).
+  const exCellHtml = (X, i0, num, chip) => `
+      <div class="mh-cell ex" data-slot="${i0 + 1}" data-ex="fp"><div class="mh-cap"><span class="mh-cs"><b id="exCapA">${num ? '1 · ' : ''}Delta-Kerzen ${exTf()}</b><small>Bid × Ask je Preisstufe, Zelle nach Delta gefärbt, unten Ask / Bid / Delta</small></span>${chip ? '<button class="mh-chip none" id="exChip"></button>' : ''}</div><div class="mh-frame" data-min="780"><iframe title="${X.titles[0]}" src="${X.src[0]}"></iframe></div></div>
+      <div class="mh-cell ex" data-slot="${i0 + 2}" data-ex="heat"><div class="mh-cap"><span class="mh-cs"><b>${num ? '2 · ' : ''}Heatmap</b><small>Orderbuch über die Zeit · Kreise = große Orders · unten Volumen, CVD</small></span><span class="mh-cs fix" id="exCapOb"><b>Orderbuch</b><small id="exCapBase"></small></span><span class="mh-cs fix" id="exCapTape"><b>${num ? '3 · ' : ''}Tape</b><small>jede Market-Order</small></span></div><div class="mh-frame" data-min="780"><iframe title="${X.titles[1]}" src="${X.src[1]}"></iframe></div></div>`;
+  const X_TABS = ['Delta', 'Heatmap', 'Tape'], X_TIPS = ['Delta-Kerzen (Bid × Ask)', 'Orderbuch-Heatmap mit Orderbuch', 'Tape: jede Market-Order'];
   if (one && isEx) {
     document.body.innerHTML = `
     <header class="mh-bar one">${brandOne}
-      <div class="mh-tabs">${['Delta', 'Heatmap', 'Tape'].map((t, i) => `<button class="tb mh-tab ${i === tab0 ? 'on' : ''}" data-tab="${i}" title="${['Delta-Kerzen (Bid × Ask)', 'Orderbuch-Heatmap mit Orderbuch', 'Tape: jede Market-Order'][i]}">${t}</button>`).join('')}</div>
+      <div class="mh-tabs">${X_TABS.map((t, i) => `<button class="tb mh-tab ${i === tab0 ? 'on' : ''}" data-tab="${i}" title="${X_TIPS[i]}">${t}</button>`).join('')}</div>
       <div class="grow"></div>${closeOne}
     </header>
     <button class="mh-alarm" id="exChip" hidden></button>
     <main class="mh-grid lay-ex one stack">${[0, 1].map(i => `<div class="mh-cell ${i === (tab0 ? 1 : 0) ? 'on' : ''}" data-slot="${i + 1}" data-noscale="1">${frameHtml(i)}</div>`).join('')}</main>`;
   } else if (one) {
+    // (der Knopf rechts neben den Zeiteinheiten wechselt zur Ausführung und zurück; ihre Knöpfe und Zellen entstehen unten)
     document.body.innerHTML = `
-    <header class="mh-bar one">${brandOne}
+    <header class="mh-bar one sw">${brandOne}
       <div class="mh-tabs">${MTF_TFS.map((_, i) => `<button class="tb mh-tab ${i === tab0 ? 'on' : ''}" data-tab="${i}" title="${OC.titles[i]}">${tabTf(i)}</button>`).join('')}</div>
+      <button class="tb mh-swap" id="mhSwap" title="Ausführung: Delta-Kerzen · Heatmap · Tape (gleicher Coin)">${layIcon('ex')}</button>
       <div class="grow"></div>${closeOne}
     </header>
+    <button class="mh-alarm" id="exChip" hidden></button>
     <main class="mh-grid lay-mtf one">${MTF_TFS.map((_, i) => `<div class="mh-cell ${i === tab0 ? 'on' : ''}" data-slot="${i + 1}" data-noscale="1">${i === tab0 ? frameHtml(i) : ''}</div>`).join('')}</main>`;
   } else {
     // „Ausführung“: statt der Schalter zum Koppeln (der Coin gilt immer für beide Zellen) stehen Coin und nächster Alarm in der Leiste
@@ -239,10 +288,11 @@ export function hostMulti(lay) {
       <label class="chk" title="Aus: das Fadenkreuz bleibt in dem Chart, über dem die Maus steht. An: es bewegt sich in allen Zellen mit."><input type="checkbox" data-c="xhair" ${cfg.xhair ? 'checked' : ''}><i></i><span>Fadenkreuz<em> koppeln</em></span></label>
       <label class="chk" title="Aus: jede Zelle zeigt ihr eigenes Symbol. An: ein Symbolwechsel gilt für alle Zellen."><input type="checkbox" data-c="${symKey}" ${cfg[symKey] ? 'checked' : ''}><i></i><span>Symbol<em> koppeln</em></span></label>
       <label class="chk" title="Aus: jede Zelle hat eigene Zeichnungen. An: alle Zellen zeigen dieselben Zeichnungen je Coin ${isMtf ? '(eigene dieses Layouts – die des normalen Charts bleiben draußen)' : '(dieselben wie im normalen Chart)'}."><input type="checkbox" data-c="${drawKey}" ${cfg[drawKey] ? 'checked' : ''}><i></i><span>Zeichnungen<em> koppeln</em></span></label>`;
-    const cells = isEx ? `
-      <div class="mh-cell ex" data-slot="1"><div class="mh-cap"><span class="mh-cs"><b id="exCapA">1 · Delta-Kerzen ${exTf()}</b><small>Bid × Ask je Preisstufe, Zelle nach Delta gefärbt, unten Ask / Bid / Delta</small></span></div><div class="mh-frame" data-min="780">${frameHtml(0)}</div></div>
-      <div class="mh-cell ex" data-slot="2"><div class="mh-cap"><span class="mh-cs"><b>2 · Heatmap</b><small>Orderbuch über die Zeit · Kreise = große Orders · unten Volumen, CVD</small></span><span class="mh-cs fix" id="exCapOb"><b>Orderbuch</b><small id="exCapBase"></small></span><span class="mh-cs fix" id="exCapTape"><b>3 · Tape</b><small>jede Market-Order</small></span></div><div class="mh-frame" data-min="780">${frameHtml(1)}</div></div>`
-      : Array.from({ length: n }, (_, i) => `<div class="mh-cell" data-slot="${i + 1}" ${(isOf && i === n - 1) || (isCf && i === 1) ? 'data-noscale="1"' : ''}>${frameHtml(i)}</div>`).join('');
+    // „4 Charts“ mit Ausführung: die Spalte rechts ist ein eigenes Feld über beide Zeilen mit zwei Zellen darin
+    const cells = isEx ? exCellHtml(OC, 0, true, false)
+      : Array.from({ length: n }, (_, i) => `<div class="mh-cell" data-slot="${i + 1}" ${(isOf && i === n - 1) || (isCf && i === 1) ? 'data-noscale="1"' : ''}>${frameHtml(i)}</div>`).join('')
+        + (withEx ? `<div class="mh-exwrap">${exCellHtml(exCells(xCoin, 'mtf'), n, false, true)}</div>` : '');
+    const exTip = 'Ausführung neben den vier Charts ein- oder ausblenden: Delta-Kerzen 30 Min. · Heatmap · Orderbuch · Tape – gleicher Coin, gleiche Einzeichnungen';
     document.body.innerHTML = `
     <header class="mh-bar${isEx ? ' ex' : ''}">
       <a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}<span>TQI <b>Charts</b></span></a>
@@ -251,15 +301,21 @@ export function hostMulti(lay) {
       ${canFlip ? `<button class="tb ${cfg.flip ? 'on' : ''}" id="mhFlip" title="Seiten tauschen: großer Chart rechts, die zwei kleinen Felder links (noch einmal klicken: wieder zurück)"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h17M18 6l4 4-4 4M23 18H6M10 14l-4 4 4 4"/></svg></button>` : ''}
       ${isCf ? `<span class="fv-seg mh-seg" title="Feld unten: Footprint wie ATAS oder Orderbuch-Heatmap (Buch der Börse, beginnt beim Öffnen)"><button data-cf3="fp" class="${third === 'fp' ? 'on' : ''}">Footprint</button><button data-cf3="heat" class="${third === 'heat' ? 'on' : ''}">Heatmap</button></span>` : ''}
       <span class="sep"></span>${kop}
+      ${isMtf ? `<button class="tb ws ${withEx ? 'on' : ''}" id="mhEx" title="${exTip}">${layIcon('ex')}<span>Ausführung</span></button>` : ''}
       <div class="grow"></div>
       <span class="muted" id="mhMsg"></span>
       <div class="mh-lay"><button class="tb ws" id="mhLay" title="Layout speichern und laden (wie bei TradingView)">${ICON.save}<span>Layouts</span></button><div class="menu mh-menu" id="mhLayMenu" hidden></div></div>
       <button class="tb ws" id="mhOpt" title="TQI Terminal (Options) auf dem anderen Bildschirm öffnen">${ICON.grid}<span>Options auf 2. Bildschirm</span></button>
       <a class="tb" id="mhOne" href="./" title="Zurück zu einem Chart">${ICON.close}<span>Ein Chart</span></a>
     </header>
-    <main class="mh-grid lay-${L[0]}${canFlip && cfg.flip ? ' flip' : ''}">${cells}</main>`;
+    <main class="mh-grid lay-${L[0]}${canFlip && cfg.flip ? ' flip' : ''}${withEx ? ' withex' : ''}">${cells}</main>`;
   }
   const frames = () => [...document.querySelectorAll('.mh-cell iframe')];
+  // Zellen der Ausführung (Speicher 27 / 28) unter den Rahmen finden – in den „4 Charts“ stehen sie hinter den vier Charts
+  const slotOf = (f) => { try { return +(new URL(f.src, location.href).searchParams.get('slot') || 0); } catch { return 0; } };
+  const exFrame = (k) => frames().find(f => slotOf(f) === EX_SLOTS[k]) || null;
+  const isExWin = (w) => !!w && (exFrame('fp')?.contentWindow === w || exFrame('heat')?.contentWindow === w);
+  const exWrap = () => document.querySelector('.mh-exwrap');
   // ---------------------------------------------------------------- Größen der Felder (ab 1.9.15): Trenner ziehen
   const hasC = !one && L[2] > 1, hasR = !one && L[3] > 1;
   // erstes Feld über beide Zeilen („1 groß + 2“): der waagerechte Trenner liegt nur in der anderen Spalte
@@ -270,30 +326,47 @@ export function hostMulti(lay) {
     const g = grid(), z = sizes(), flip = canFlip && cfg.flip;
     const c = hasC && +z.c > 0 ? clampF(+z.c) : null, r = hasR && +z.r > 0 ? clampF(+z.r) : null;
     const fr = (a) => `minmax(0, ${+a.toFixed(4)}fr)`;
-    g.style.gridTemplateColumns = c == null ? '' : (flip ? `${fr(1 - c)} ${fr(c)}` : `${fr(c)} ${fr(1 - c)}`);
+    if (withEx) {
+      // drei Spalten: die Ausführung bekommt ihren Anteil x, die zwei Spalten der Charts teilen sich den Rest
+      const x = +z.x > 0 ? clampX(+z.x) : X_DEF, cc = c == null ? 0.5 : c, xr = +z.xr > 0 ? clampF(+z.xr) : null;
+      g.style.gridTemplateColumns = `${fr(cc * (1 - x))} ${fr((1 - cc) * (1 - x))} ${fr(x)}`;
+      exWrap().style.gridTemplateRows = xr == null ? '' : `${fr(xr)} ${fr(1 - xr)}`;
+    } else g.style.gridTemplateColumns = c == null ? '' : (flip ? `${fr(1 - c)} ${fr(c)}` : `${fr(c)} ${fr(1 - c)}`);
     g.style.gridTemplateRows = r == null ? '' : `${fr(r)} ${fr(1 - r)}`;
   };
   const TIP = 'Ziehen: Felder größer oder kleiner · Doppelklick: zurück zur Vorgabe';
   const splitV = hasC ? el(`<div class="mh-split v" data-split="c" title="${TIP}"></div>`) : null;
   const splitH = hasR ? el(`<div class="mh-split h" data-split="r" title="${TIP}"></div>`) : null;
+  // „4 Charts“ mit Ausführung: Trenner zwischen den Charts und der Spalte, und in der Spalte zwischen ihren zwei Zellen
+  const splitX = withEx ? el(`<div class="mh-split v" data-split="x" title="${TIP}"></div>`) : null;
+  const splitXR = withEx ? el(`<div class="mh-split h" data-split="xr" title="${TIP}"></div>`) : null;
   const placeSplits = () => {
     if (one || (!splitV && !splitH)) return;
     const cs = getComputedStyle(grid()), gap = parseFloat(cs.columnGap) || 0;
     const cols = cs.gridTemplateColumns.split(' ').map(parseFloat).filter(Number.isFinite), rows = cs.gridTemplateRows.split(' ').map(parseFloat).filter(Number.isFinite);
-    if (splitV) { splitV.hidden = cols.length !== 2; if (cols.length === 2) splitV.style.left = (cols[0] + gap / 2) + 'px'; }
+    const nc = withEx ? 3 : 2;
+    if (splitV) { splitV.hidden = cols.length !== nc; if (cols.length === nc) splitV.style.left = (cols[0] + gap / 2) + 'px'; }
+    if (splitX) { splitX.hidden = cols.length !== 3; if (cols.length === 3) splitX.style.left = (cols[0] + gap + cols[1] + gap / 2) + 'px'; }
     if (splitH) {
       splitH.hidden = rows.length !== 2;
       if (rows.length === 2) {
         splitH.style.top = (rows[0] + gap / 2) + 'px';
         const flip = canFlip && cfg.flip;
-        if (span1 && cols.length === 2) { splitH.style.left = (flip ? 0 : cols[0] + gap) + 'px'; splitH.style.width = (flip ? cols[0] : cols[1]) + 'px'; }
+        // mit Ausführung reicht der waagerechte Trenner nur über die Charts – die Spalte daneben teilt sich selbst
+        if (withEx && cols.length === 3) { splitH.style.left = '0'; splitH.style.width = (cols[0] + gap + cols[1]) + 'px'; }
+        else if (span1 && cols.length === 2) { splitH.style.left = (flip ? 0 : cols[0] + gap) + 'px'; splitH.style.width = (flip ? cols[0] : cols[1]) + 'px'; }
         else { splitH.style.left = '0'; splitH.style.width = '100%'; }
       }
+    }
+    if (splitXR) {
+      const ws = getComputedStyle(exWrap()), wr = ws.gridTemplateRows.split(' ').map(parseFloat).filter(Number.isFinite);
+      splitXR.hidden = wr.length !== 2;
+      if (wr.length === 2) splitXR.style.top = (wr[0] + (parseFloat(ws.rowGap) || 0) / 2) + 'px';
     }
   };
   // Titelzeile der Heatmap-Zelle („Ausführung“): „Orderbuch“ und „Tape“ stehen genau über ihrer Spalte in der Zelle
   const capFit = () => {
-    const f = frames()[1], ob = document.getElementById('exCapOb'), tp = document.getElementById('exCapTape');
+    const f = exFrame('heat'), ob = document.getElementById('exCapOb'), tp = document.getElementById('exCapTape');
     if (!f || !ob || !tp) return;
     let wo = 140, wt = 300, s = 1;
     try {
@@ -313,19 +386,21 @@ export function hostMulti(lay) {
       f.style.width = (w / s) + 'px'; f.style.height = (h / s) + 'px';
       f.style.transform = s < 1 ? `scale(${s})` : '';
     }
-    if (isEx && !one) capFit();
+    if ((isEx || withEx) && !one) capFit();
     placeSplits();
   };
   applySizes();
   if (splitV) grid().appendChild(splitV);
   if (splitH) grid().appendChild(splitH);
+  if (splitX) grid().appendChild(splitX);
+  if (splitXR) exWrap().appendChild(splitXR);
   new ResizeObserver(fit).observe(grid());
   fit();
   let autoSoon = () => {};   // „Automatisch speichern“ (unten, nur mit der vollen Leiste)
   let fitBar = () => {};     // Leiste an die Breite anpassen (unten, nur mit der vollen Leiste)
   let fitQueued = false;
   const fitSoon = () => { if (fitQueued) return; fitQueued = true; requestAnimationFrame(() => { fitQueued = false; fit(); }); };
-  for (const [h, axis] of [[splitV, 'c'], [splitH, 'r']]) {
+  for (const [h, axis] of [[splitV, 'c'], [splitH, 'r'], [splitX, 'x'], [splitXR, 'xr']]) {
     if (!h) continue;
     h.addEventListener('pointerdown', (e) => {
       if (e.button) return;
@@ -334,8 +409,12 @@ export function hostMulti(lay) {
       const g = grid();
       g.classList.add('sizing'); h.classList.add('on');
       const move = (ev) => {
-        const b = g.getBoundingClientRect();
-        let f = clampF(axis === 'c' ? (ev.clientX - b.left) / b.width : (ev.clientY - b.top) / b.height);
+        const b = g.getBoundingClientRect(), wb = withEx ? exWrap().getBoundingClientRect() : null;
+        let f;
+        if (axis === 'x') f = clampX(1 - (ev.clientX - b.left) / b.width);                 // Anteil der Ausführungs-Spalte
+        else if (axis === 'xr') f = clampF((ev.clientY - wb.top) / wb.height);             // Anteil der Delta-Kerzen in der Spalte
+        else if (axis === 'c' && wb) f = clampF((ev.clientX - b.left) / Math.max(1, wb.left - b.left));   // nur unter den Charts
+        else f = clampF(axis === 'c' ? (ev.clientX - b.left) / b.width : (ev.clientY - b.top) / b.height);
         if (axis === 'c' && canFlip && cfg.flip) f = 1 - f;   // gemerkt wird immer der Anteil des großen Charts
         cfg.sz = { ...(cfg.sz && typeof cfg.sz === 'object' ? cfg.sz : {}), [L[0]]: { ...sizes(), [axis]: Math.round(f * 1000) / 1000 } };
         applySizes(); fitSoon();
@@ -350,17 +429,16 @@ export function hostMulti(lay) {
     // Doppelklick: zurück zur Vorgabe der Anordnung
     h.addEventListener('dblclick', () => { const z = { ...sizes() }; delete z[axis]; cfg.sz = { ...(cfg.sz && typeof cfg.sz === 'object' ? cfg.sz : {}), [L[0]]: z }; storage.set(KEY, cfg); applySizes(); fit(); autoSoon(); });
   }
-  if (isMtf || isEx) {
-    // zurück zum einzelnen Chart (Logo, „×“, „Ein Chart“): der Coin des Layouts geht mit (ab 1.9.14). Ohne „Symbol
-    // koppeln“ hat das Layout keinen gemeinsamen Coin – dann bleibt der normale Chart, wie er war.
-    const liveCoin = () => {
-      if (!isEx && !cfg[symKey]) return null;
-      if (coin && coin.base) return coin;
-      for (const f of frames()) { try { const s = f.contentWindow?.tqi?.state; if (s && s.base) return { base: s.base, market: s.market || '' }; } catch { /* Zelle lädt noch */ } }
-      return null;
-    };
-    for (const a of document.querySelectorAll('a[href="./"]')) a.addEventListener('click', (e) => { const c = liveCoin(); if (!c) return; e.preventDefault(); location.href = chartUrl(c); });
-  }
+  // zurück zum einzelnen Chart (Logo, „×“, „Ein Chart“): der Coin des Layouts geht mit (ab 1.9.14). Ohne „Symbol
+  // koppeln“ hat das Layout keinen gemeinsamen Coin – dann bleibt der normale Chart, wie er war.
+  const liveCoin = () => {
+    if (!isMtf && !isEx) return null;
+    if (!isEx && !cfg[symKey]) return null;
+    if (coin && coin.base) return coin;
+    for (const f of frames()) { try { if (isMtf && isExWin(f.contentWindow)) continue; const s = f.contentWindow?.tqi?.state; if (s && s.base) return { base: s.base, market: s.market || '' }; } catch { /* Zelle lädt noch */ } }
+    return null;
+  };
+  if (isMtf || isEx) for (const a of document.querySelectorAll('a[href="./"]')) a.addEventListener('click', (e) => { const c = liveCoin(); if (!c) return; e.preventDefault(); location.href = chartUrl(c); });
   // Design geändert (im normalen Chart oder in einer der Zellen von „4 Zeiteinheiten“): die Leiste folgt
   let themeT = 0;
   if (!isOf) window.addEventListener('storage', (e) => {
@@ -371,20 +449,22 @@ export function hostMulti(lay) {
   // ---------------------------------------------------------------- „Ausführung“: Coin und nächster Alarm in der Leiste
   let paintEx = () => {};
   let exTab = () => {};      // Handy-Ansicht der „Ausführung“: Knopf wählen (unten)
-  if (isEx) {
+  // (ab 1.9.16 auch in den „4 Charts“: dort gilt alles für den Coin der Ausführungs-Zellen, xCoin)
+  if (isEx || withEx || (one && isMtf)) {
     const fp = (p) => fmtPrice(p, Number.isInteger(p) && p >= 100 ? 0 : undefined);
     const livePx = () => {
-      for (const f of frames()) { try { const a = f.contentWindow?.tqi; if (a && a.state.base === coin.base && a.bars.length) return a.bars[a.bars.length - 1].c; } catch { /* Zelle lädt noch */ } }
+      for (const f of frames()) { try { const a = f.contentWindow?.tqi; if (a && a.state.base === xCoin.base && a.bars.length) return a.bars[a.bars.length - 1].c; } catch { /* Zelle lädt noch */ } }
       return null;
     };
     let sig = '';
     paintEx = () => {
+      const coin = xCoin;
       const mk = MARKETS[coin.market];
       const ce = document.getElementById('exCoin'), cb = document.getElementById('exCapBase'), ca = document.getElementById('exCapA');
       const head = `<b>Ausführung</b>${coinBadge(coin.base, 18)}<b>${esc(mk ? mk.ticker(coin.base) : coin.base)}</b><small>${esc(mk ? mk.label : '')}</small>`;
       if (ce && ce.dataset.k !== coin.base + '|' + coin.market) { ce.dataset.k = coin.base + '|' + coin.market; ce.innerHTML = head; }
       if (cb && cb.textContent !== coin.base) cb.textContent = coin.base;
-      const ta = '1 · Delta-Kerzen ' + exTf();
+      const ta = (isEx ? '1 · ' : '') + 'Delta-Kerzen ' + exTf();
       if (ca && ca.textContent !== ta) ca.textContent = ta;
       const chip = document.getElementById('exChip');
       if (!chip) return;
@@ -398,21 +478,24 @@ export function hostMulti(lay) {
         title = 'Alarm setzen: im Chart rechtsklicken und „Alarm hier“ wählen – oder links die Glocke nehmen';
       } else {
         if (px > 0) list.sort((x, y) => Math.abs(x.p - px) - Math.abs(y.p - px));
-        const dist = (x) => { if (!(px > 0)) return ''; const d = Math.abs(x.p - px), pc = d / px * 100; return d === 0 ? 'Kurs am Alarm' : `Kurs noch ${fmtPrice(d, d >= 100 ? 0 : undefined)} $ (${nf(pc < 1 ? 2 : 1).format(pc)} %) ${px < x.p ? 'darunter' : 'darüber'}`; };
+        // (Abstand ab 1 $ mit zwei Nachkommastellen – „80,70 $“ statt „80,700 $“, das wie achtzigtausend aussieht)
+        const dist = (x) => { if (!(px > 0)) return ''; const d = Math.abs(x.p - px), pc = d / px * 100; return d === 0 ? 'Kurs am Alarm' : `Kurs noch ${fmtPrice(d, d >= 100 ? 0 : d >= 1 ? 2 : undefined)} $ (${nf(pc < 1 ? 2 : 1).format(pc)} %) ${px < x.p ? 'darunter' : 'darüber'}`; };
         const near = list[0], d0 = dist(near);
         cls = 'on';
         html = `${ICON.alert}<span>Alarm ${fp(near.p)}${d0 ? ' · ' + d0 : ''}${list.length > 1 ? ` · +${list.length - 1}` : ''}</span>`;
         title = list.slice(0, 12).map(x => `Alarm ${fp(x.p)}${x.note ? ' · ' + x.note : ''}${dist(x) ? ' – ' + dist(x) : ''}`).join('\n') + '\nKlicken: alle Alarme';
       }
-      const k = cls + html + title;
+      // Handy: ohne Alarm keine eigene Zeile – und in den „4 Charts“ nur, solange die Ausführung gezeigt wird
+      const hide = one && (cls === 'none' || (isMtf && !(cfg.mtfTab >= 4)));
+      const k = cls + html + title + (hide ? '0' : '1');
       if (k === sig) return;
       sig = k;
       chip.className = (one ? 'mh-alarm ' : 'mh-chip ') + cls; chip.innerHTML = html; chip.title = title;
-      if (one) chip.hidden = cls === 'none';   // Handy: ohne Alarm keine eigene Zeile
+      if (one) chip.hidden = hide;
       fitBar();
     };
     // Klick auf die Alarm-Anzeige: alle Alarme (Liste in der Zelle mit den Delta-Kerzen; am Handy erst dorthin wechseln)
-    document.getElementById('exChip')?.addEventListener('click', () => { exTab(0); try { frames()[0]?.contentWindow?.tqi?.ui?.openAlerts?.(); } catch { /* Zelle lädt noch */ } });
+    document.getElementById('exChip')?.addEventListener('click', () => { exTab(0); try { exFrame('fp')?.contentWindow?.tqi?.ui?.openAlerts?.(); } catch { /* Zelle lädt noch */ } });
     paintEx();
     setInterval(() => { if (document.visibilityState === 'visible') { paintEx(); if (!one) capFit(); } }, 1000);
   }
@@ -423,33 +506,66 @@ export function hostMulti(lay) {
       cfg.exTab = i; storage.set(KEY, cfg);
       cells.forEach((c, k) => c.classList.toggle('on', k === (i ? 1 : 0)));
       tabs.forEach((b, k) => b.classList.toggle('on', k === i));
-      try { frames()[1]?.contentWindow?.postMessage({ type: 'tqi-ex-view', view: i === 2 ? 'tape' : 'heat' }, location.origin); } catch { /* Zelle lädt noch */ }
+      try { exFrame('heat')?.contentWindow?.postMessage({ type: 'tqi-ex-view', view: i === 2 ? 'tape' : 'heat' }, location.origin); } catch { /* Zelle lädt noch */ }
       fit();
     };
     tabs.forEach((b, i) => b.onclick = () => show(i));
     exTab = show;
   } else if (one) {
-    // Handy-Ansicht: Knöpfe 30m · 1h · 4h · 1D schalten zwischen den vier Charts um
-    const cells = [...document.querySelectorAll('.mh-cell')], tabs = [...document.querySelectorAll('.mh-tab')];
+    // Handy-Ansicht: Knöpfe 30m · 1h · 4h · 1D schalten zwischen den vier Charts um. Ab 1.9.16 wechselt der Knopf daneben
+    // zur Ausführung (Knöpfe Delta · Heatmap · Tape, Nummern 4 … 6) und zurück. Ihre beiden Zellen entstehen erst beim
+    // ersten Antippen und bleiben danach offen (die Heatmap schreibt weiter mit, auch während ein Chart gezeigt wird).
+    const main = grid(), tabsEl = document.querySelector('.mh-tabs'), swap = document.getElementById('mhSwap');
+    const cells = [...document.querySelectorAll('.mh-cell')];
+    let xCells = null;
+    let lastTf = tab0 < 4 ? tab0 : Math.max(0, Math.min(3, cfg.mtfTabC | 0)), lastX = tab0 >= 4 ? tab0 : 4;
+    const ensureEx = () => {
+      if (xCells) return;
+      for (const s of [EX_SLOTS.fp, EX_SLOTS.heat]) presetCoin(s, xCoin);
+      cfg.exCoin = { base: xCoin.base, market: xCoin.market };
+      const X = exCells(xCoin, 'mtf');
+      xCells = ['fp', 'heat'].map((k, i) => main.appendChild(el(`<div class="mh-cell xs" data-slot="${5 + i}" data-ex="${k}" data-noscale="1"><iframe title="${X.titles[i]}" src="${X.src[i]}"></iframe></div>`)));
+    };
+    const paintTabs = (i) => {
+      const exec = i >= 4;
+      tabsEl.innerHTML = exec
+        ? X_TABS.map((t, k) => `<button class="tb mh-tab ${k + 4 === i ? 'on' : ''}" data-tab="${k + 4}" title="${X_TIPS[k]}">${t}</button>`).join('')
+        : MTF_TFS.map((_, k) => `<button class="tb mh-tab ${k === i ? 'on' : ''}" data-tab="${k}" title="${OC.titles[k]}">${tabTf(k)}</button>`).join('');
+      // der Knopf zeigt, wohin er führt
+      swap.innerHTML = layIcon(exec ? 'mtf' : 'ex');
+      swap.title = exec ? 'Zurück zu den vier Charts (30m · 1h · 4h · 1D)' : 'Ausführung: Delta-Kerzen · Heatmap · Tape (gleicher Coin)';
+      swap.classList.toggle('on', exec);
+    };
     const show = (i) => {
-      cfg.mtfTab = i; storage.set(KEY, cfg);
-      cells.forEach((c, k) => c.classList.toggle('on', k === i));
-      tabs.forEach((b, k) => b.classList.toggle('on', k === i));
-      if (!cells[i].firstElementChild) {
+      const exec = i >= 4;
+      cfg.mtfTab = i;
+      if (exec) lastX = i; else { lastTf = i; cfg.mtfTabC = i; }
+      if (exec) ensureEx();
+      storage.set(KEY, cfg);
+      paintTabs(i);
+      cells.forEach((c, k) => c.classList.toggle('on', !exec && k === i));
+      if (xCells) xCells.forEach((c, k) => c.classList.toggle('on', exec && k === (i === 4 ? 0 : 1)));
+      if (exec) {
+        // Heatmap und Tape sind dieselbe Zelle – „Tape“ zeigt es dort bildschirmfüllend
+        try { exFrame('heat')?.contentWindow?.postMessage({ type: 'tqi-ex-view', view: i === 6 ? 'tape' : 'heat' }, location.origin); } catch { /* Zelle lädt noch */ }
+      } else if (!cells[i].firstElementChild) {
         // erste Öffnung in dieser Sitzung: mit dem Coin, den die anderen Charts gerade zeigen
         if (coin) presetCoin(MTF_SLOTS[i], coin);
         cells[i].innerHTML = frameHtml(i, mtfCells(coin).src[i]);
       }
-      fit();
+      paintEx(); fit();
     };
-    tabs.forEach((b, i) => b.onclick = () => show(i));
+    tabsEl.onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) show(+b.dataset.tab); };
+    swap.onclick = () => show(cfg.mtfTab >= 4 ? lastTf : lastX);
+    exTab = (k) => show(4 + k);
     // andere Zeiteinheit in einem Chart gewählt: der Knopf zeigt sie
-    window.addEventListener('storage', (e) => { const i = MTF_SLOTS.findIndex(s => slotKey(s) === e.key); if (i >= 0) tabs[i].textContent = tabTf(i); });
+    window.addEventListener('storage', (e) => { const i = MTF_SLOTS.findIndex(s => slotKey(s) === e.key); if (i >= 0) { const b = tabsEl.querySelector(`[data-tab="${i}"]`); if (b) b.textContent = tabTf(i); } });
+    if (tab0 >= 4) show(tab0);
   } else {
     // Leiste passt sich der Breite an (ab 1.9.13), damit nichts ineinander läuft: erst die Namen der Knöpfe rechts weg
     // (Symbol und Tooltip bleiben), dann „koppeln“ nur noch einmal davor, dann der Schriftzug; reicht das nicht (Handy),
     // bricht die Leiste um.
-    const bar = document.querySelector('.mh-bar'), msg = document.getElementById('mhMsg'), chip = document.getElementById('exChip');
+    const bar = document.querySelector('.mh-bar'), msg = document.getElementById('mhMsg'), chip = bar.querySelector('#exChip');
     const over = (e) => !!e && e.scrollWidth > e.clientWidth + 1;
     fitBar = () => {
       bar.classList.remove('t1', 't2', 't3', 't4', 't5');
@@ -465,7 +581,11 @@ export function hostMulti(lay) {
       const r = await openOnOtherScreen(location.origin + '/', 'tqi-options');
       say(!r.ok ? 'Fenster blockiert – Pop-ups für diese Seite erlauben' : r.placed ? '' : 'Tipp: Fenster mit Win + Umschalt + Pfeil auf den anderen Bildschirm schieben');
     };
-    document.querySelectorAll('[data-lay]').forEach(b => b.onclick = () => { location.search = '?multi=' + b.dataset.lay; });
+    // zwischen „4 Charts“ und „Ausführung“ geht der Coin mit (ab 1.9.16), wie beim Öffnen aus dem einzelnen Chart
+    document.querySelectorAll('[data-lay]').forEach(b => b.onclick = () => {
+      const k = b.dataset.lay, c = (k === 'mtf' || k === 'ex') && k !== L[0] ? (isEx ? xCoin : liveCoin()) : null;
+      location.search = layoutUrl(k, c);
+    });
     document.querySelectorAll('[data-c]').forEach(b => b.onchange = () => {
       cfg[b.dataset.c] = b.checked;
       // „4 Zeiteinheiten“ ohne „Symbol koppeln“: jede Zelle behält ihren Coin, das Layout gibt keinen mehr vor
@@ -521,7 +641,7 @@ export function hostMulti(lay) {
     // „Automatisch speichern“: Änderungen (Coin, Zeiteinheit, Design, Zoom, Größen der Felder) wandern nach kurzer Ruhe
     // von allein in das offene Layout – wie bei TradingView. Nicht, solange ein gerade geladenes Layout noch übernommen wird.
     let autoT = 0;
-    const cellKeys = layoutSlots(L[0]).map(slotKey);
+    const cellKeys = layoutSlots(L[0], cfg).map(slotKey);
     autoSoon = () => {
       if (!cfg.autoSave) return;
       clearTimeout(autoT);
@@ -566,6 +686,15 @@ export function hostMulti(lay) {
     window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && !e.altKey && String(e.key).toLowerCase() === 's') { e.preventDefault(); quickSave(); } });
     window.addEventListener('message', (e) => { if (e.origin === location.origin && e.data && e.data.type === 'tqi-save-layout') quickSave(); });
     paintLay();
+    // „4 Charts“: Ausführung daneben ein- oder ausblenden (die Seite baut sich neu auf; ein offenes Layout mit
+    // „Automatisch speichern“ merkt sich die Wahl gleich)
+    const exBtn = document.getElementById('mhEx');
+    if (exBtn) exBtn.onclick = () => {
+      cfg.mtfEx = !withEx; storage.set(KEY, cfg);
+      clearTimeout(autoT);
+      if (cfg.autoSave) { const a = act(); if (a) save(a.name, true); }
+      location.reload();
+    };
     const flipBtn = document.getElementById('mhFlip');
     if (flipBtn) flipBtn.onclick = () => {
       cfg.flip = !cfg.flip; storage.set(KEY, cfg);
@@ -590,24 +719,57 @@ export function hostMulti(lay) {
       }
       if ((m.type === 'tqi-ready' || m.type === 'tqi-flow-ready') && e.source !== lead) { e.source?.postMessage({ type: 'tqi-sym', base: cur.base, market: cur.market }, location.origin); return; }
     }
-    if (isEx && m.type === 'tqi-ready') {
+    // Ausführungs-Zellen in den „4 Charts“ (ab 1.9.16): Spalte daneben bzw. am Handy hinter dem Knopf
+    const exIn = isMtf && (withEx || one), fromEx = exIn && isExWin(e.source);
+    if ((isEx || fromEx) && m.type === 'tqi-ready') {
       // Zelle ist bereit: Titelzeile ausrichten, Alarm-Anzeige füllen; am Handy der Heatmap-Zelle sagen, ob gerade das Tape gefragt ist
-      if (one && e.source === frames()[1]?.contentWindow) e.source.postMessage({ type: 'tqi-ex-view', view: cfg.exTab === 2 ? 'tape' : 'heat' }, location.origin);
+      if (one && e.source === exFrame('heat')?.contentWindow) e.source.postMessage({ type: 'tqi-ex-view', view: (isEx ? cfg.exTab === 2 : cfg.mtfTab === 6) ? 'tape' : 'heat' }, location.origin);
       fit(); paintEx();
       return;
     }
-    if (m.type === 'tqi-xhair' && (isEx || !cfg.xhair)) return;
-    if (m.type === 'tqi-sym' && !isEx && !cfg[symKey]) return;
+    // das Fadenkreuz der Ausführungs-Zellen bleibt immer im eigenen Chart
+    if (m.type === 'tqi-xhair' && (isEx || fromEx || !cfg.xhair)) return;
     if (m.type !== 'tqi-xhair' && m.type !== 'tqi-sym') return;
+    if (exIn && m.type === 'tqi-sym') {
+      if (typeof m.base !== 'string') return;
+      const post = (f, c) => f.contentWindow?.postMessage({ type: 'tqi-sym', base: c.base, market: c.market }, location.origin);
+      if (fromEx) {
+        // Coin in einer Ausführungs-Zelle gewechselt: die andere folgt immer, mit „Symbol koppeln“ auch die vier Charts
+        const c = { base: m.base, market: m.market || xCoin.market };
+        if (!exCoinOk(c)) return;
+        xCoin = c; cfg.exCoin = { base: c.base, market: c.market };
+        if (cfg[symKey]) { coin = { base: c.base, market: c.market }; cfg.mtfCoin = coin; }
+        storage.set(KEY, cfg);
+        for (const f of frames()) if (f.contentWindow !== e.source && (cfg[symKey] || isExWin(f.contentWindow))) post(f, c);
+        paintEx();
+        return;
+      }
+      if (!cfg[symKey]) return;
+      // Coin in einem der vier Charts gewechselt: die anderen drei folgen – und die Ausführung, wenn es für den Coin
+      // Börsen-Daten gibt (bei NQ über ATAS behält sie ihren Coin)
+      coin = { base: m.base, market: m.market || coin?.market || '' }; cfg.mtfCoin = coin;
+      const xc = exPick(coin);
+      if (xc) { xCoin = xc; cfg.exCoin = { base: xc.base, market: xc.market }; }
+      storage.set(KEY, cfg);
+      for (const f of frames()) {
+        if (f.contentWindow === e.source) continue;
+        if (!isExWin(f.contentWindow)) f.contentWindow?.postMessage(m, location.origin);
+        else if (xc) post(f, xc);
+      }
+      if (xc) paintEx();
+      return;
+    }
+    if (m.type === 'tqi-sym' && !isEx && !cfg[symKey]) return;
     // „4 Zeiteinheiten“: den gewählten Coin merken – für Zellen, die erst später laden (Handy), und fürs nächste Öffnen
     if (isMtf && m.type === 'tqi-sym' && typeof m.base === 'string') { coin = { base: m.base, market: m.market || coin?.market || '' }; cfg.mtfCoin = coin; storage.set(KEY, cfg); }
     // „Ausführung“: derselbe Coin in beiden Zellen, Leiste und Alarm-Anzeige folgen
     if (isEx && m.type === 'tqi-sym') {
       const c = { base: m.base, market: m.market || coin.market };
       if (!exCoinOk(c)) return;
-      coin = cfg.exCoin = c; storage.set(KEY, cfg); paintEx();
+      coin = xCoin = cfg.exCoin = c; storage.set(KEY, cfg); paintEx();
     }
-    for (const f of frames()) if (f.contentWindow !== e.source) f.contentWindow?.postMessage(m, location.origin);
+    // (ein gekoppeltes Fadenkreuz der vier Charts geht nicht in die Ausführungs-Zellen)
+    for (const f of frames()) if (f.contentWindow !== e.source && !(exIn && isExWin(f.contentWindow))) f.contentWindow?.postMessage(m, location.origin);
   });
 }
 
@@ -621,9 +783,15 @@ export { layIcon };
 /** In einer Zelle: Fadenkreuz und Symbol an die anderen Zellen melden bzw. übernehmen. */
 export function linkSlot(app, slot) {
   if (window.parent === window) return;
-  let remote = false, lastSend = 0;
+  // Ein Kreuz, das eine andere Zelle hier gesetzt hat, meldet die Chart-Bibliothek gleich darauf selbst als Bewegung –
+  // ohne Maus-Ereignis (sourceEvent). Das wird nicht zurückgeschickt: sonst spielten sich die gekoppelten Zellen das Kreuz
+  // ohne Ende gegenseitig zu, auch wenn die Maus längst stillsteht (bis 1.9.15 so). remoteT = Zeit des zuletzt von außen
+  // gesetzten Kreuzes (null = gelöscht), remoteUntil = bis dahin gilt jede Meldung ohne Maus-Ereignis als Echo.
+  let remote = false, lastSend = 0, remoteUntil = 0, remoteT;
   app.chart.subscribeCrosshairMove((p) => {
     if (remote) return;
+    if (p && p.sourceEvent) remoteT = undefined;
+    else if (performance.now() < remoteUntil || (remoteT !== undefined && (p && p.time != null ? p.time : null) === remoteT)) return;
     const now = performance.now();
     if (now - lastSend < 30 && p?.time != null) return;
     lastSend = now;
@@ -636,6 +804,7 @@ export function linkSlot(app, slot) {
     const m = e.data;
     if (m.type === 'tqi-xhair') {
       remote = true;
+      remoteUntil = performance.now() + 250; remoteT = null;
       app._tapCross = null;   // das Kreuz der anderen Zelle ersetzt ein hier angetipptes
       try {
         if (m.t == null || !app.bars.length) app.chart.clearCrosshairPosition();
@@ -645,6 +814,7 @@ export function linkSlot(app, slot) {
           while (i > 0 && bars[i].t > m.t) i--;
           const b = bars[i];
           const price = m.base === app.state.base && Number.isFinite(m.price) ? m.price : b.c;
+          remoteT = b.t / 1000;
           app.chart.setCrosshairPosition(price, b.t / 1000, app.series);
         }
       } catch { /* egal */ }

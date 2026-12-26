@@ -3,10 +3,21 @@
 const CFG = 'tqi-charts:alarm';
 let ctx = null, timer = 0, until = 0, box = null, lines = [];
 
-/** Einstellungen des Weckers (gelten für alle Fenster und Zellen dieses Browsers). */
+/**
+ * Einstellungen der Alarme (gelten für alle Fenster und Zellen dieses Browsers): bell = Wecker, der klingelt, bis man ihn
+ * wegklickt; ab 1.9.16 repeat = neue Alarme sind „dauerhaft“ (klingeln bei jeder neuen Berührung, nicht nur einmal),
+ * repeatMin = Pause in Minuten, nach der ein dauerhafter Alarm wieder scharf wird.
+ */
+const BELL_DEF = { bell: true, vol: 0.7, repeat: false, repeatMin: 1 };
 export function bellCfg() {
-  try { return { bell: true, vol: 0.7, ...(JSON.parse(localStorage.getItem(CFG) || '{}') || {}) }; } catch { return { bell: true, vol: 0.7 }; }
+  try { return { ...BELL_DEF, ...(JSON.parse(localStorage.getItem(CFG) || '{}') || {}) }; } catch { return { ...BELL_DEF }; }
 }
+/** Auswahl der Pause in den Einstellungen (Minuten). */
+export const REPEAT_MINUTES = [[1, '1 Minute'], [5, '5 Minuten'], [15, '15 Minuten'], [60, '1 Stunde']];
+/** Pause der dauerhaften Alarme in Minuten (höchstens 4 Stunden; die Einstellungen bieten 1 Minute bis 1 Stunde an). */
+export function repeatMin() { const m = +bellCfg().repeatMin; return Math.max(0.05, Math.min(240, m > 0 ? m : 1)); }
+/** Dasselbe in Millisekunden. */
+export function repeatPauseMs() { return Math.round(repeatMin() * 60000); }
 export function setBellCfg(v) { try { localStorage.setItem(CFG, JSON.stringify({ ...bellCfg(), ...v })); } catch { /* Speicher voll */ } }
 
 function audio() {

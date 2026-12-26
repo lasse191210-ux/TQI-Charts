@@ -7,7 +7,7 @@ window.addEventListener('appinstalled', () => { window.__installEvt = null; wind
 
 // Mehrere Charts: ?multi=4 baut die Layout-Seite, jede Zelle lädt ?slot=N&embed=1 (eigener Speicher je Zelle).
 // ?slot=10 … 20 ohne embed = eigenes Fenster mit eigenen Einstellungen und Zeichnungen. 21 … 24 = Layout „4 Zeiteinheiten“,
-// 27 / 28 = Ansicht „Ausführung“.
+// 27 / 28 = Ansicht „Ausführung“ (mit in=mtf dieselben Zellen neben den „4 Charts“).
 const q = new URLSearchParams(location.search);
 const multi = q.get('multi');
 if (multi && window.top === window) {
@@ -36,6 +36,8 @@ if (multi && window.top === window) {
   APP.slot = slot;
   APP.ex = exCell(slot);
   APP.embed = q.get('embed') === '1' && window.parent !== window;
+  // Zelle der „Ausführung“ als Spalte in den „4 Charts“ (ab 1.9.16, ?in=mtf): sie zeigt die Einzeichnungen dieser Ansicht
+  APP.exIn = APP.ex && APP.embed && q.get('in') === 'mtf' ? 'mtf' : null;
   if (slot > 1) APP.key = APP.key + ':s' + slot;
   if (APP.embed) document.body.classList.add('embed');
   // eigene Fenster (Slot 10 … 20): „offen“-Zeichen, damit „Neues Fenster“ einen freien Speicher wählt

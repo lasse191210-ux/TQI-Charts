@@ -10,6 +10,7 @@ import { drawProfile } from './vpdraw.js';
 import { letterOf } from './tpo.js';
 import { ALERT_CONDS } from '../alerts.js';
 import { APP, TPL_DRAW } from '../config.js';
+import { bellCfg } from '../alarmbell.js';
 
 export const TOOLS = [
   ['cursor', 'Kreuz'], ['trend', 'Trendlinie'], ['ray', 'Strahl'], ['hline', 'Horizontale Linie'], ['hray', 'Horizontaler Strahl'],
@@ -82,9 +83,9 @@ export class Drawings {
    * Nummer des eigenen Speichers der Vorlage (ab 1.9.14), 0 = der normale Speicher des Coins. Die Vorlagen „4 Charts“ und
    * „TPO-Ansicht (wie MMT)“ haben eigene Einzeichnungen: was dort gezeichnet wird, bleibt dort, und die Einzeichnungen
    * des normalen Charts erscheinen dort nicht. Die vier Zellen des Layouts „4 Zeiteinheiten“ (Speicher 21 … 24) nutzen
-   * immer den der Vorlage „4 Charts“.
+   * immer den der Vorlage „4 Charts“ – ab 1.9.16 auch die beiden Zellen der Ausführung, wenn sie neben den „4 Charts“ stehen.
    */
-  get store() { return APP.slot >= 21 && APP.slot <= 24 ? TPL_DRAW.mtf : (TPL_DRAW[this.app.state.template] || 0); }
+  get store() { return (APP.slot >= 21 && APP.slot <= 24) || APP.exIn === 'mtf' ? TPL_DRAW.mtf : (TPL_DRAW[this.app.state.template] || 0); }
   /** Gemeinsamer Speicher der Vorlage (Haupt-Chart und gekoppelte Zellen). */
   get sharedKey() { const n = this.store; return 'tqi-charts:draw:' + (n ? 's' + n + ':' : '') + this.app.state.base; }
   /**
@@ -93,7 +94,8 @@ export class Drawings {
    */
   get key() {
     // Ansicht „Ausführung“ (ab 1.9.15): beide Zellen zeigen immer die Einzeichnungen des normalen Charts – deine Linien
-    // und Alarme stehen dort, wo du ausführst, und ein Alarm von dort gilt überall
+    // und Alarme stehen dort, wo du ausführst, und ein Alarm von dort gilt überall. Neben den „4 Charts“ (ab 1.9.16)
+    // sind es die Einzeichnungen der „4 Charts“ (siehe store).
     if (APP.ex) return this.sharedKey;
     const m = storage.get('tqi-charts:multi', {}) || {};
     const linked = APP.embed && (APP.slot >= 21 ? m.drawMtf !== false : !!m.draw);
@@ -364,7 +366,8 @@ export class Drawings {
     const base = { id: uid(), type, pts: [pt, { ...pt }], color: type === 'long' || type === 'short' ? null : '#2962ff', width: 2 };
     if (type === 'hline' || type === 'hray') base.color = '#7c3aed';
     if (type === 'avwap') { base.color = '#2962ff'; base.width = 2; base.src = 'hlc3'; base.bands = 1; }
-    if (type === 'alert') { base.color = '#131722'; base.width = 1; base.cond = 'cross'; this.app.alerts?.askPermission(); }
+    // rep = dauerhaft (ab 1.9.16): klingelt bei jeder neuen Berührung; Vorgabe aus den Alarm-Einstellungen
+    if (type === 'alert') { base.color = '#131722'; base.width = 1; base.cond = 'cross'; if (bellCfg().repeat) base.rep = true; this.app.alerts?.askPermission(); }
     if (type === 'ftpo') { base.color = '#131722'; base.width = 1; base.block = '30m'; base.vaPct = 68; base.clip = false; base.mode = 'letters'; }
     if (type === 'channel') { base.off = null; base.mid = true; }
     if (type === 'note') { base.color = '#ffffff'; base.bg = '#2962ff'; base.fs = 13; }
@@ -484,7 +487,7 @@ export class Drawings {
     return true;
   }
   /** Hängt ein scharfer Alarm an dieser Zeichnung? */
-  _alarmOn(it) { return this.items.some(x => x.type === 'alert' && !x.fired && x.link && x.link.k === 'draw' && x.link.id === it.id); }
+  _alarmOn(it) { return this.items.some(x => x.type === 'alert' && (!x.fired || x.rep === true) && x.link && x.link.k === 'draw' && x.link.id === it.id); }
   _geom(it) {
     const a = it.pts[0], b = it.pts[1];
     return { x1: this.tToX(a.t), y1: this.pToY(a.p), x2: this.tToX(b.t), y2: this.pToY(b.p) };
@@ -903,7 +906,7 @@ export class Drawings {
             const cond = (ALERT_CONDS.find(q => q[0] === (it.cond || 'cross')) || ALERT_CONDS[0])[1];
             // Alarm an einer Linie: Name der Linie dazu, und nur ein kurzes Stück rechts statt quer über den Chart
             const what = it.link ? ' · ' + (it.link.k === 'ind' ? it.link.label : (it.note || 'Linie')) : '';
-            const txt = it.fired ? `Alarm ausgelöst · ${this.app.fmt(it.pts[0].p)}${what}` : `Alarm: ${cond} ${this.app.fmt(it.pts[0].p)}${what}`;
+            const txt = it.fired ? `Alarm ausgelöst · ${this.app.fmt(it.pts[0].p)}${what}${it.rep ? ' · wird wieder scharf' : ''}` : `Alarm${it.rep ? ' (dauerhaft)' : ''}: ${cond} ${this.app.fmt(it.pts[0].p)}${what}`;
             ctx.font = font(10.5, 600); ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
             const tw = ctx.measureText(txt).width;
             const bx = W - tw - 30 * hr;

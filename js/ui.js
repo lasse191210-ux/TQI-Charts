@@ -9,7 +9,8 @@ import { ALERT_CONDS } from './alerts.js';
 import { LINKABLE } from './linealarm.js';
 import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE, NTFY_RE, newNtfyTopic } from './levelalerts.js';
 import { allAlerts } from './alertwatch.js';
-import { bellCfg, setBellCfg, ringBell } from './alarmbell.js';
+import { bellCfg, setBellCfg, ringBell, repeatMin, repeatPauseMs, REPEAT_MINUTES } from './alarmbell.js';
+import { setRepeatAll, setRepeatList, setRepeatId } from './alarmrepeat.js';
 import { alarmLog, clearAlarmLog } from './alarmlog.js';
 import { LAYOUTS, layIcon, layoutUrl, chartUrl, openOnOtherScreen } from './multi.js';
 import { TOKEN_RE } from './sync.js';
@@ -362,6 +363,8 @@ export class UI {
   onDrawingSelect(sel) {
     const bar = $('#selbar');
     if (!sel) { bar.classList.remove('on'); bar.innerHTML = ''; return; }
+    // Alarm: die Leiste hat viele Knöpfe mit Text – am Handy bricht sie in zwei Zeilen um, statt die Knöpfe zusammenzuschieben
+    bar.classList.toggle('wrap', sel.type === 'alert');
     const isPos = sel.type === 'long' || sel.type === 'short' || ['measure', 'prange', 'drange'].includes(sel.type);
     const ck = sel.type === 'note' ? 'bg' : 'color';
     if (sel.type === 'alert' || sel.type === 'ftpo') { this._selbarSpecial(bar, sel); return; }
@@ -391,10 +394,12 @@ export class UI {
     if (sel.type === 'alert') {
       const cond = ALERT_CONDS.find(c => c[0] === (sel.cond || 'cross')) || ALERT_CONDS[0];
       bar.innerHTML = `<span class="sb-t" ${sel.link ? 'title="Der Alarm hängt an einer Linie und wandert mit ihr mit"' : ''}>🔔 ${esc(this.app.fmt(sel.pts[0].p))}${sel.link ? ' · ' + esc(sel.link.k === 'ind' ? sel.link.label : 'Linie') : ''}</span><button class="tb" data-cond="1" title="Bedingung">${cond[1]}</button>` +
+        `<button class="tb ${sel.rep ? 'on' : ''}" data-rep="1" title="${sel.rep ? `Dauerhaft: klingelt bei jeder neuen Berührung, frühestens wieder nach ${esc(repeatText())} – klicken: nur einmal` : 'Klingelt nur einmal und ist dann aus – klicken: dauerhaft (bei jeder neuen Berührung)'}">${sel.rep ? 'dauerhaft' : 'einmal'}</button>` +
         (sel.fired ? `<button class="tb" data-arm="1" title="Wieder scharf schalten">wieder aktivieren</button>` : '') +
         `<button class="tb" data-note="1" title="Notiz">Notiz</button><button class="tb" data-list="1">alle Alarme</button><span class="vsep"></span><button class="tb icon" data-set="1" title="Einstellungen">${ICON.gear}</button><button class="tb icon" data-del="1" title="Löschen">${ICON.trash}</button>`;
       $('[data-cond]', bar).onclick = () => { const k = ALERT_CONDS.findIndex(c => c[0] === (sel.cond || 'cross')); sel.cond = ALERT_CONDS[(k + 1) % ALERT_CONDS.length][0]; d.rearm(sel); d._changed(); };
       $('[data-arm]', bar)?.addEventListener('click', () => { d.rearm(sel); d._changed(); });
+      $('[data-rep]', bar).onclick = () => this.setAlarmRepeat(sel.id, !sel.rep);
       $('[data-note]', bar).onclick = () => { const t = prompt('Notiz zum Alarm', sel.note || ''); if (t != null) { sel.note = t.trim(); d._changed(); } };
       $('[data-list]', bar).onclick = () => this.openAlerts();
     } else {
@@ -768,12 +773,17 @@ export class UI {
     const others = [...allAlerts().values()].flat().filter(o => !own.has(o.id)).sort((x, y) => x.base.localeCompare(y.base) || y.p - x.p);
     const pp = a.lvAlerts.push, push = [pp.ntfy && NTFY_RE.test(pp.ntfy) ? 'ntfy' : '', pp.discord ? 'Discord' : '', pp.tgToken && pp.tgChat ? 'Telegram' : ''].filter(Boolean).join(', ');
     const rws = a.remoteWatch?.status?.(), foreign = a.remoteWatch?.foreignList?.() || [];
+    const rcfg = bellCfg();
+    const repBtn = (on) => `<button class="tb sm al-repb ${on ? 'on' : ''}" data-rep title="${on ? 'Dauerhaft: klingelt bei jeder neuen Berührung – tippen: nur einmal' : 'Klingelt nur einmal und ist dann aus – tippen: dauerhaft'}">${on ? 'dauerhaft' : 'einmal'}</button>`;
     const rwTxt = !rws || !rws.on ? 'aus' : rws.state === 'ok' ? 'Wächter aktiv' : rws.state === 'solo' ? 'verbunden' : rws.state === 'wait' ? '…' : rws.state === 'err' ? 'Fehler' : 'Wächter antwortet nicht';
-    const body = el(`<div class="setdlg"><div class="alert-list">${list.length ? list.map(it => `<div class="al-row ${it.fired ? 'fired' : ''}" data-id="${it.id}"><b>${esc(a.fmt(it.pts[0].p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === (it.cond || 'cross')) || ALERT_CONDS[0])[1])}${it.note ? ' · ' + esc(it.note) : ''}</span><span class="muted">${it.fired ? 'ausgelöst ' + esc(fmtDateTime(it.fired, a.tz)) : 'aktiv'}</span>${it.fired ? '<button class="tb" data-arm>aktivieren</button>' : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`).join('') : '<div class="muted pad">Noch keine Alarme. Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
+    const body = el(`<div class="setdlg"><div class="alert-list">${list.length ? list.map(it => `<div class="al-row ${it.fired ? 'fired' : ''}" data-id="${it.id}"><b>${esc(a.fmt(it.pts[0].p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === (it.cond || 'cross')) || ALERT_CONDS[0])[1])}${it.note ? ' · ' + esc(it.note) : ''}</span><span class="muted">${it.fired ? (it.rep ? 'ruht bis ' + esc(fmtTime(it.fired + repeatPauseMs(), a.tz, true)) : 'ausgelöst ' + esc(fmtDateTime(it.fired, a.tz))) : 'aktiv'}</span>${repBtn(it.rep)}${it.fired ? '<button class="tb" data-arm>aktivieren</button>' : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`).join('') : '<div class="muted pad">Noch keine Alarme. Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
       <div class="f-row f-chk" style="margin:8px 0 2px;padding:0 18px"><label class="chk"><input type="checkbox" id="alBell" ${bellCfg().bell ? 'checked' : ''}><i></i><span>Wecker: klingelt, bis du ihn wegklickst</span></label><button class="tb sm" id="alBellTest">Ton testen</button></div>
-      ${others.length ? `<div class="wl-sec" style="margin-top:8px">Alarme anderer Symbole – werden mit überwacht</div><div class="alert-list">${others.map(o => `<div class="al-row" data-oid="${esc(o.id)}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}</span><span class="muted">aktiv</span><button class="tb icon" data-odel title="Löschen">${ICON.trash}</button></div>`).join('')}</div>` : ''}
+      <div class="f-row al-rep" style="padding:0 18px" title="Nur einmal: der Alarm klingelt beim ersten Berühren und ist dann aus. Dauerhaft: er bleibt und klingelt bei jeder neuen Berührung. Je Alarm umschalten: Knopf „einmal / dauerhaft“ in seiner Zeile."><label for="alRep">Neue Alarme klingeln</label><select id="alRep"><option value="0" ${rcfg.repeat ? '' : 'selected'}>nur einmal</option><option value="1" ${rcfg.repeat ? 'selected' : ''}>dauerhaft (jedes Mal)</option></select></div>
+      <div class="f-row al-rep" style="padding:0 18px" title="Damit ein dauerhafter Alarm nicht im Sekundentakt klingelt, solange der Kurs an der Stelle hin- und herpendelt"><label for="alRepMin">Dauerhaft: frühestens wieder nach</label><select id="alRepMin">${repeatOpts()}</select></div>
+      <div class="f-row al-rep" style="padding:0 18px" title="Stellt alle Alarme, die es schon gibt (alle Coins), auf das, was oben bei „Neue Alarme klingeln“ gewählt ist"><label>Auch für die Alarme, die es schon gibt</label><button class="tb sm" id="alRepAll">übernehmen</button></div>
+      ${others.length ? `<div class="wl-sec" style="margin-top:8px">Alarme anderer Symbole – werden mit überwacht</div><div class="alert-list">${others.map(o => `<div class="al-row" data-oid="${esc(o.id)}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}</span><span class="muted">aktiv</span>${repBtn(o.rep)}<button class="tb icon" data-odel title="Löschen">${ICON.trash}</button></div>`).join('')}</div>` : ''}
       <div class="info-box">Alarme <b>aller Symbole</b> werden geprüft, solange TQI Charts offen ist – auch im Hintergrund und auch, wenn gerade ein anderes Symbol offen ist (PC reicht; das Handy bekommt die Nachricht).${perm === 'granted' ? ' System-Benachrichtigung ist erlaubt.' : perm === 'denied' ? ' System-Benachrichtigungen sind im Browser blockiert.' : ''} Handy: ${push ? '<b>eingerichtet</b> (' + esc(push) + ')' : '<b>noch nicht eingerichtet</b> – unten „Handy-Nachricht“ öffnen'}.</div>
-      ${foreign.length ? `<div class="wl-sec" style="margin-top:8px">Andere Geräte – werden mit überwacht</div><div class="alert-list">${foreign.map(o => `<div class="al-row ${o.fired ? 'fired' : ''}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc(o.dev)} · ${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}${o.fired ? ' · ausgelöst' : ''}</span></div>`).join('')}</div>` : ''}
+      ${foreign.length ? `<div class="wl-sec" style="margin-top:8px">Andere Geräte – werden mit überwacht</div><div class="alert-list">${foreign.map(o => `<div class="al-row ${o.fired ? 'fired' : ''}"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><span>${esc(o.dev)} · ${esc((ALERT_CONDS.find(c => c[0] === o.cond) || ALERT_CONDS[0])[1])}${o.note ? ' · ' + esc(o.note) : ''}${+o.rep > 0 ? ' · dauerhaft' : ''}${o.fired ? (+o.rep > 0 ? ' · ruht' : ' · ausgelöst') : ''}</span></div>`).join('')}</div>` : ''}
       <button class="row-btn" id="alRemote">${ICON.alert}<span>Geräte verbinden: Alarme auf Handy, PC und VPS</span><b>${esc(rwTxt)}</b></button>
       <button class="row-btn" id="alLevels">${ICON.layers}<span>Handy-Nachricht (ntfy / Discord / Telegram) und Level-Alarme</span><b>${push ? 'Handy an' : 'Handy aus'}</b></button>
       <div class="dlg-foot">${perm === 'default' ? '<button class="tb" id="alPerm">Benachrichtigungen erlauben</button>' : ''}<button class="tb" id="alNew">${ICON.alert}<span>Alarm beim aktuellen Kurs</span></button><button class="tb" id="alLine" title="Alarm an eine Linie hängen (Trendlinie, VWAP, Band …) – er wandert mit ihr mit">${ICON.alert}<span>Alarm auf Linie</span></button><div class="grow"></div><button class="tb primary" id="alOk">Fertig</button></div></div>`);
@@ -784,7 +794,16 @@ export class UI {
       if (!it) return;
       $('[data-del]', row).onclick = () => { a.drawings.remove(it); close(); this.openAlerts(); };
       $('[data-arm]', row)?.addEventListener('click', () => { it.fired = null; it.rearm = Date.now(); a.drawings._changed(); close(); this.openAlerts(); });
+      $('[data-rep]', row).onclick = () => { this.setAlarmRepeat(it.id, !it.rep); close(); this.openAlerts(); };
     });
+    $('#alRep', body).onchange = (e) => { setBellCfg({ repeat: e.target.value === '1' }); this._apSig = ''; };
+    $('#alRepMin', body).onchange = (e) => { setBellCfg({ repeatMin: +e.target.value || 1 }); a.remoteWatch?.soon?.(); };
+    $('#alRepAll', body).onclick = () => {
+      const on = !!bellCfg().repeat;
+      this.setAllAlarmsRepeat(on);
+      close(); this.openAlerts();
+      this.toast(on ? 'Alle Alarme sind jetzt dauerhaft: sie klingeln bei jeder neuen Berührung' : 'Alle Alarme klingeln jetzt nur noch einmal', 'info', 3500);
+    };
     $('#alPerm', body)?.addEventListener('click', () => { al.askPermission(); setTimeout(() => { close(); this.openAlerts(); }, 1500); });
     $('#alNew', body).onclick = () => { if (this.newAlertPrompt()) { close(); this.openAlerts(); } };
     $('#alLine', body).onclick = () => { close(); this.openLineAlarmPicker(); };
@@ -794,6 +813,7 @@ export class UI {
     $('#alBell', body).onchange = (e) => setBellCfg({ bell: e.target.checked });
     $('#alBellTest', body).onclick = () => { ringBell('Test: so klingt der Wecker'); };
     $$('[data-oid]', body).forEach(row => {
+      $('[data-rep]', row).onclick = () => { const o = others.find(x => x.id === row.dataset.oid); if (o) { this.setAlarmRepeat(o.id, !o.rep); close(); this.openAlerts(); } };
       $('[data-odel]', row).onclick = () => {
         const o = others.find(x => x.id === row.dataset.oid);
         if (!o) return;
@@ -1519,11 +1539,11 @@ export class UI {
       const key = 'tqi-charts:draw:' + base, t = Math.floor(Date.now() / 60000) * 60000;
       let list = [];
       try { const l = JSON.parse(localStorage.getItem(key) || '[]'); if (Array.isArray(l)) list = l; } catch { /* neu anfangen */ }
-      list.push({ id: Math.random().toString(36).slice(2, 10), type: 'alert', pts: [{ t, p }, { t, p }], color: '#131722', width: 1, cond, ...(note ? { note } : {}) });
+      list.push({ id: Math.random().toString(36).slice(2, 10), type: 'alert', pts: [{ t, p }, { t, p }], color: '#131722', width: 1, cond, ...(bellCfg().repeat ? { rep: true } : {}), ...(note ? { note } : {}) });
       try { localStorage.setItem(key, JSON.stringify(list)); } catch { this.toast('Speicher voll – Alarm nicht gesetzt', 'error'); return false; }
       a.alerts?.askPermission(); a.alertWatch?.refresh(); a.sync?.dirty(); a.remoteWatch?.soon();
     }
-    this.toast(`Alarm gesetzt: ${base} ${cond === 'up' ? '↑' : cond === 'down' ? '↓' : '↕'} ${fmtPrice(p)}${note ? ' · ' + note : ''}`, 'info', 3500);
+    this.toast(`Alarm gesetzt: ${base} ${cond === 'up' ? '↑' : cond === 'down' ? '↓' : '↕'} ${fmtPrice(p)}${note ? ' · ' + note : ''}${bellCfg().repeat ? ' · dauerhaft' : ''}`, 'info', 3500);
     this.renderAlertCount();
     return true;
   }
@@ -1633,7 +1653,7 @@ export class UI {
   /** Alle Alarm-Linien je Symbol: die des offenen Charts direkt aus dem Chart, alle anderen aus den Zeichnungs-Speichern. */
   alertGroups() {
     const a = this.app, st = a.state;
-    const own = a.alerts.list().map(it => ({ id: it.id, base: st.base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, own: it, dyn: !!it.link }));
+    const own = a.alerts.list().map(it => ({ id: it.id, base: st.base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, rep: it.rep === true, own: it, dyn: !!it.link }));
     const ids = new Set(own.map(x => x.id));
     const groups = new Map();
     if (own.length) groups.set(st.base, own);
@@ -1644,6 +1664,25 @@ export class UI {
     const rank = (b) => b === st.base ? 0 : b === 'BTC' ? 1 : 2;
     return [...groups.entries()].sort((x, y) => rank(x[0]) - rank(y[0]) || x[0].localeCompare(y[0]))
       .map(([base, list]) => [base, list.sort((x, y) => (!!x.fired - !!y.fired) || y.p - x.p)]);
+  }
+  /**
+   * Einen Alarm auf „dauerhaft“ bzw. „nur einmal“ stellen (ab 1.9.16) – überall, wo er liegt (offener Chart, andere
+   * Vorlagen, Zellen und Coins).
+   */
+  setAlarmRepeat(id, on) {
+    const a = this.app, d = a.drawings;
+    const own = d.items.find(x => x.id === id && x.type === 'alert');
+    if (own) { if (on) own.rep = true; else delete own.rep; d._changed(); }
+    setRepeatId(id, on, d._key || null);
+    a.alertWatch?.refresh(); a.remoteWatch?.soon?.();
+    if (!own) a.sync?.dirty?.();
+  }
+  /** Alle Alarme aller Coins auf „dauerhaft“ bzw. „nur einmal“ stellen. */
+  setAllAlarmsRepeat(on) {
+    const a = this.app, d = a.drawings;
+    if (setRepeatList(d.items, on)) d._changed();
+    setRepeatAll(on, d._key || null);
+    a.alertWatch?.refresh(); a.sync?.dirty?.(); a.remoteWatch?.soon?.();
   }
   /** Zahl der aktiven Alarme am Glocken-Knopf rechts. */
   renderAlertCount() {
@@ -1679,7 +1718,7 @@ export class UI {
     const histFold = !!st.wlFold?.hist, histAll = !!this._apHistAll;
     const rw = a.remoteWatch?.status?.() || null;
     const foreign = a.remoteWatch?.foreignList?.() || [];
-    const sig = JSON.stringify([st.base, pushOn, pushErr, histFold, histAll, log.length, log[0]?.t || 0, rw && [rw.on, rw.state, rw.n, rw.devices.length], foreign.map(o => [o.id, o.p, o.cond, o.dev, !!o.fired]), bellCfg().bell, groups.map(([b, l]) => [b, Math.round((lastOf(b) || 0) / (l[0]?.p || 1) * 2000), l.map(o => [o.id, o.p, o.cond, o.note, !!o.fired])])]);
+    const sig = JSON.stringify([st.base, pushOn, pushErr, histFold, histAll, log.length, log[0]?.t || 0, rw && [rw.on, rw.state, rw.n, rw.devices.length], foreign.map(o => [o.id, o.p, o.cond, o.dev, o.fired || 0, +o.rep || 0]), bellCfg().bell, bellCfg().repeat, groups.map(([b, l]) => [b, Math.round((lastOf(b) || 0) / (l[0]?.p || 1) * 2000), l.map(o => [o.id, o.p, o.cond, o.note, o.fired || 0, !!o.rep])])]);
     this.renderAlertCount();
     if (soft && sig === this._apSig && $('#apList', body)) return;
     this._apSig = sig;
@@ -1687,19 +1726,19 @@ export class UI {
     const cond = (c) => (ALERT_CONDS.find(x => x[0] === c) || ALERT_CONDS[0])[1];
     head.innerHTML = `<b>Alarme</b><span class="muted">${nAct} aktiv · alle Coins</span><div class="grow"></div><button class="tb sm" id="apLine" title="Alarm an eine Linie hängen (Trendlinie, VWAP, Band …) – er wandert mit ihr mit">auf Linie</button><button class="tb icon" id="apNew" title="Neuer Alarm für ${esc(a.market.ticker(st.base))} (im Chart: Alt+A beim aktuellen Kurs)">${ICON.plus}</button>`;
     const top = body.scrollTop;
-    body.innerHTML = `<div class="ap-top"><label class="chk" title="Der Wecker klingelt, bis du ihn wegklickst (höchstens 5 Minuten)"><input type="checkbox" id="apBell" ${bellCfg().bell ? 'checked' : ''}><i></i><span>Wecker</span></label><div class="grow"></div><button class="tb sm ${pushOn && !pushErr ? 'ok' : 'warn'}" id="apPush" title="${pushErr ? 'Die letzte Handy-Nachricht ging nicht raus: ' + esc(pushErr) : 'Nachricht aufs Handy, wenn ein Alarm auslöst'}">${pushErr ? 'Handy: Fehler' : pushOn ? 'Handy: an' : 'Handy einrichten'}</button></div>
+    body.innerHTML = `<div class="ap-top"><label class="chk" title="Der Wecker klingelt, bis du ihn wegklickst (höchstens 5 Minuten)"><input type="checkbox" id="apBell" ${bellCfg().bell ? 'checked' : ''}><i></i><span>Wecker</span></label><label class="chk" title="Neue Alarme dauerhaft: sie bleiben und klingeln bei jeder neuen Berührung (frühestens wieder nach ${esc(repeatText())}) statt nur einmal. Je Alarm umschalten: „1×“ bzw. „∞“ in seiner Zeile."><input type="checkbox" id="apRep" ${bellCfg().repeat ? 'checked' : ''}><i></i><span>Dauerhaft</span></label><div class="grow"></div><button class="tb sm ${pushOn && !pushErr ? 'ok' : 'warn'}" id="apPush" title="${pushErr ? 'Die letzte Handy-Nachricht ging nicht raus: ' + esc(pushErr) : 'Nachricht aufs Handy, wenn ein Alarm auslöst'}">${pushErr ? 'Handy: Fehler' : pushOn ? 'Handy: an' : 'Handy einrichten'}</button></div>
       ${pushErr ? `<div class="ap-warn">Die letzte Handy-Nachricht ging nicht raus (${esc(pushErr)}). Auf „Handy: Fehler“ drücken und „Test senden“.</div>` : ''}
       <div id="apList">${groups.length ? groups.map(([base, list]) => {
         const last = lastOf(base);
         return `<div class="wl-sec ap-sec ${base === st.base ? 'cur' : ''}" data-go="${esc(base)}" title="${base === st.base ? 'Dieser Chart' : 'Klicken: ' + esc(base) + ' öffnen'}">${coinBadge(base, 16)}<span>${esc(base)}</span><small>${list.filter(x => !x.fired).length} aktiv${last > 0 ? ' · ' + esc(fmtPrice(last)) : ''}</small></div>`
           + list.map(o => {
             const d = last > 0 ? (o.p / last - 1) * 100 : null;
-            return `<div class="ap-row ${o.fired ? 'fired' : ''}" data-id="${esc(o.id)}" data-base="${esc(base)}"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main" ${o.dyn ? 'title="Der Alarm hängt an einer Linie und wandert mit ihr mit"' : ''}><b>${esc(fmtPrice(o.p))}</b><small>${o.dyn ? '↝ ' : ''}${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? 'ausgelöst<br>' + esc(fmtDateTime(o.fired, a.tz)) : d != null ? 'noch ' + (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : 'aktiv'}</span>${o.fired ? `<button class="tb icon" data-arm title="Wieder aktivieren">${ICON.reset}</button>` : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`;
+            return `<div class="ap-row ${o.fired ? 'fired' : ''}" data-id="${esc(o.id)}" data-base="${esc(base)}"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main" ${o.dyn ? 'title="Der Alarm hängt an einer Linie und wandert mit ihr mit"' : ''}><b>${esc(fmtPrice(o.p))}</b><small>${o.dyn ? '↝ ' : ''}${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? (o.rep ? 'ruht bis<br>' + esc(fmtTime(o.fired + repeatPauseMs(), a.tz, true)) : 'ausgelöst<br>' + esc(fmtDateTime(o.fired, a.tz))) : d != null ? 'noch ' + (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : 'aktiv'}</span><button class="tb icon ap-rep ${o.rep ? 'on' : ''}" data-rep title="${o.rep ? 'Dauerhaft: klingelt bei jeder neuen Berührung – klicken: nur einmal' : 'Klingelt nur einmal und ist dann aus – klicken: dauerhaft'}">${o.rep ? '∞' : '1×'}</button>${o.fired ? `<button class="tb icon" data-arm title="Wieder aktivieren">${ICON.reset}</button>` : ''}<button class="tb icon" data-del title="Löschen">${ICON.trash}</button></div>`;
           }).join('');
       }).join('') : '<div class="muted pad">Noch keine Alarme. Oben auf „+“ drücken, im Chart Alt+A (Alarm beim aktuellen Kurs) oder das Werkzeug „Alarm“ (Glocke) wählen und auf den Preis tippen.</div>'}</div>
       ${foreign.length ? `<div class="wl-sec ap-sec ap-fsec" title="Alarme, die du an einem anderen verbundenen Gerät gesetzt hast – dieses Gerät prüft sie mit. Löschen: am jeweiligen Gerät."><span>Andere Geräte</span><small>${foreign.filter(o => !o.fired).length} aktiv · werden hier mit geprüft</small></div>` + foreign.map(o => {
         const last = lastOf(o.base), d = last > 0 ? (o.p / last - 1) * 100 : null;
-        return `<div class="ap-row ap-frow ${o.fired ? 'fired' : ''}" data-fbase="${esc(o.base)}" title="${esc(o.base)} öffnen"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><small>${esc(o.dev)} · ${esc(cond(o.cond))}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? 'ausgelöst' : d != null ? `noch ${d >= 0 ? '+' : '−'}${nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d))} %` : 'aktiv'}</span></div>`;
+        return `<div class="ap-row ap-frow ${o.fired ? 'fired' : ''}" data-fbase="${esc(o.base)}" title="${esc(o.base)} öffnen"><span class="ap-dir ${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'}</span><span class="ap-main"><b>${esc(o.base)} ${esc(fmtPrice(o.p))}</b><small>${esc(o.dev)} · ${esc(cond(o.cond))}${+o.rep > 0 ? ' · dauerhaft' : ''}${o.note ? ' · ' + esc(o.note) : ''}</small></span><span class="ap-st">${o.fired ? (+o.rep > 0 ? 'ruht' : 'ausgelöst') : d != null ? `noch ${d >= 0 ? '+' : '−'}${nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d))} %` : 'aktiv'}</span></div>`;
       }).join('') : ''}
       <div class="wl-sec ap-hist-h ${histFold ? 'folded' : ''}" id="apHistH" title="Was hat wann ausgelöst – klicken zum Auf-/Zuklappen"><i class="wl-chev">${ICON.chev}</i><span>Verlauf</span><small>${log.length}</small>${log.length && !histFold ? '<button class="tb sm" id="apHistClear" title="Verlauf leeren">leeren</button>' : ''}</div>
       ${histFold ? '' : `<div id="apHist">${log.length ? log.slice(0, histAll ? 300 : 40).map(o => `<div class="ap-hrow" data-hb="${esc(o.b || '')}" title="${esc(o.x)}${o.b ? ' – klicken: ' + esc(o.b) + ' öffnen' : ''}"><span class="ap-ht">${esc(fmtDateTime(o.t, a.tz))}</span><span class="ap-hx">${o.k === 'l' ? '<i class="ap-hk">Level</i>' : o.k === 's' ? '<i class="ap-hk">Signal</i>' : ''}${o.src === 'vps' ? '<i class="ap-hk vps" title="Vom Alarm-Wächter auf dem VPS gemeldet">VPS</i>' : ''}${esc(o.x)}</span></div>`).join('') + (log.length > 40 && !histAll ? `<button class="row-btn" id="apHistMore"><span>Alle ${log.length} Einträge zeigen</span></button>` : '') : '<div class="muted pad">Noch nichts ausgelöst.</div>'}</div>`}
@@ -1708,6 +1747,7 @@ export class UI {
     $('#apNew').onclick = () => { if (this.newAlertPrompt()) this.renderAlertsPanel(); };
     $('#apLine').onclick = () => this.openLineAlarmPicker();
     $('#apBell', body).onchange = (e) => { setBellCfg({ bell: e.target.checked }); this._apSig = ''; };
+    $('#apRep', body).onchange = (e) => { setBellCfg({ repeat: e.target.checked }); this._apSig = ''; this.toast(e.target.checked ? 'Neue Alarme sind dauerhaft: sie klingeln bei jeder neuen Berührung' : 'Neue Alarme klingeln nur einmal', 'info', 2500); };
     $('#apPush', body).onclick = () => this.openPushSetup();
     $('#apHistH', body).onclick = (e) => {
       if (e.target.closest('#apHistClear')) { if (confirm('Alarm-Verlauf leeren?')) { clearAlarmLog(); this._apSig = ''; this.renderAlertsPanel(); } return; }
@@ -1728,6 +1768,7 @@ export class UI {
           if (o.own) a.drawings.remove(o.own); else rewrite(o, (l) => l.filter(x => x && x.id !== o.id));
           this.renderAlertsPanel(); return;
         }
+        if (e.target.closest('[data-rep]')) { this.setAlarmRepeat(o.id, !o.rep); this._apSig = ''; this.renderAlertsPanel(); return; }
         if (e.target.closest('[data-arm]')) {
           if (o.own) { o.own.fired = null; o.own.rearm = Date.now(); a.drawings._changed(); } else rewrite(o, (l) => { for (const x of l) if (x && x.id === o.id) { x.fired = null; x.rearm = Date.now(); } return l; });
           this.renderAlertsPanel(); return;
@@ -2107,7 +2148,8 @@ export class UI {
     const inLay = APP.embed && !!APP.init?.pin, cellLay = !inLay ? null : APP.ex ? 'ex' : 'mtf';
     // „4 Charts“ und „Ausführung“ sind Ansichten mit mehreren Feldern: sie öffnen sich mit dem Coin dieses Charts
     const lay = key === 'mtf' || key === 'ex' ? key : null;
-    if (lay && lay === cellLay) { this.toast('Diese Ansicht ist schon offen', 'info', 1800); return; }
+    // (auch aus einer Ausführungs-Zelle heraus, die neben den „4 Charts“ steht)
+    if (lay && (lay === cellLay || (lay === 'mtf' && APP.exIn === 'mtf'))) { this.toast('Diese Ansicht ist schon offen', 'info', 1800); return; }
     if (lay === 'ex' && a.market.local) { this.toast('Die Ansicht „Ausführung“ gibt es für Coins (Binance, Bybit …), nicht für ' + a.market.ticker(st.base) + ' über ATAS', 'info', 4500); return; }
     if (lay) { a.saveState?.(); window.top.location.href = new URL(layoutUrl(lay, st), location.href).href; return; }
     if (cellLay === 'ex' && key === st.template) return;
@@ -2521,10 +2563,15 @@ export class UI {
       { k: 'd.labelMerge', label: 'Beschriftungen auf gleicher Höhe zusammenfassen (pdPOC · nPOC)', t: 'bool' },
       { sec: 'Übersicht' },
       { k: 'd.levelRange', label: 'Level und Zonen nur in Kursnähe zeigen (± %, 0 = alle)', t: 'num', min: 0, max: 100, step: 0.5 },
+      // gilt für diesen Browser (alle Fenster und Zellen), wie der Wecker – steht auch im Alarm-Fenster
+      { sec: 'Alarme' },
+      { k: 'al.repeat', label: 'Neue Alarme klingeln', t: 'select', opts: [['once', 'nur einmal'], ['rep', 'dauerhaft (jedes Mal)']] },
+      { k: 'al.repeatMin', label: 'Dauerhaft: frühestens wieder nach', t: 'select', opts: repeatChoices() },
     ];
     const sx = st.session || {};
     const flat = { theme: st.theme, candles: st.candles, tz: st.tz, sessionOffsetMin: st.sessionOffsetMin, tpoRow: st.tpoRow, vaStep: st.vaStep === 1 ? 1 : 2, 'sx.mode': sx.mode || 'utc', 'sx.start': sx.start || '02:00', 'sx.end': sx.end || '22:00', 'sx.tz': sx.tz || 'Europe/Berlin' };
     for (const [k, v] of Object.entries(st.display)) flat['d.' + k] = v;
+    flat['al.repeat'] = bellCfg().repeat ? 'rep' : 'once'; flat['al.repeatMin'] = repeatMin();
     const body = el(`<div class="setdlg"><div class="form">${formHtml(schema, flat)}</div>
       <div class="info-box">
         <b>${APP.name} ${APP.version}</b><br>
@@ -2542,6 +2589,8 @@ export class UI {
       if (!immediate) return;
       const disp = {};
       for (const [k, v] of Object.entries(flat)) if (k.startsWith('d.')) disp[k.slice(2)] = v;
+      const rc = bellCfg(), rOn = flat['al.repeat'] === 'rep', rMin = +flat['al.repeatMin'] || 1;
+      if (rOn !== !!rc.repeat || rMin !== repeatMin()) { setBellCfg({ repeat: rOn, repeatMin: rMin }); a.remoteWatch?.soon?.(); this._apSig = ''; }
       const themeChanged = flat.theme !== st.theme || flat.candles !== st.candles;
       const okHm = (v, d) => /^\d{1,2}:\d{2}$/.test(String(v).trim()) ? String(v).trim().padStart(5, '0') : d;
       const nsx = { mode: flat['sx.mode'], start: okHm(flat['sx.start'], sx.start || '02:00'), end: okHm(flat['sx.end'], sx.end || '22:00'), tz: flat['sx.tz'] };
@@ -2666,6 +2715,14 @@ function splitSchema(schema) {
 function groupsHtml(groups, s) {
   return groups.map(g => (g.sec ? `<div class="f-sec">${esc(g.sec)}</div>` : '') + g.fields.map(f => fieldHtml(f, s)).join('')).join('');
 }
+/** Pause der dauerhaften Alarme als Text („1 Minute“). */
+function repeatText() {
+  const m = repeatMin(), hit = REPEAT_MINUTES.find(x => x[0] === m);
+  return hit ? hit[1] : m < 1 ? Math.round(m * 60) + ' Sekunden' : nf(m % 1 ? 1 : 0).format(m) + ' Minuten';
+}
+/** Auswahl der Pause; ein eingestellter Wert, der nicht in der Liste steht, bleibt wählbar. */
+function repeatChoices() { const m = repeatMin(); return REPEAT_MINUTES.some(x => x[0] === m) ? REPEAT_MINUTES : [[m, repeatText()], ...REPEAT_MINUTES]; }
+function repeatOpts() { const m = repeatMin(); return repeatChoices().map(([v, t]) => `<option value="${v}" ${v === m ? 'selected' : ''}>${esc(t)}</option>`).join(''); }
 function formHtml(schema, s) {
   const out = [];
   for (const f of schema) out.push(f.sec ? `<div class="f-sec">${esc(f.sec)}</div>` : fieldHtml(f, s));

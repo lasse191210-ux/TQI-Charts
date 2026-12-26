@@ -161,7 +161,7 @@ def main():
         p = page(ctx, 'chart'); chart(p, 'ETH'); p.wait_for_timeout(800)
         ver = p.evaluate("import('./js/config.js').then(m => [m.APP.version, m.TPL_MAIN, m.EX_SLOTS, !!m.TEMPLATES.exheat.hidden, m.TEMPLATES.ex.name])")
         R['version'] = ver
-        need(ver == ['1.9.15', ['bild', 'mtf', 'tpo', 'ex'], {'fp': 27, 'heat': 28}, True, NAME_EX], 'Version oder Einstellungen falsch: ' + str(ver))
+        need(tuple(int(x) for x in ver[0].split('.')) >= (1, 9, 15) and ver[1:] == [['bild', 'mtf', 'tpo', 'ex'], {'fp': 27, 'heat': 28}, True, NAME_EX], 'Version oder Einstellungen falsch: ' + str(ver))
         menu(p)
         R['menue'] = p.evaluate("[...document.querySelectorAll('.pop .mi.tpl')].map(x => x.dataset.tpl)")
         need(R['menue'] == ['bild', 'mtf', 'tpo', 'ex'], 'Menü „Vorlagen“ zeigt nicht die vier Haupt-Vorlagen: ' + str(R['menue']))

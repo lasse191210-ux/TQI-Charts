@@ -113,6 +113,8 @@ body.ex-heat #traderBtn { display: none; }
 .lg-ohlc { display: flex; gap: 8px; color: var(--muted); font-size: 12.5px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .lg-ohlc b { font-weight: 500; margin-left: 3px; }
 .lg-ohlc b.up { color: var(--up); } .lg-ohlc b.dn { color: var(--dn); }
+/* Zellen der „Ausführung“ sind oft schmal: die Kurszeile bricht dort um, statt über Preisachse und Orderbuch zu laufen */
+body.ex-cell .lg-ohlc { flex-wrap: wrap; row-gap: 0; max-width: 100%; }
 .lg-inds { display: flex; flex-direction: column; }
 .lg-inds.closed { display: none; }
 .lg-ind { font-size: 12.5px; color: var(--text2); }
@@ -161,7 +163,7 @@ body.ex-heat #traderBtn { display: none; }
 .tpo-bar .tb svg { width: 20px; height: 20px; }
 .tpo-bar .tb { display: inline-flex; align-items: center; gap: 4px; }
 .alert-list { padding: 6px 12px; display: flex; flex-direction: column; gap: 4px; }
-.al-row { display: grid; grid-template-columns: auto 1fr auto auto auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
+.al-row { display: grid; grid-template-columns: auto 1fr auto auto auto auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; }
 .al-row.fired { opacity: .6; }
 /* Auswahl „Alarm auf Linie“: Zeichnungen und Indikator-Linien des Charts mit aktuellem Stand */
 .la-list { padding: 4px 12px 8px; display: flex; flex-direction: column; gap: 4px; }
@@ -453,6 +455,8 @@ input[type=color]:disabled { opacity: .35; }
   .sym-row .mk { display: none; }
   .toasts { bottom: 90px; }
   .selbar { top: auto; bottom: 10px; max-width: calc(100% - 16px); overflow-x: auto; }
+  .selbar.wrap { flex-wrap: wrap; justify-content: center; row-gap: 2px; overflow-x: visible; width: max-content; }
+  .selbar.wrap > * { flex: none; }
   .tpo-bar { bottom: 10px; }
 }
 
@@ -690,7 +694,7 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-bar .chk em { font-style: normal; }
 .mh-kop { display: none; color: var(--muted); white-space: nowrap; margin-left: 4px; }
 .mh-bar.t1 #mhOpt span { display: none; }
-.mh-bar.t2 #mhLay span, .mh-bar.t2 #mhOne span { display: none; }
+.mh-bar.t2 #mhLay span, .mh-bar.t2 #mhOne span, .mh-bar.t2 #mhEx span { display: none; }
 .mh-bar.t3 .chk em { display: none; }
 .mh-bar.t3 .mh-kop { display: inline; }
 .mh-bar.t3 .chk { margin: 0 3px; }
@@ -715,6 +719,12 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-cell iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; }
 /* ------------------------------------------------------------ Ansicht „Ausführung“ (ab 1.9.15) */
 .mh-grid.lay-ex { grid-template-columns: minmax(0, .42fr) minmax(0, .58fr); }
+/* „4 Charts“ mit Ausführung (ab 1.9.16): dritte Spalte über beide Zeilen, darin die zwei Zellen der Ausführung übereinander */
+.mh-grid.lay-mtf.withex { grid-template-columns: minmax(0, .35fr) minmax(0, .35fr) minmax(0, .3fr); }
+.mh-exwrap { grid-column: 3; grid-row: 1 / span 2; position: relative; display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 3px; background: var(--border); min-width: 0; min-height: 0; }
+.mh-exwrap .mh-split.h { left: 0; width: 100%; }
+.mh-cap > .mh-chip { flex: 0 1 auto; min-width: 0; align-self: center; height: 22px; margin: 0 8px 0 4px; overflow: hidden; }
+.mh-cap > .mh-chip.none { padding: 0 2px; }
 .mh-cell.ex { display: flex; flex-direction: column; }
 .mh-cap { flex: none; height: 28px; display: flex; align-items: stretch; background: var(--bg2); border-bottom: 1px solid var(--border); font-size: 12.5px; white-space: nowrap; overflow: hidden; }
 .mh-cs { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; overflow: hidden; }
@@ -740,6 +750,13 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-grid.one.stack { position: relative; }
 .mh-grid.one.stack .mh-cell { display: block; position: absolute; inset: 0; height: auto; visibility: hidden; }
 .mh-grid.one.stack .mh-cell.on { visibility: visible; }
+/* Handy, „4 Charts“ (ab 1.9.16): die zwei Zellen der Ausführung liegen über den Charts und bleiben geladen (die Heatmap
+   schreibt weiter mit); der Knopf neben den Zeiteinheiten wechselt hin und zurück */
+.mh-grid.one .mh-cell.xs { display: block; position: absolute; inset: 0; height: auto; visibility: hidden; }
+.mh-grid.one .mh-cell.xs.on { visibility: visible; }
+.mh-bar.one.sw .tb.mh-tab { min-width: 46px; padding: 0 9px; }
+.mh-bar .tb.mh-swap { flex: none; width: 40px; height: 34px; padding: 0; justify-content: center; border-radius: 17px; background: rgba(120, 123, 134, .16); color: var(--text2); }
+.mh-bar .tb.mh-swap.on { background: var(--accentw); color: var(--accent2); }
 .mh-alarm { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 26px; padding: 3px 10px; background: rgba(240, 169, 59, .16); color: #f0a93b; font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--border); }
 .mh-alarm[hidden] { display: none; }
 .mh-alarm svg { width: 15px; height: 15px; flex: none; }
@@ -882,7 +899,7 @@ body.tape-host #app { display: block !important; height: 100vh; overflow: hidden
 .ap-sec.cur { color: var(--text); }
 .ap-sec small { margin-left: auto; font-weight: 500; color: var(--muted); }
 .ap-sec svg { color: inherit; }
-.ap-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto auto; gap: 6px; align-items: center; min-height: 40px; padding: 3px 6px 3px 12px; cursor: pointer; font-size: 12.5px; }
+.ap-row { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto auto auto auto; gap: 6px; align-items: center; min-height: 40px; padding: 3px 6px 3px 12px; cursor: pointer; font-size: 12.5px; }
 .ap-row:hover { background: var(--hover); }
 .ap-row.fired { opacity: .55; }
 .ap-dir { font-weight: 700; text-align: center; color: var(--muted); }
@@ -1058,3 +1075,13 @@ body.flow-host .app { display: block; height: 100vh; height: 100dvh; }
 .wv-log.err span:last-child { color: var(--dn); }
 .menu.w300 { max-width: 320px; }
 .menu.w300 .mi.muted span { white-space: normal; line-height: 1.4; padding: 6px 0; }
+
+/* Dauerhafte Alarme (ab 1.9.16): Schalter „einmal / dauerhaft“ je Alarm und in den Alarm-Einstellungen */
+.al-repb { border: 1px solid var(--border); color: var(--muted); white-space: nowrap; }
+.al-repb.on { color: var(--accent2); border-color: var(--accent2); background: var(--accentw); }
+.f-row.al-rep { gap: 8px; }
+.f-row.al-rep .tb.sm { flex: none; height: 30px; padding: 0 12px; border: 1px solid var(--border2); border-radius: 5px; }
+.f-row.al-rep select { min-width: 0; max-width: 210px; }
+.ap-row .tb.icon.ap-rep { width: auto; min-width: 24px; padding: 0 3px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.ap-row .tb.icon.ap-rep.on { opacity: 1; color: var(--accent2); font-size: 15px; }
+.ap-top .chk + .chk { margin-left: 4px; }

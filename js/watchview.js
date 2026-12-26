@@ -3,10 +3,13 @@
 // prüft die Kurse rund um die Uhr über den Ticker-Stream von Bybit (USDT-Perpetuals) und schickt die Handy-Nachricht –
 // auch wenn PC und Handy aus sind.
 // Der Kopplungs-Code (enthält das ntfy-Thema bzw. den Webhook fürs Handy) wird hier eingefügt und bleibt nur in diesem Browser.
+// Dauerhafte Alarme (ab 1.9.16, siehe alarmrepeat.js): nach dem Auslösen ruhen sie nur für ihre Pause und werden hier von
+// allein wieder geprüft – auch wenn kein Gerät an ist, das sie wieder scharf stellen könnte.
 import { MARKETS } from './exchanges.js';
 import { tickerStream, TICKER_MARKET } from './tickerstream.js';
 import { WV_KEY, parseCode, publish, poll, unseen, listMessages, takeList } from './remoteproto.js';
 import { lineAt, crossMoving } from './linealarm.js';
+import { restUntil, armStamp, repTol } from './alarmrepeat.js';
 import { sendPush, pushNames, pushReady } from './push.js';
 import { APP } from './config.js';
 import { fmtPrice, fmtDateTime, fmtTime, escapeHtml as esc, nf, localTz } from './util.js';
@@ -40,7 +43,12 @@ export function hostWatch(root) {
     <main class="wv-main" id="wvMain"></main></div>`;
   const $ = (s) => root.querySelector(s);
   const paired = () => !!S.topic;
-  const active = () => (S.items || []).filter(o => !S.fired[o.id]);
+  /** Wann hat dieser Alarm zuletzt ausgelöst (hier gemerkt oder vom Gerät in seiner Liste genannt)? 0 = nie. */
+  const lastFire = (o) => Math.max(+S.fired[o.id] || 0, +o.fired || 0);
+  /** Scharfe Alarme: nie ausgelöst, wieder scharf gestellt – oder dauerhaft und die Pause ist um. */
+  const active = (now = Date.now()) => (S.items || []).filter(o => restUntil(o, lastFire(o)) <= now);
+  /** Alarme, für die Kurse gebraucht werden: die scharfen und die dauerhaften, die gerade nur ruhen. */
+  const watched = () => (S.items || []).filter(o => restUntil(o, lastFire(o)) < Infinity);
   const log = (text, kind = '') => { S.log = [{ t: Date.now(), x: String(text).slice(0, 200), k: kind }, ...(S.log || [])].slice(0, 100); save(); };
 
   // ---------------------------------------------------------------- Anzeige
@@ -66,7 +74,7 @@ export function hostWatch(root) {
       };
       return;
     }
-    const act = active(), now = Date.now();
+    const act = watched(), now = Date.now();
     const stale = act.length && R.lastTick && now - R.lastTick > 60000;
     // Coins, für die Bybit keinen Kurs liefert (dort unbekannt, umbenannt oder ausgelistet): diese Alarme prüft niemand
     // (einmal je Coin ins Protokoll; gemerkt, solange es den Alarm gibt und kein Kurs kommt – auch über ein Neu-Verbinden)
@@ -81,7 +89,7 @@ export function hostWatch(root) {
     const lvl = (o) => { const v = o.ln ? lineAt(o.ln, now) : o.p; return Number.isFinite(v) ? v : o.p; };
     const rows = act.slice().sort((a, b) => a.base.localeCompare(b.base) || lvl(b) - lvl(a)).map(o => {
       const px = R.prev.get(o.base), d = px > 0 ? (lvl(o) / px - 1) * 100 : null;
-      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(lvl(o)))}</span><span class="muted">${many ? `<i class="wv-dev">${esc(o.dev || '')}</i> ` : ''}${o.dyn ? '<i class="wv-dev" title="Der Alarm hängt an einer Linie und wandert mit ihr mit">Linie</i> ' : ''}${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : miss.has(o.base) ? '' : '…'}</span><span class="wv-d ${miss.has(o.base) ? 'warn' : ''}">${miss.has(o.base) ? 'kein Kurs' : d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
+      return `<div class="wv-al"><b>${esc(o.base)}</b><span class="${o.cond}">${o.cond === 'up' ? '↑' : o.cond === 'down' ? '↓' : '↕'} ${esc(fmtPrice(lvl(o)))}</span><span class="muted">${many ? `<i class="wv-dev">${esc(o.dev || '')}</i> ` : ''}${o.dyn ? '<i class="wv-dev" title="Der Alarm hängt an einer Linie und wandert mit ihr mit">Linie</i> ' : ''}${+o.rep > 0 ? '<i class="wv-dev" title="Dauerhafter Alarm: klingelt bei jeder neuen Berührung, frühestens wieder nach seiner Pause">dauerhaft</i> ' : ''}${esc(o.note || '')}</span><span class="wv-d">${px > 0 ? esc(fmtPrice(px)) : miss.has(o.base) ? '' : '…'}</span><span class="wv-d ${miss.has(o.base) ? 'warn' : ''}">${miss.has(o.base) ? 'kein Kurs' : restUntil(o, lastFire(o)) > now ? 'ruht bis ' + esc(fmtTime(restUntil(o, lastFire(o)), tz, true)) : d != null ? (d >= 0 ? '+' : '−') + nf(Math.abs(d) < 10 ? 2 : 1).format(Math.abs(d)) + ' %' : ''}</span></div>`;
     }).join('');
     main.innerHTML = `<div class="wv-card">
         <div class="wv-kv"><span>Kurse</span><b class="${R.sockSt === 'live' && !stale && !nMiss ? 'ok' : act.length ? 'warn' : ''}">${!act.length ? 'keine Alarme – nichts zu prüfen' : R.sockSt === 'live' && !stale ? 'live (Bybit Perp)' + (R.lastTick ? ' · letzter Kurs ' + esc(fmtTime(R.lastTick, tz, true)) : '') + (nMiss ? ` · ${nMiss} ${nMiss === 1 ? 'Alarm' : 'Alarme'} ohne Kurs` : '') : 'verbinde …'}</b></div>
@@ -110,7 +118,7 @@ export function hostWatch(root) {
   // ---------------------------------------------------------------- Kurse
   function connect() {
     const mk = MARKETS[MARKET];
-    const bases = [...new Set(active().map(o => o.base))].sort();
+    const bases = [...new Set(watched().map(o => o.base))].sort();
     const key = bases.join(',');
     if (key === R.sockKey && (R.sock || !bases.length)) return;
     R.sock?.stop(); R.sock = null; R.sockKey = key;
@@ -130,7 +138,7 @@ export function hostWatch(root) {
     const prev = R.prev.get(base);
     R.prev.set(base, price);
     if (prev == null || prev === price) return;
-    for (const it of active()) {
+    for (const it of active(now)) {
       if (it.base !== base || R.pending.has(it.id)) continue;
       if (it.dyn || it.ln) {
         // Alarm an einer Linie (ab 1.9.11): schräge Linien hier nachrechnen, sonst der zuletzt gemeldete Stand; der Stand
@@ -138,7 +146,7 @@ export function hostWatch(root) {
         const p = it.ln ? lineAt(it.ln, now) : it.p;
         let m = R.mem.get(it.id);
         if (!m) R.mem.set(it.id, m = {});
-        const r = crossMoving(m, price, p, it.cond, it.rearm || 0);
+        const r = crossMoving(m, price, p, it.cond, armStamp(it, lastFire(it)));
         if (r) fire({ ...it, p }, r.up, price);
         continue;
       }
@@ -148,12 +156,13 @@ export function hostWatch(root) {
   }
   /** Alarm ausgelöst: kurz warten, ob der PC ihn schon gemeldet hat – sonst aufs Handy schicken und dem PC melden. */
   function fire(it, up, price) {
-    const t = Date.now();
+    const t = Date.now(), before = lastFire(it);
     R.pending.set(it.id, t);
     setTimeout(async () => {
       try { await sync(); } catch { /* ohne Abgleich trotzdem melden */ }
       R.pending.delete(it.id);
-      if (S.fired[it.id]) { render(); return; }   // der PC war schneller
+      // der PC war schneller (bei einem dauerhaften Alarm: es gibt eine neuere Meldung als die vom letzten Mal)
+      if (lastFire((S.items || []).find(o => o.id === it.id) || it) > before) { render(); return; }
       S.fired[it.id] = t;
       const txt = `${it.base} ${up ? '↑' : '↓'} ${fmtPrice(it.p)}${it.note ? ' · ' + it.note : ''} (Kurs ${fmtPrice(price)})`;
       log('Alarm: ' + txt + await phone(txt), 'fire');
@@ -193,8 +202,9 @@ export function hostWatch(root) {
         } else if (d.k === 'drop' && d.dv) {
           if (S.lists[d.dv] && (+d.t || m.time) >= (S.lists[d.dv].t || 0)) { log(`Gerät entfernt: ${S.lists[d.dv].name || d.dv}`); delete S.lists[d.dv]; changed = true; }
         } else if (d.k === 'fired' && d.by === 'pc' && d.id) {
-          if (!S.fired[d.id]) {
-            const t = +d.t || m.time;
+          const t = +d.t || m.time, prev = +S.fired[d.id] || 0, known = S.items.find(o => o.id === d.id);
+          // neu: noch nicht gemeldet – oder ein dauerhafter Alarm, der nach seiner Pause noch einmal ausgelöst hat
+          if (!prev || (known && +known.rep > 0 && t >= prev + known.rep * 60000 - repTol(known.rep * 60000))) {
             S.fired[d.id] = t; changed = true;
             // das Gerät konnte nicht aufs Handy schicken (nicht eingerichtet oder Fehler): dann von hier
             if (d.ps === 0 && Date.now() - t < PUSH_MAX_AGE) {
@@ -215,13 +225,13 @@ export function hostWatch(root) {
       for (const [dv, f] of Object.entries(S.lists)) if (!(f.items || []).length && Date.now() - (f.t || 0) > 14 * 864e5) { delete S.lists[dv]; changed = true; }
       for (const dv of Object.keys(S.lists).sort((a, b) => (S.lists[b].t || 0) - (S.lists[a].t || 0)).slice(8)) { delete S.lists[dv]; changed = true; }
       if (changed) S.items = union();
-      if (R.wantPong) { R.wantPong = false; publish(S.topic, { k: 'pong', t: Date.now(), n: active().length, since: R.since, m: 1, ver: APP.version, dvs: Object.keys(S.lists).length }).catch(() => {}); }
+      if (R.wantPong) { R.wantPong = false; publish(S.topic, { k: 'pong', t: Date.now(), n: watched().length, since: R.since, m: 1, ver: APP.version, dvs: Object.keys(S.lists).length }).catch(() => {}); }
       // alte Einträge aufräumen (14 Tage), Stand regelmäßig wiederholen (ntfy hebt Nachrichten 12 Stunden auf)
       for (const [id, t] of Object.entries(S.fired)) if (Date.now() - t > 14 * 864e5) delete S.fired[id];
       R.syncT = Date.now(); R.syncErr = null;
       if (Date.now() - R.stateT > STATE_MS) {
         R.stateT = Date.now();
-        publish(S.topic, { k: 'state', t: Date.now(), n: active().length, since: R.since, m: 1, ver: APP.version, dvs: Object.keys(S.lists).length, fired: Object.entries(S.fired).slice(-60) }).catch(() => {});
+        publish(S.topic, { k: 'state', t: Date.now(), n: watched().length, since: R.since, m: 1, ver: APP.version, dvs: Object.keys(S.lists).length, fired: Object.entries(S.fired).slice(-60) }).catch(() => {});
         // Listen der Geräte weiterreichen (ntfy hebt nur 12 Stunden auf): ein Gerät, das länger aus war, bekommt sie so trotzdem
         relay().catch(() => {});
       }
@@ -244,7 +254,7 @@ export function hostWatch(root) {
       await sync();
       connect();
       // hängende Verbindung: neu verbinden, wenn eine Minute lang kein Kurs kam
-      if (R.sock && active().length && Date.now() - Math.max(R.sock.lastMsg || 0, R.lastTick) > 60000) R.sock._reconnectNow();
+      if (R.sock && watched().length && Date.now() - Math.max(R.sock.lastMsg || 0, R.lastTick) > 60000) R.sock._reconnectNow();
       // letzte Kurse merken (für einen Neustart des Browsers)
       S.px = Object.fromEntries([...R.prev].map(([b, p]) => [b, [p, Date.now()]])); save();
     }

@@ -326,7 +326,11 @@ def main():
           a.ui.openDrawingMenu(src, 300, 300); const m2 = entries(); click('Alarm auf diese Linie'); await sleep(200);
           const n2 = a.alerts.list().length, back = !!a.objAlerts.ofDrawing(src);
           // Rechtsklick auf die Linie eines Indikators: „Alarm auf W VWAP (wandert mit)“
-          const ln = a.overlay.scene.lines.find(l => l.uid === 'vw1' && l.name === 'W VWAP'); const i = a.bars.length - 40; const x = d.chart.timeScale().logicalToCoordinate(i), y = d.pToY(ln.vals[i]);
+          const ln = a.overlay.scene.lines.find(l => l.uid === 'vw1' && l.name === 'W VWAP');
+          // Stelle auf der Linie, an der keine Zeichnung liegt: die Trendlinie (Kerze −60 … −20) kann die W VWAP je nach
+          // Kursverlauf kreuzen, und eine Zeichnung hat beim Rechtsklick Vorrang – deshalb links bzw. rechts von ihr
+          const at = (k) => [d.chart.timeScale().logicalToCoordinate(k), d.pToY(ln.vals[k])];
+          const i = [100, 90, 80, 10, 5, 40].map(k => a.bars.length - k).find(k => { const [qx, qy] = at(k); return qx > 20 && qy > 0 && qy < a.ui.chartEl.clientHeight - 100 && !d._hit(qx, qy) && !d._hit(qx, qy + 60); }) ?? a.bars.length - 40; const [x, y] = at(i);
           const r = a.ui.chartEl.getBoundingClientRect(); a.ui.chartEl.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + x, clientY: r.top + y }));
           await sleep(150); const m3 = entries(); const near = a.objAlerts.near(x, y).map(t => t.name), weg = a.objAlerts.near(x, y + 60).map(t => t.name);
           click('Alarm auf W VWAP'); await sleep(250);

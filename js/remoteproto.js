@@ -96,11 +96,14 @@ export function unseen(msgs, ids) {
 }
 /** Alarm-Liste in Nachrichten zerlegen (jede höchstens ~3000 Zeichen). Eintrag: [id, Coin, Preis, Bedingung, Notiz, wieder scharf seit]
  *  und ab 1.9.11 bei Alarmen an einer Linie ein siebtes Feld: die schräge Linie [t1, p1, t2, p2, log] zum Nachrechnen oder
- *  1 = der Preis ist der letzte Stand einer Indikator-Linie (bewegt sich). Ältere Versionen lesen nur die ersten sechs. */
+ *  1 = der Preis ist der letzte Stand einer Indikator-Linie (bewegt sich). Ältere Versionen lesen nur die ersten sechs.
+ *  Ab 1.9.16 bei dauerhaften Alarmen zwei weitere Felder: die Pause in Minuten und – wenn er gerade ruht – wann er zuletzt
+ *  ausgelöst hat (das siebte Feld ist dann 0, wenn es sonst fehlte). Ältere Versionen lesen sie nicht. */
 export function listMessages(items, seq, t = Date.now(), dev = null) {
   const rows = items.map(o => {
     const r = [String(o.id).slice(0, 24), String(o.base).slice(0, 16), +o.p, o.cond === 'up' ? 'u' : o.cond === 'down' ? 'd' : 'c', String(o.note || '').slice(0, 40), +o.rearm || 0];
     if (Array.isArray(o.ln) && o.ln.length >= 4) r.push(o.ln.slice(0, 5).map(Number)); else if (o.dyn) r.push(1);
+    if (+o.rep > 0) { if (r.length < 7) r.push(0); r.push(+o.rep); if (+o.fired > 0) r.push(+o.fired); }
     return r;
   });
   const parts = [[]];
@@ -130,6 +133,7 @@ export function takeList(parts, d, time) {
     const x = { id: String(r[0]).slice(0, 24), base: String(r[1]), p: +r[2], cond: condOf(r[3]), note: String(r[4] || '').slice(0, 40), rearm: +r[5] || 0 };
     if (Array.isArray(r[6]) && r[6].length >= 4 && r[6].slice(0, 4).every(v => Number.isFinite(+v))) { x.ln = r[6].slice(0, 5).map(Number); x.dyn = 1; }
     else if (r[6] === 1) x.dyn = 1;
+    if (+r[7] > 0) { x.rep = Math.min(240, +r[7]); if (+r[8] > 0) x.fired = +r[8]; }
     items.push(x);
   }
   // fertige und ältere Teile dieses Geräts wegräumen

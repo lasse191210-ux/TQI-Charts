@@ -4,14 +4,21 @@
 // Ab 1.9.15 wie bei TradingView: das Layout merkt auch das Design (hell / dunkel, Kerzen, Farben), den Zoom, die
 // Seitenleiste und die Größen der Felder; das zuletzt gespeicherte oder geladene Layout einer Anordnung ist das „offene“
 // (Speichern überschreibt es mit einem Klick, auf Wunsch von allein).
+// Ab 1.9.16 merkt ein Layout der „4 Charts“ auch, ob die Ausführung daneben steht, samt ihren zwei Zellen und Größen.
 import { storage } from './util.js';
 
 export const LAYOUTS_KEY = 'tqi-charts:layouts';
 export const APPLY_KEY = 'tqi-charts:layout-apply';
 const MULTI_KEY = 'tqi-charts:multi';
 const FIELDS = ['base', 'market', 'tf', 'chartType', 'template', 'theme', 'candles', 'chartCol', 'lineCol', 'rightOpen', 'rightPanel', 'sp'];
-/** Speicher-Nummern der Zellen je Anordnung ('' = ein Chart). */
-export const layoutSlots = (lay) => ({ '': [1], '2h': [1, 2], '2v': [1, 2], 3: [1, 2, 3], 4: [1, 2, 3, 4], cf: [1, 8, 9], of: [5, 6], of4: [7, 5, 6], mtf: [21, 22, 23, 24], ex: [27, 28] }[lay] || [1]);
+/**
+ * Speicher-Nummern der Zellen je Anordnung ('' = ein Chart). multi = Schalter der Layout-Seite: stehen in den „4 Charts“
+ * die beiden Zellen der Ausführung daneben (mtfEx, ab 1.9.16), gehören sie dazu.
+ */
+export const layoutSlots = (lay, multi = null) => {
+  const s = { '': [1], '2h': [1, 2], '2v': [1, 2], 3: [1, 2, 3], 4: [1, 2, 3, 4], cf: [1, 8, 9], of: [5, 6], of4: [7, 5, 6], mtf: [21, 22, 23, 24], ex: [27, 28] }[lay] || [1];
+  return lay === 'mtf' && multi && multi.mtfEx === true ? [...s, 27, 28] : s;
+};
 const LAY_NAME = { '': '1 Chart', '2h': '2 nebeneinander', '2v': '2 übereinander', 3: '1 groß + 2', 4: '2 × 2', mtf: '4 Zeiteinheiten', ex: 'Ausführung', cf: 'Coin-Orderflow', of: 'Orderflow (ATAS)', of4: 'Chart + Orderflow (ATAS)' };
 export const slotKey = (n) => (n > 1 ? 'tqi-charts:v1:s' + n : 'tqi-charts:v1');
 /** Layouts mit einem Coin für alle Zellen: Name des Eintrags im Speicher der Layout-Seite und die Zelle, die ihn vorgibt. */
@@ -26,7 +33,7 @@ export function layoutInfo(L) {
   const cells = layoutSlots(L.lay).map(n => L.cells[n]).filter(Boolean);
   const coins = cells.map(c => `${c.base || '?'} ${c.chartType === 'tpo' ? 'TPO' : c.tf || ''}`.trim());
   const uniq = L.lay === 'cf' || L.lay === 'ex' ? [cells[0]?.base || '?'] : coins;
-  return `${LAY_NAME[L.lay] || L.lay} · ${uniq.join(', ')}`;
+  return `${LAY_NAME[L.lay] || L.lay} · ${uniq.join(', ')}${L.lay === 'mtf' && L.multi && L.multi.mtfEx === true ? ' · mit Ausführung' : ''}`;
 }
 /** Das „offene“ Layout einer Anordnung ('' = ein Chart): zuletzt dort gespeichert oder geladen – oder null. */
 export function activeLayout(lay = '') {
@@ -54,17 +61,17 @@ export function renameLayout(id, name) {
  */
 export function snapshotLayout(lay, live = {}, multi = null) {
   const cells = {};
-  for (const n of layoutSlots(lay)) {
+  const m = multi || storage.get(MULTI_KEY, {}) || {};
+  for (const n of layoutSlots(lay, m)) {
     const st = live[n] || storage.get(slotKey(n), null);
     if (!st) continue;
     cells[n] = Object.fromEntries(FIELDS.filter(k => st[k] != null).map(k => [k, st[k]]));
   }
-  const m = multi || storage.get(MULTI_KEY, {}) || {};
   // Größen der Felder (ab 1.9.15): Anteil der ersten Spalte bzw. Zeile dieser Anordnung
   const sz = m.sz && typeof m.sz === 'object' && m.sz[lay] && typeof m.sz[lay] === 'object' ? { ...m.sz[lay] } : null;
   // Fadenkreuz: ab 1.9.12 nur gekoppelt, wenn der Schalter an ist; symMtf / drawMtf = „Symbol koppeln“ und „Zeichnungen
-  // koppeln“ im Layout „4 Zeiteinheiten“ (eigene Schalter, anfangs an)
-  return { lay, cells, multi: lay ? { xhair: m.xhair === true, sym: !!m.sym, draw: !!m.draw, flip: !!m.flip, cf3: m.cf3 || 'fp', ...(lay === 'mtf' ? { symMtf: m.symMtf !== false, drawMtf: m.drawMtf !== false } : {}), ...(sz ? { sz } : {}) } : null };
+  // koppeln“ im Layout „4 Zeiteinheiten“ (eigene Schalter, anfangs an); mtfEx = die Ausführung steht daneben (ab 1.9.16)
+  return { lay, cells, multi: lay ? { xhair: m.xhair === true, sym: !!m.sym, draw: !!m.draw, flip: !!m.flip, cf3: m.cf3 || 'fp', ...(lay === 'mtf' ? { symMtf: m.symMtf !== false, drawMtf: m.drawMtf !== false, mtfEx: m.mtfEx === true } : {}), ...(sz ? { sz } : {}) } : null };
 }
 /**
  * Unter einem Namen speichern (gleicher Name wird ersetzt). Gibt den Eintrag zurück; er ist danach das offene Layout

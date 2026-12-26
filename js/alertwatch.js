@@ -6,6 +6,8 @@ import { MARKETS, ATAS_INFO } from './exchanges.js';
 import { tickerStream, TICKER_MARKET } from './tickerstream.js';
 import { claimOnce, alarmClaimKey, uid } from './util.js';
 import { lineAt, crossMoving } from './linealarm.js';
+import { repeatPauseMs } from './alarmbell.js';
+import { rearmDue, rearmList } from './alarmrepeat.js';
 
 const LEAD = 'tqi-charts:alarm-leader';
 const DRAW = 'tqi-charts:draw:';
@@ -15,8 +17,12 @@ export const WATCH_MARKET = TICKER_MARKET;
 const read = (k) => { try { return JSON.parse(localStorage.getItem(k) || 'null'); } catch { return null; } };
 const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* Speicher voll */ } };
 
-/** Alle aktiven (noch nicht ausgelösten) Alarm-Linien aus allen Zeichnungs-Speichern: Basis → Liste. */
-export function allAlerts({ includeFired = false } = {}) {
+/**
+ * Alle aktiven (noch nicht ausgelösten) Alarm-Linien aus allen Zeichnungs-Speichern: Basis → Liste.
+ * includeFired: auch die ausgelösten. resting (ab 1.9.16): zusätzlich die ausgelösten dauerhaften Alarme – sie ruhen nur
+ * und werden nach ihrer Pause wieder scharf; liegt derselbe Alarm noch irgendwo scharf, zählt die scharfe Kopie.
+ */
+export function allAlerts({ includeFired = false, resting = false } = {}) {
   const out = new Map();
   for (let i = 0; i < localStorage.length; i++) {
     const k = localStorage.key(i);
@@ -26,11 +32,12 @@ export function allAlerts({ includeFired = false } = {}) {
     const base = k.slice(DRAW.length).replace(/^s\d+:/, '');
     for (const it of list) {
       if (!it || it.type !== 'alert' || !Array.isArray(it.pts) || !(it.pts[0]?.p > 0)) continue;
-      if (it.fired && !includeFired) continue;
+      if (it.fired && !includeFired && !(resting && it.rep === true)) continue;
       const l = out.get(base) || [];
       let e = l.find(x => x.id === it.id);
+      if (e && resting && e.fired && !it.fired) { e.fired = 0; e.rearm = it.rearm || 0; e.p = it.pts[0].p; }
       // Alarm an einer Linie: ln = schräge Linie zum Nachrechnen, dyn = der Stand bewegt sich, hold = ruht bis dahin
-      if (!e) { e = { id: it.id, base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, rearm: it.rearm || 0, keys: [], ln: Array.isArray(it.ln) ? it.ln : null, dyn: !!it.link, hold: +it.hold || 0, lt: +it.lt || 0 }; l.push(e); }
+      if (!e) { e = { id: it.id, base, p: it.pts[0].p, cond: it.cond || 'cross', note: it.note || '', fired: it.fired || 0, rearm: it.rearm || 0, rep: it.rep === true, keys: [], ln: Array.isArray(it.ln) ? it.ln : null, dyn: !!it.link, hold: +it.hold || 0, lt: +it.lt || 0 }; l.push(e); }
       e.keys.push(k);
       out.set(base, l);
     }
@@ -38,13 +45,17 @@ export function allAlerts({ includeFired = false } = {}) {
   return out;
 }
 
-/** Alarm in allen Speichern als ausgelöst markieren (er kann in mehreren Zellen/Fenstern als Kopie liegen). */
-export function markFired(id, keys, t = Date.now()) {
+/**
+ * Alarm in allen Speichern als ausgelöst markieren (er kann in mehreren Zellen/Fenstern als Kopie liegen).
+ * again (ab 1.9.16): ein dauerhafter Alarm hat – von einem anderen Gerät gemeldet – noch einmal ausgelöst, bevor er hier
+ * wieder scharf gestellt war: dann zählt der neue Zeitpunkt (die Pause läuft ab dem letzten Auslösen).
+ */
+export function markFired(id, keys, t = Date.now(), again = false) {
   for (const k of new Set(keys)) {
     const list = read(k);
     if (!Array.isArray(list)) continue;
     let hit = false;
-    for (const it of list) if (it && it.id === id && !it.fired) { it.fired = t; hit = true; }
+    for (const it of list) if (it && it.id === id && (!it.fired || (again && it.fired < t))) { it.fired = t; hit = true; }
     if (hit) write(k, list);
   }
 }
@@ -74,6 +85,23 @@ export class AlertWatch {
     const l = read(LEAD), now = Date.now();
     if (!l || l.id === this.me || now - (+l.t || 0) > STALE) write(LEAD, { id: this.me, t: now });
     this._readLead();
+    this.rearmRepeating(now);
+  }
+  /**
+   * Dauerhafte Alarme (ab 1.9.16): ist die Pause nach dem Auslösen um, werden sie von allein wieder scharf – genau wie
+   * mit dem Knopf „wieder aktivieren“ (neuer Zeitpunkt in rearm, damit auch die anderen Geräte sie wieder prüfen).
+   * Das macht nur der Wächter, für alle Speicher; die Liste des offenen Charts stellt er im Chart um (der schreibt sie
+   * zurück). Die Alarm-Leiste zeichnet sich selbst neu (sie schaut alle paar Sekunden nach).
+   */
+  rearmRepeating(now = Date.now()) {
+    if (!this.lead) return false;
+    const pause = repeatPauseMs(), d = this.app.drawings;
+    const ownKey = d && d._key ? d._key : null;
+    let any = false;
+    if (ownKey && !d.drag && !d.pending && rearmList(d.items, now, pause)) { d._changed(); any = true; }
+    if (rearmDue(now, pause, ownKey).length) { any = true; this.app.sync?.dirty?.(); this.app.remoteWatch?.soon?.(); }
+    if (any) this.refresh();
+    return any;
   }
   _readLead() {
     const l = read(LEAD);
@@ -164,7 +192,7 @@ export class AlertWatch {
     // eigener Chart zeigt denselben Alarm: dort auch als ausgelöst markieren
     const own = this.app.drawings?.items?.find(x => x.id === it.id);
     if (own && !own.fired) { own.fired = t; this.app.drawings._changed(); }
-    this.app.alerts?.announce({ base: it.base, level: it.p, up, price, note: it.note, id: it.id, rearm: it.rearm });
+    this.app.alerts?.announce({ base: it.base, level: it.p, up, price, note: it.note, id: it.id, rearm: it.rearm, t });
   }
   _close() { this.sock?.stop(); this.sock = null; this.sockKey = ''; this.local?.stop(); this.local = null; this.localKey = ''; }
 }

@@ -28,10 +28,13 @@ export class ObjAlerts {
   list() { return (this.app.drawings?.items || []).filter(x => x && x.type === 'alert' && x.link); }
   /** Alarm, der an dieser Zeichnung hängt (oder null) – part: an welchem Teil (0 = die Linie selbst, ±n = Band beim Anchored VWAP). */
   ofDrawing(it, part = 0) { return this.list().find(x => x.link.k === 'draw' && x.link.id === it.id && (x.link.part || 0) === part) || null; }
-  /** Scharfer Alarm an genau dieser Linie (target wie aus targets()) – oder null. */
+  /**
+   * Scharfer Alarm an genau dieser Linie (target wie aus targets()) – oder null. Ein dauerhafter Alarm, der nach dem
+   * Auslösen nur ruht (ab 1.9.16), hängt weiter an der Linie: er zählt mit, sonst käme in der Pause ein zweiter dazu.
+   */
   activeOn(target) {
     if (!target) return null;
-    return this.list().find(x => !x.fired && (target.k === 'draw'
+    return this.list().find(x => (!x.fired || x.rep === true) && (target.k === 'draw'
       ? x.link.k === 'draw' && x.link.id === target.id && (x.link.part || 0) === (target.part || 0)
       : x.link.k === 'ind' && x.link.uid === target.uid && x.link.label === target.label)) || null;
   }

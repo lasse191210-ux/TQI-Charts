@@ -101,6 +101,45 @@ test('Kurzbeschreibung der Layouts', () => {
   assert.deepEqual(L.layoutSlots('ex'), [27, 28]);
 });
 
+test('„4 Charts“ mit Ausführung (ab 1.9.16): das Layout merkt die Spalte, ihre zwei Zellen und ihre Größen', () => {
+  mem.clear();
+  const four = { 21: cell({ template: 'mtf', tf: '30m' }), 22: cell({ template: 'mtf', tf: '1h' }), 23: cell({ template: 'mtf', tf: '4h' }), 24: cell({ template: 'mtf', tf: '1D' }) };
+  const live = { ...four, 27: cell({ base: 'ETH' }), 28: cell({ base: 'ETH', tf: '1m', template: 'exheat' }) };
+  assert.deepEqual(L.layoutSlots('mtf'), [21, 22, 23, 24]);
+  assert.deepEqual(L.layoutSlots('mtf', { mtfEx: true }), [21, 22, 23, 24, 27, 28]);
+  assert.deepEqual(L.layoutSlots('mtf', { mtfEx: false }), [21, 22, 23, 24]);
+  assert.deepEqual(L.layoutSlots('ex', { mtfEx: true }), [27, 28], 'andere Anordnungen kümmert der Schalter nicht');
+  assert.deepEqual(L.layoutSlots('4', { mtfEx: true }), [1, 2, 3, 4]);
+  // mit Spalte: sechs Zellen, Schalter und Größen (x = Anteil der Spalte, xr = Anteil der Delta-Kerzen darin)
+  const mit = L.snapshotLayout('mtf', live, { mtfEx: true, sz: { mtf: { c: 0.4, r: 0.45, x: 0.35, xr: 0.6 } } });
+  assert.deepEqual(Object.keys(mit.cells), ['21', '22', '23', '24', '27', '28']);
+  assert.equal(mit.multi.mtfEx, true);
+  assert.deepEqual(mit.multi.sz, { c: 0.4, r: 0.45, x: 0.35, xr: 0.6 });
+  // ohne Spalte: nur die vier Charts – auch wenn die Zellen der Ausführung offen waren oder noch gespeichert sind
+  mem.set('tqi-charts:v1:s27', JSON.stringify(cell()));
+  const ohne = L.snapshotLayout('mtf', live, { mtfEx: false });
+  assert.deepEqual(Object.keys(ohne.cells), ['21', '22', '23', '24']);
+  assert.equal(ohne.multi.mtfEx, false);
+  assert.equal(L.snapshotLayout('mtf', four, {}).multi.mtfEx, false, 'ohne Angabe: aus');
+  assert.ok(!('mtfEx' in L.snapshotLayout('4', { 1: cell() }, { mtfEx: true }).multi), 'der Schalter gehört nur zu den „4 Charts“');
+  // Laden stellt den Schalter; ein Layout von vor 1.9.16 (ohne Angabe) lässt ihn, wie er ist
+  const a = L.saveLayout('Mit', mit), b = L.saveLayout('Ohne', ohne);
+  mem.set(MULTI, JSON.stringify({ mtfEx: false, symMtf: true }));
+  assert.equal(L.loadLayout(a), '?multi=mtf');
+  assert.equal(read(MULTI).mtfEx, true);
+  assert.deepEqual(read(MULTI).sz.mtf, { c: 0.4, r: 0.45, x: 0.35, xr: 0.6 });
+  assert.deepEqual(Object.keys(read('tqi-charts:layout-apply').cells), ['21', '22', '23', '24', '27', '28']);
+  L.loadLayout(b);
+  assert.equal(read(MULTI).mtfEx, false);
+  const alt = { id: 'alt', name: 'Alt', lay: 'mtf', cells: { 21: cell(), 22: cell(), 23: cell(), 24: cell() }, multi: { xhair: false, sym: false, draw: false, symMtf: true, drawMtf: true } };
+  mem.set(MULTI, JSON.stringify({ mtfEx: true }));
+  L.loadLayout(alt);
+  assert.equal(read(MULTI).mtfEx, true, 'altes Layout ohne Angabe lässt die Spalte, wie sie ist');
+  // Kurzbeschreibung nennt die Spalte
+  assert.ok(L.layoutInfo(a).endsWith(' · mit Ausführung'), L.layoutInfo(a));
+  assert.ok(!L.layoutInfo(b).includes('Ausführung'), L.layoutInfo(b));
+});
+
 test('Orderbuch-Spalte: Schritt der Zeilen ist glatt und nie kleiner als verlangt', () => {
   for (const [x, want] of [[0.7, 1], [1, 1], [1.2, 2], [2.1, 2.5], [2.6, 5], [5.5, 10], [37, 50], [100, 100], [130, 200], [0.013, 0.02], [0.00041, 0.0005], [9999, 10000]]) {
     const s = B.stepAtLeast(x);

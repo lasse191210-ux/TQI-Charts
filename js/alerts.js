@@ -1,5 +1,7 @@
 // Preis-Alarme: Alarm-Linien (Zeichenwerkzeug „Alarm“) werden bei jedem Trade geprüft – die des offenen Charts hier,
 // die aller anderen Symbole im Alarm-Wächter (alertwatch.js), damit du das Symbol nicht offen haben musst.
+// Ein Alarm klingelt nur einmal und ist dann aus – oder er ist „dauerhaft“ (ab 1.9.16, siehe alarmrepeat.js): dann wird er
+// nach einer kurzen Pause von allein wieder scharf und klingelt bei jeder neuen Berührung.
 // Auslösung: Wecker (klingelt bis zum Wegklicken), Hinweis im Chart, Vibration, System-Benachrichtigung und – wenn eingerichtet –
 // Nachricht aufs Handy (ntfy, Discord, Telegram). Funktioniert, solange TQI Charts offen ist (PC reicht, auch im Hintergrund).
 import { fmtPrice, claimOnce, alarmClaimKey } from './util.js';
@@ -54,11 +56,11 @@ export class Alerts {
     it.fired = Date.now();
     a.drawings._changed();
     if (!claimOnce(alarmClaimKey(it.id, it.rearm), 30000)) return; // schon in einer anderen Zelle / einem anderen Fenster gemeldet
-    this.announce({ base: a.state.base, level: it.pts[0].p, up, price, note: it.note, id: it.id, rearm: it.rearm });
+    this.announce({ base: a.state.base, level: it.pts[0].p, up, price, note: it.note, id: it.id, rearm: it.rearm, t: it.fired });
   }
 
   /** Ausgelösten Preis-Alarm melden: Wecker, Hinweis, Vibration, System-Benachrichtigung, Handy. */
-  announce({ base, level, up, price, note, id, push, rearm }) {
+  announce({ base, level, up, price, note, id, push, rearm, t }) {
     const a = this.app;
     const own = base === a.state.base;
     const name = own ? a.market.ticker(base) : base;
@@ -69,14 +71,14 @@ export class Alerts {
     a.ui.toast('🔔 Alarm: ' + full, 'alert', 12000);
     // Alarme auf allen Geräten: hat ein anderes Gerät oder der Wächter schon gemeldet, keine zweite Handy-Nachricht;
     // sonst aufs Handy schicken und den anderen Bescheid geben (mit dem Ergebnis: ging die Handy-Nachricht raus?)
-    const viaVps = !!id && !!a.remoteWatch?.firedRemotely(id);
+    const viaVps = !!id && !!a.remoteWatch?.firedRemotely(id, rearm);
     const la = a.lvAlerts;
     const sent = push !== false && !viaVps && la?.cfg.push && la.pushReady ? la.send('🔔 Alarm: ' + full, { urgent: true }).catch(() => null) : null;
     if (id && !viaVps && a.remoteWatch?.on) {
       Promise.resolve(sent).then((r) => {
         // ps = 1: Nachricht ist raus – oder bewusst abgeschaltet; ps = 0: nicht eingerichtet oder fehlgeschlagen (dann schickt der Wächter)
         const ps = sent ? (r && r.sent > r.failed ? 1 : 0) : (la?.pushReady ? 1 : 0);
-        a.remoteWatch.onLocalFire({ id, base, level, up, price, note, ps });
+        a.remoteWatch.onLocalFire({ id, base, level, up, price, note, ps, t });
       });
     }
     this.ring(full, { id, base, level });

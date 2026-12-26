@@ -5,6 +5,8 @@
 //   – Alarm am Handy gesetzt, PC offen: der PC prüft ihn mit, klingelt und schickt die Handy-Nachricht.
 //   – Alarm am PC gesetzt: der PC klingelt und schickt aufs Handy; ist das Handy offen, meldet es den Alarm auch.
 //   – alles aus: der Wächter auf dem VPS prüft und schickt aufs Handy; die Geräte melden es beim nächsten Öffnen nach.
+// Dauerhafte Alarme (ab 1.9.16, siehe alarmrepeat.js): sie bleiben auch ausgelöst in der Liste (mit Pause und Zeitpunkt),
+// damit die anderen Geräte und der Wächter sie nach der Pause von allein wieder prüfen – auch wenn dieses Gerät dann aus ist.
 import { RW_KEY, makeCode, makeJoin, parseJoin, publish, poll, unseen, listMessages, takeList, liveUrl } from './remoteproto.js';
 import { NTFY_RE, newNtfyTopic, pushCfg } from './push.js';
 import { allAlerts, markFired } from './alertwatch.js';
@@ -12,6 +14,8 @@ import { lineAt } from './linealarm.js';
 import { logAlarm } from './alarmlog.js';
 import { ATAS_INFO, LiveSocket } from './exchanges.js';
 import { fmtPrice, fmtTime, claimOnce, alarmClaimKey } from './util.js';
+import { repeatMin, repeatPauseMs } from './alarmbell.js';
+import { restUntil, armStamp, repTol } from './alarmrepeat.js';
 
 const read = () => { try { return JSON.parse(localStorage.getItem(RW_KEY) || 'null') || {}; } catch { return {}; } };
 const POLL_MS = 30000, PING_MS = 3600e3, PONG_WAIT = 25000;
@@ -118,13 +122,15 @@ export class RemoteWatch {
 
   /** Aktive Preis-Alarme aller Coins (ohne das ATAS-Symbol – dafür gibt es auf den anderen Geräten keine Kurse). */
   collect() {
-    const out = [], now = Date.now();
+    const out = [], now = Date.now(), rep = repeatMin();
     this._lp ||= new Map();   // Alarme an Linien: zuletzt gemeldeter Stand { p, t }
     const ids = new Set();
-    for (const [base, list] of allAlerts()) {
+    for (const [base, list] of allAlerts({ resting: true })) {
       if (ATAS_INFO && base === ATAS_INFO.symbol) continue;
       for (const o of list) {
         const x = { id: o.id, base, p: o.p, cond: o.cond, note: o.note, rearm: o.rearm || 0 };
+        // dauerhaft: die Pause mitgeben – und ruht er gerade, auch seit wann (die anderen prüfen ihn danach wieder)
+        if (o.rep) { x.rep = rep; if (o.fired) x.fired = o.fired; }
         if (o.dyn || o.ln) {
           // ruht gerade (Linie hat neu angesetzt): die anderen prüfen ihn so lange nicht
           if (o.hold > now) continue;
@@ -150,12 +156,14 @@ export class RemoteWatch {
   foreignAlerts() {
     const out = new Map();
     if (!this.on) return out;
-    const seen = this.cfg.seen || {};
+    const seen = this.cfg.seen || {}, now = Date.now();
     for (const f of Object.values(this.cfg.foreign || {})) {
       for (const o of f.items || []) {
-        if (seen[o.id] && !((o.rearm || 0) > seen[o.id])) continue;
+        // schon gemeldet: aus – ein dauerhafter Alarm ruht nur und ist nach seiner Pause wieder scharf (als neuer Fall)
+        const last = Math.max(+seen[o.id] || 0, +o.fired || 0);
+        if (restUntil(o, last) > now) continue;
         const l = out.get(o.base) || [];
-        if (!l.some(x => x.id === o.id)) l.push({ id: o.id, base: o.base, p: o.p, cond: o.cond, note: o.note, rearm: o.rearm || 0, fired: 0, keys: [], foreign: f.name || 'Gerät', ln: o.ln || null, dyn: !!o.dyn, hold: 0 });
+        if (!l.some(x => x.id === o.id)) l.push({ id: o.id, base: o.base, p: o.p, cond: o.cond, note: o.note, rearm: armStamp(o, last), fired: 0, keys: [], foreign: f.name || 'Gerät', ln: o.ln || null, dyn: !!o.dyn, hold: 0 });
         out.set(o.base, l);
       }
     }
@@ -164,8 +172,8 @@ export class RemoteWatch {
   /** Für die Anzeige: alle Alarme der anderen Geräte mit Gerätename. */
   foreignList() {
     const out = [];
-    const seen = this.cfg.seen || {};
-    if (this.on) for (const f of Object.values(this.cfg.foreign || {})) for (const o of f.items || []) out.push({ ...o, dev: f.name || 'Gerät', fired: seen[o.id] && !((o.rearm || 0) > seen[o.id]) ? seen[o.id] : 0 });
+    const seen = this.cfg.seen || {}, now = Date.now();
+    if (this.on) for (const f of Object.values(this.cfg.foreign || {})) for (const o of f.items || []) { const last = Math.max(+seen[o.id] || 0, +o.fired || 0); out.push({ ...o, dev: f.name || 'Gerät', fired: restUntil(o, last) > now ? last : 0 }); }
     return out.sort((a, b) => a.base.localeCompare(b.base) || b.p - a.p);
   }
   /** Ein Wächter mit alter Version kennt nur eine Liste: dann schickt nur das Gerät, das die Verbindung angelegt hat. */
@@ -196,9 +204,9 @@ export class RemoteWatch {
   }
   _note(id, t) { this.save({ seen: { ...(this.cfg.seen || {}), [id]: t } }); }
   /** Dieses Gerät hat einen eigenen Alarm ausgelöst: den anderen und dem Wächter sagen (ps: Handy-Nachricht ist raus). */
-  onLocalFire({ id, base, level, up, price, note, ps = 1 }) {
+  onLocalFire({ id, base, level, up, price, note, ps = 1, t }) {
     if (!this.on || !id) return;
-    this._fired({ id, base, level, up, price, note, ps });
+    this._fired({ id, base, level, up, price, note, ps, t });
   }
   /**
    * Ein Alarm eines anderen Geräts ist hier ausgelöst: sofort hier melden (Wecker, Hinweis, Verlauf). Aufs Handy schicken
@@ -206,6 +214,7 @@ export class RemoteWatch {
    */
   foreignFired(it, up, price, t = Date.now()) {
     const a = this.app;
+    this.others.delete(it.id);   // neuer Fall (dauerhafter Alarm nach seiner Pause): was andere früher gemeldet haben, zählt nicht mehr
     this._note(it.id, t);
     const full = `${it.base} ${up ? '↑' : '↓'} ${fmtPrice(it.p)}${it.note ? ' · ' + it.note : ''} (Kurs ${fmtPrice(price)})`;
     logAlarm({ t, k: 'p', b: it.base, x: full, id: it.id, src: 'dev', after: it.rearm });
@@ -221,8 +230,12 @@ export class RemoteWatch {
       this._fired({ id: it.id, base: it.base, level: it.p, up, price, note: it.note, ps, t });
     }, FOREIGN_WAIT);
   }
-  /** Hat ein anderes Gerät oder der Wächter diesen Alarm schon gemeldet (dann keine zweite Handy-Nachricht)? */
-  firedRemotely(id) { const t = this.cfg.seen?.[id]; return !!t && Date.now() - t < 10 * 60000; }
+  /**
+   * Hat ein anderes Gerät oder der Wächter diesen Alarm schon gemeldet (dann keine zweite Handy-Nachricht)?
+   * rearm: seit wann der Alarm hier scharf ist – eine Meldung von davor gehört zu einem früheren Fall (wieder scharf
+   * gestellt oder ein dauerhafter Alarm nach seiner Pause) und zählt nicht.
+   */
+  firedRemotely(id, rearm = 0) { const t = this.cfg.seen?.[id]; return !!t && Date.now() - t < 10 * 60000 && !((+rearm || 0) > t); }
   async ping() {
     if (!this.on) return;
     this.pingT = Date.now();
@@ -265,7 +278,7 @@ export class RemoteWatch {
         if (d.k === 'fired' && d.id && !mine) {
           const t = +d.t || m.time;
           this.others.add(d.id);
-          if (!seen[d.id] || t > seen[d.id] + 1000) { seen[d.id] = t; fired.push([d, t]); }
+          if (!seen[d.id] || t > seen[d.id] + 1000) { fired.push([d, t, +seen[d.id] || 0]); seen[d.id] = t; }
         } else if (d.k === 'list' && d.dv && !mine) {
           const got = takeList(this.parts, d, m.time);
           if (got && got.t >= (foreign[got.dv]?.t || 0)) {
@@ -280,7 +293,7 @@ export class RemoteWatch {
           const p = { t: +d.t || m.time, n: +d.n || 0, since: +d.since || 0, ver: /^\d+(\.\d+){1,3}$/.test(String(d.ver || '')) ? String(d.ver) : '' };
           if (!this.pong || p.t >= this.pong.t) this.pong = p;
           patch.wSeen = true; patch.multi = +d.m >= 1;
-          for (const [id, t] of d.fired || []) if (!seen[id]) { seen[id] = +t; this.others.add(id); fired.push([{ id, by: 'vps' }, +t]); }
+          for (const [id, t] of d.fired || []) if (!seen[id]) { seen[id] = +t; this.others.add(id); fired.push([{ id, by: 'vps' }, +t, 0]); }
         }
       }
       for (const [id, t] of Object.entries(seen)) if (Date.now() - t > 14 * 864e5) delete seen[id];
@@ -288,7 +301,7 @@ export class RemoteWatch {
       for (const [dv, f] of Object.entries(foreign)) if (!(f.items || []).length && Date.now() - (f.t || 0) > 14 * 864e5) { delete foreign[dv]; lists = true; }
       for (const dv of Object.keys(foreign).sort((a, b) => (foreign[b].t || 0) - (foreign[a].t || 0)).slice(8)) { delete foreign[dv]; lists = true; }
       if (msgs.length || lists) this.save({ lastT, ids, seen, pong: this.pong, foreign, ...patch });
-      for (const [d, t] of fired) this._remoteFired(d, t);
+      for (const [d, t, prev] of fired) this._remoteFired(d, t, prev);
       if (lists || fired.length) this.app.alertWatch?.refresh();
       this.err = null;
       await this.publishList();
@@ -299,19 +312,25 @@ export class RemoteWatch {
   /**
    * Ein anderes Gerät oder der Wächter hat einen Alarm ausgelöst: hier als ausgelöst markieren, in den Verlauf schreiben
    * und – wenn es gerade erst passiert ist – klingeln (ohne noch eine Handy-Nachricht).
+   * prev: wann dieser Alarm davor zuletzt von anderen gemeldet wurde (0 = noch nie).
    */
-  _remoteFired(d, t) {
+  _remoteFired(d, t, prev = 0) {
     const a = this.app;
     let hit = null;
     for (const [base, list] of allAlerts({ includeFired: true })) for (const o of list) if (o.id === d.id) hit = { ...o, base };
     let info, rearm = 0;   // rearm: wann der Alarm zuletzt scharf gestellt wurde – was davor im Verlauf steht, ist ein anderer Fall
     if (hit) {
-      if (hit.fired || (hit.rearm || 0) > t) return;
-      claimOnce(alarmClaimKey(hit.id, hit.rearm), 30000);
-      rearm = hit.rearm || 0;
-      markFired(hit.id, hit.keys, t);
+      if ((hit.rearm || 0) > t) return;
+      // schon ausgelöst: fertig – außer ein dauerhafter Alarm hat nach seiner Pause noch einmal ausgelöst, während dieses
+      // Gerät aus war (der Wächter prüft ihn dann von allein weiter): das ist ein neuer Fall
+      const pause = repeatPauseMs();
+      const again = !!hit.fired && hit.rep && t - hit.fired >= pause - repTol(pause);
+      if (hit.fired && !again) return;
+      rearm = again ? Math.min(t, Math.max(hit.rearm || 0, hit.fired + pause)) : hit.rearm || 0;
+      claimOnce(alarmClaimKey(hit.id, rearm), 30000);
+      markFired(hit.id, hit.keys, t, again);
       const own = a.drawings?.items?.find(x => x.id === hit.id);
-      if (own && !own.fired) { own.fired = t; a.drawings._changed(); }
+      if (own && (!own.fired || (again && own.fired < t))) { own.fired = t; a.drawings._changed(); }
       info = { base: hit.base, p: hit.p, up: d.up != null ? !!d.up : hit.cond !== 'down', note: hit.note, px: +d.px || 0 };
     } else {
       // Alarm eines anderen Geräts: Angaben aus der Meldung, sonst aus dessen Liste
@@ -322,8 +341,13 @@ export class RemoteWatch {
       // inzwischen wieder scharf gestellt (Meldung von vorher, z. B. beim Öffnen nachgelesen): das ist der alte Fall – er darf
       // den wieder scharfen Alarm hier nicht als „schon gemeldet“ sperren
       const stale = (f?.rearm || 0) > t;
-      if (!claimOnce(alarmClaimKey(d.id, stale ? -1 : f?.rearm), 30000)) return;   // hier schon gemeldet (dieses Gerät hat ihn selbst mit geprüft)
-      rearm = stale ? 0 : f?.rearm || 0;
+      // dauerhafter Alarm, der davor schon einmal gemeldet war: innerhalb seiner Pause ist es dieselbe Berührung (ein
+      // zweites Gerät meldet sie auch) – danach ein neuer Fall, scharf seit dem Ende der Pause
+      const rest = f && !stale && prev > 0 ? restUntil(f, prev) : 0;
+      if (rest > 0 && rest < Infinity && t < rest - repTol(rest - prev)) return;
+      const stamp = stale ? -1 : rest > 0 && rest < Infinity ? Math.min(t, Math.max(f.rearm || 0, rest)) : f?.rearm;
+      if (!claimOnce(alarmClaimKey(d.id, stamp), 30000)) return;   // hier schon gemeldet (dieses Gerät hat ihn selbst mit geprüft)
+      rearm = stale ? 0 : +stamp || 0;
       info = { base, p, up: d.up != null ? !!d.up : f?.cond !== 'down', note: String(d.note || f?.note || '').slice(0, 40), px: +d.px || 0 };
     }
     const who = d.by === 'vps' ? 'vom Wächter auf dem VPS gemeldet' : `von ${String(d.dn || 'einem anderen Gerät').slice(0, 20)} gemeldet`;
