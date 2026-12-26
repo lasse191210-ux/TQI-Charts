@@ -85,7 +85,12 @@ export class Drawings {
    * des normalen Charts erscheinen dort nicht. Die vier Zellen des Layouts „4 Zeiteinheiten“ (Speicher 21 … 24) nutzen
    * immer den der Vorlage „4 Charts“ – ab 1.9.16 auch die beiden Zellen der Ausführung, wenn sie neben den „4 Charts“ stehen.
    */
-  get store() { return (APP.slot >= 21 && APP.slot <= 24) || APP.exIn === 'mtf' ? TPL_DRAW.mtf : (TPL_DRAW[this.app.state.template] || 0); }
+  get store() {
+    // Workspace (ab 1.9.18): alle Fenster zeigen dieselben Einzeichnungen je Coin – die des normalen Charts oder, wenn im
+    // Workspace so gewählt, die der „4 Charts“. Nur ein TPO-Fenster behält die eigenen der TPO-Ansicht.
+    if (APP.ws) return this.app.state.template === 'tpo' ? TPL_DRAW.tpo : APP.wsDraw === 'mtf' ? TPL_DRAW.mtf : 0;
+    return (APP.slot >= 21 && APP.slot <= 24) || APP.exIn === 'mtf' ? TPL_DRAW.mtf : (TPL_DRAW[this.app.state.template] || 0);
+  }
   /** Gemeinsamer Speicher der Vorlage (Haupt-Chart und gekoppelte Zellen). */
   get sharedKey() { const n = this.store; return 'tqi-charts:draw:' + (n ? 's' + n + ':' : '') + this.app.state.base; }
   /**
@@ -96,7 +101,7 @@ export class Drawings {
     // Ansicht „Ausführung“ (ab 1.9.15): beide Zellen zeigen immer die Einzeichnungen des normalen Charts – deine Linien
     // und Alarme stehen dort, wo du ausführst, und ein Alarm von dort gilt überall. Neben den „4 Charts“ (ab 1.9.16)
     // sind es die Einzeichnungen der „4 Charts“ (siehe store).
-    if (APP.ex) return this.sharedKey;
+    if (APP.ex || APP.ws) return this.sharedKey;
     const m = storage.get('tqi-charts:multi', {}) || {};
     const linked = APP.embed && (APP.slot >= 21 ? m.drawMtf !== false : !!m.draw);
     return APP.slot > 1 && !linked ? 'tqi-charts:draw:s' + APP.slot + ':' + this.app.state.base : this.sharedKey;

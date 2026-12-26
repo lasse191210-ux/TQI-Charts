@@ -1085,3 +1085,71 @@ body.flow-host .app { display: block; height: 100vh; height: 100dvh; }
 .ap-row .tb.icon.ap-rep { width: auto; min-width: 24px; padding: 0 3px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .ap-row .tb.icon.ap-rep.on { opacity: 1; color: var(--accent2); font-size: 15px; }
 .ap-top .chk + .chk { margin-left: 4px; }
+
+/* Workspace (ab 1.9.18): frei angeordnete Fenster – Köpfe mit Reitern, Trenner, Vorschau beim Andocken */
+.ws-desk { flex: 1; min-height: 0; position: relative; overflow: hidden; background: var(--border); }
+.ws-heads, .ws-splits { position: absolute; inset: 0; pointer-events: none; }
+.ws-head { position: absolute; height: 28px; box-sizing: border-box; display: flex; align-items: stretch; background: var(--panel2); border-bottom: 1px solid var(--border); pointer-events: auto; font-size: 12.5px; overflow: hidden; }
+.ws-tabrow { flex: 1; min-width: 0; display: flex; overflow: hidden; }
+.ws-tab { display: flex; align-items: center; gap: 6px; padding: 0 3px 0 8px; min-width: 44px; max-width: 260px; border-right: 1px solid var(--border); color: var(--muted); cursor: grab; user-select: none; -webkit-user-select: none; touch-action: none; }
+.ws-tab.on { background: var(--bg); color: var(--text); font-weight: 600; }
+.ws-tab:hover { color: var(--text); }
+.ws-tt { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ws-dot { display: inline-block; width: 12px; height: 12px; flex: none; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--muted); background: transparent; padding: 0; cursor: pointer; }
+.ws-dot.l1 { background: #2962ff; border-color: #2962ff; }
+.ws-dot.l2 { background: #ff9800; border-color: #ff9800; }
+.ws-dot.l3 { background: #00a37a; border-color: #00a37a; }
+.ws-dot.l4 { background: #9c27b0; border-color: #9c27b0; }
+.ws-x, .ws-hb { flex: none; width: 22px; height: 22px; align-self: center; display: inline-flex; align-items: center; justify-content: center; border: 0; background: transparent; color: var(--muted); border-radius: 4px; cursor: pointer; padding: 0; }
+.ws-x svg, .ws-hb svg { width: 14px; height: 14px; }
+.ws-hb { margin: 0 3px; }
+.ws-hb svg { width: 16px; height: 16px; }
+.ws-x:hover, .ws-hb:hover { background: var(--hover); color: var(--text); }
+.ws-tab:not(.on) .ws-x { opacity: .55; }
+.ws-win { position: absolute; overflow: hidden; background: var(--bg); }
+.ws-win.off { display: none; }
+.ws-win iframe { position: absolute; left: 0; top: 0; border: 0; transform-origin: 0 0; }
+.ws-desk.press .ws-win iframe { pointer-events: none; }
+.ws-split { position: absolute; pointer-events: auto; z-index: 3; }
+.ws-split.v { cursor: col-resize; }
+.ws-split.h { cursor: row-resize; }
+.ws-split::after { content: ''; position: absolute; inset: 0; }
+.ws-split.v::after { left: -4px; right: -4px; }
+.ws-split.h::after { top: -4px; bottom: -4px; }
+.ws-split:hover, .ws-split.on { background: var(--accent); }
+.ws-drop { position: absolute; z-index: 5; box-sizing: border-box; background: var(--accentw); border: 2px solid var(--accent); border-radius: 4px; pointer-events: none; }
+.ws-drop[hidden] { display: none; }
+.ws-ghost { position: fixed; z-index: 60; padding: 4px 10px; border-radius: 6px; background: var(--panel); color: var(--text); border: 1px solid var(--border2); box-shadow: 0 6px 20px rgba(0, 0, 0, .25); font-size: 12.5px; font-weight: 600; pointer-events: none; white-space: nowrap; }
+.ws-empty { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: var(--bg); overflow: auto; padding: 16px; box-sizing: border-box; }
+.ws-desk.empty .ws-empty { display: flex; }
+.ws-ebox { max-width: 760px; text-align: center; }
+.ws-ebox h2 { margin: 0 0 6px; font-size: 20px; color: var(--text); }
+.ws-ebox p { margin: 0 0 16px; color: var(--muted); font-size: 13.5px; line-height: 1.45; }
+.ws-pre { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; text-align: left; }
+.ws-card { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border: 1px solid var(--border2); border-radius: 10px; background: var(--panel); color: var(--text); cursor: pointer; font: inherit; text-align: left; }
+.ws-card:hover { border-color: var(--accent); background: var(--hover); }
+.ws-card b { font-size: 14px; }
+.ws-card small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.ws-pop { position: fixed; z-index: 70; min-width: 250px; max-width: 370px; max-height: 82vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 30px rgba(0, 0, 0, .2); padding: 6px 0; font-size: 13px; }
+.ws-pop .mi.muted span { white-space: normal; line-height: 1.4; color: var(--muted); font-size: 12.5px; padding: 6px 0; }
+.ws-pop .msep:first-child { border-top: 0; margin-top: 0; }
+.ws-pop .ws-dot { cursor: inherit; }
+.ws-list { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.mh-bar .tb.ws-w { gap: 6px; padding: 0 9px; max-width: 190px; }
+.mh-bar .tb.ws-w b { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; border-radius: 5px; background: var(--hover); font-size: 11.5px; font-weight: 600; color: var(--text2); }
+.mh-bar .tb.ws-w.on b { background: var(--accent); color: #fff; }
+.mh-bar .tb.ws-w span { overflow: hidden; text-overflow: ellipsis; }
+.mh-bar .tb.ws-w.on span { color: var(--text); font-weight: 600; }
+.mh-bar .tb.ws-new { padding: 0 6px; }
+.mh-bar .tb.ws-new svg { width: 18px; height: 18px; }
+.ws-chips { display: flex; align-items: center; gap: 8px; margin: 0 6px; min-width: 0; overflow: hidden; }
+.ws-chip { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 12.5px; color: var(--text2); }
+.ws-chip .ws-dot { cursor: default; width: 10px; height: 10px; }
+.ws-bar.n1 .ws-w:not(.on) span, .ws-bar.n2 .ws-chips, .ws-bar.n3 .chk em, .ws-bar.n3 #wsAdd span, .ws-bar.n3 #wsMore span, .ws-bar.n3 #mhOne span, .ws-bar.n4 .brand span, .ws-bar.n4 .ws-w.on span { display: none; }
+.ws-tabs1 { overflow-x: auto; scrollbar-width: none; min-width: 0; flex: 0 1 auto; }
+.ws-tabs1::-webkit-scrollbar { display: none; }
+.ws-bar1 .grow { min-width: 4px; }
+.ws-desk.one .ws-pre { grid-template-columns: minmax(0, 1fr); }
+/* Knopf „Workspace“ in der Leiste der festen Ansichten: die Anordnungs-Knöpfe rücken enger zusammen, damit die Leiste nicht breiter wird */
+.mh-bar .tb[data-lay] + .tb[data-lay], .mh-bar #mhWs { margin-left: -4px; }
+.mh-bar #mhWs { padding: 0 4px; min-width: 30px; }

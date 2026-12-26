@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.17', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.18', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -37,6 +37,10 @@ export const TPL_MAIN = ['bild', 'mtf', 'tpo', 'ex'];
  * (Zellen 1 … 9, Fenster 10 … 20, „4 Charts“ 21 … 24, eigene Einzeichnungen 25 / 26).
  */
 export const EX_SLOTS = { fp: 27, heat: 28 };
+/**
+ * Workspace (ab 1.9.18): jedes Fenster hat einen eigenen Speicher aus diesem Bereich – über allen bisherigen Nummern.
+ */
+export const WS_SLOT0 = 40, WS_SLOT1 = 199;
 /** Welche Zelle der Ansicht „Ausführung“ ist dieser Speicher? 'fp', 'heat' oder null. */
 export const exCell = (slot) => (slot === EX_SLOTS.fp ? 'fp' : slot === EX_SLOTS.heat ? 'heat' : null);
 

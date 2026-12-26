@@ -2086,6 +2086,7 @@ export class UI {
       <div class="msep">Vorlagen</div>
       ${shown.map(k => this.templateRow(k)).join('')}
       ${rest.length ? `<div class="mi act" data-act="more">${ICON.grid}<span>Weitere Vorlagen (${rest.length}) …</span></div>` : ''}
+      ${APP.ws ? '' : `<div class="mi act" data-act="ws" title="Statt einer festen Ansicht: Chart, Delta-Kerzen, Heatmap, TPO und Tape als Fenster, die du frei anordnest, andockst und koppelst – mit dem Coin dieses Charts">${ICON.cols}<span>Workspace: Fenster frei anordnen (wie MMT) …</span></div>`}
       ${user.length ? '<div class="msep">Meine Vorlagen</div>' + user.map(t => `<div class="mi tpl ${cur === t.id ? 'on' : ''}" data-tpl="${t.id}"><b>${esc(t.name)}</b><small>${t.list.length} Indikatoren${t.chart === 'tpo' ? ' · TPO-Chart' : ''}</small><button class="tb icon del" data-deltpl="${t.id}" title="Vorlage löschen">${ICON.trash}</button></div>`).join('') : ''}
       <div class="msep">Einstellungen bleiben beim Wechseln erhalten</div>
       <div class="mi act" data-act="save">${ICON.plus}<span>Aktuellen Chart als neue Vorlage speichern …</span></div>
@@ -2108,6 +2109,7 @@ export class UI {
         if (act.dataset.act === 'save') { const n = prompt('Name der Vorlage', 'Meine Vorlage'); if (n != null) { a.saveUserTemplate(n.trim() || 'Meine Vorlage'); this.toast('Vorlage gespeichert: ' + (n.trim() || 'Meine Vorlage'), 'info', 2200); } }
         if (act.dataset.act === 'over') { a.saveUserTemplate(null, cur); this.toast('Vorlage aktualisiert', 'info', 1800); }
         if (act.dataset.act === 'more') this.openMoreTemplates();
+        if (act.dataset.act === 'ws') { a.saveState?.(); window.top.location.href = new URL('?multi=ws' + (st.base ? `&b=${encodeURIComponent(st.base)}&m=${encodeURIComponent(st.market || '')}` : ''), location.href).href; }
         if (act.dataset.act === 'copy') this.openCopyTemplate();
         if (act.dataset.act === 'share') this.openShareTemplate();
         if (act.dataset.act === 'import') {
@@ -2148,6 +2150,15 @@ export class UI {
     const inLay = APP.embed && !!APP.init?.pin, cellLay = !inLay ? null : APP.ex ? 'ex' : 'mtf';
     // „4 Charts“ und „Ausführung“ sind Ansichten mit mehreren Feldern: sie öffnen sich mit dem Coin dieses Charts
     const lay = key === 'mtf' || key === 'ex' ? key : null;
+    // Fenster eines Workspace (ab 1.9.18): „4 Charts“ und „Ausführung“ gibt es dort als Fenster bzw. Vorgabe, Delta-Kerzen
+    // und Heatmap behalten ihre Vorlage – nichts führt aus dem Workspace hinaus
+    if (APP.ws) {
+      if (lay) { this.toast('Im Workspace gibt es das als Fenster: oben „Fenster“ (Delta-Kerzen, Heatmap) oder unter „Workspace“ die Vorgabe „4 Zeiteinheiten“', 'info', 5500); return; }
+      if (APP.ex) { if (key !== st.template) this.toast('Dieses Fenster zeigt immer ' + (APP.ex === 'fp' ? 'die Delta-Kerzen' : 'die Heatmap') + '. Für eine andere Vorlage: oben „Fenster“ → Chart', 'info', 4500); return; }
+      a.applyTemplate(key, { user: true });
+      this.toast('Vorlage: ' + a.templateName(key), 'info', 2000);
+      return;
+    }
     // (auch aus einer Ausführungs-Zelle heraus, die neben den „4 Charts“ steht)
     if (lay && (lay === cellLay || (lay === 'mtf' && APP.exIn === 'mtf'))) { this.toast('Diese Ansicht ist schon offen', 'info', 1800); return; }
     if (lay === 'ex' && a.market.local) { this.toast('Die Ansicht „Ausführung“ gibt es für Coins (Binance, Bybit …), nicht für ' + a.market.ticker(st.base) + ' über ATAS', 'info', 4500); return; }

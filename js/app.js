@@ -107,6 +107,8 @@ export class App {
         // look.reset (Ansicht „Ausführung“): festes Aussehen der Vorlage – eigene Chart-Farben des normalen Charts gelten hier nicht
         if (T.look) this.state.chartCol = { ...(T.look.reset ? U.deepClone(DEFAULT_STATE.chartCol) : (this.state.chartCol || {})), gridV: !!T.look.grid, gridH: !!T.look.grid, ...(T.look.tape ? { tapeUp: T.look.tape.up, tapeDn: T.look.tape.dn } : {}) };
         if (T.chart === 'line') this.state.chartType = 'line';
+        // TPO-Fenster eines Workspace (ab 1.9.18): gleich als TPO-Chart starten (wie beim Wählen der Vorlage)
+        else if (T.chart === 'tpo') { if (this.state.chartType !== 'tpo') { this.state.lastType = this.state.chartType; this.state.lastTf = this.state.tf; } this.state.chartType = 'tpo'; this.state.tf = this.state.tpo.block; }
         else if (T.look?.reset && !['candles', 'hollow', 'bars', 'ha'].includes(this.state.chartType)) this.state.chartType = 'candles';
         this.state.lineCol = T.look?.line || '';
       }

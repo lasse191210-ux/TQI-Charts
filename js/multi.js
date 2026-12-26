@@ -14,7 +14,7 @@ import { ICON, coinBadge } from './icons.js';
 import { storage, fmtPrice, nf, escapeHtml as esc } from './util.js';
 import { ringBell } from './alarmbell.js';
 import { MARKETS } from './exchanges.js';
-import { EX_SLOTS } from './config.js';
+import { APP, EX_SLOTS } from './config.js';
 import { allAlerts } from './alertwatch.js';
 import { lineAt } from './linealarm.js';
 import { LAYOUTS_KEY, slotKey, layoutSlots, listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout, activeLayout, renameLayout, layoutPending } from './layouts.js';
@@ -120,7 +120,7 @@ const MTF_STORE = 's25:';
  * der anderen Zellen). Die Zelle hat eine feste Vorlage, ein Symbolwechsel ändert dort nur Coin und Börse – deshalb reicht
  * es, beides in ihrem gespeicherten Stand einzutragen. Eine Zelle, die noch nie offen war, bekommt den Coin über ihre Adresse.
  */
-function presetCoin(n, coin) {
+export function presetCoin(n, coin) {
   const st = storage.get(slotKey(n), null);
   if (!st || !coin || !coin.base) return;
   const market = coin.market || st.market;
@@ -298,6 +298,7 @@ export function hostMulti(lay) {
       <a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}<span>TQI <b>Charts</b></span></a>
       <span class="sep"></span>
       ${LAYOUTS.map(([k, l]) => `<button class="tb ${k === L[0] ? 'on' : ''}" data-lay="${k}" title="${l}">${layIcon(k)}</button>`).join('')}
+      <button class="tb" id="mhWs" title="Workspace: Chart, Delta-Kerzen, Heatmap, TPO und Tape als Fenster frei anordnen, andocken und koppeln (wie MMT)">${layIcon('ws')}</button>
       ${canFlip ? `<button class="tb ${cfg.flip ? 'on' : ''}" id="mhFlip" title="Seiten tauschen: großer Chart rechts, die zwei kleinen Felder links (noch einmal klicken: wieder zurück)"><svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 10h17M18 6l4 4-4 4M23 18H6M10 14l-4 4 4 4"/></svg></button>` : ''}
       ${isCf ? `<span class="fv-seg mh-seg" title="Feld unten: Footprint wie ATAS oder Orderbuch-Heatmap (Buch der Börse, beginnt beim Öffnen)"><button data-cf3="fp" class="${third === 'fp' ? 'on' : ''}">Footprint</button><button data-cf3="heat" class="${third === 'heat' ? 'on' : ''}">Heatmap</button></span>` : ''}
       <span class="sep"></span>${kop}
@@ -586,6 +587,8 @@ export function hostMulti(lay) {
       const k = b.dataset.lay, c = (k === 'mtf' || k === 'ex') && k !== L[0] ? (isEx ? xCoin : liveCoin()) : null;
       location.search = layoutUrl(k, c);
     });
+    // Workspace (ab 1.9.18): der Coin der Ansicht geht mit
+    document.getElementById('mhWs').onclick = () => { const c = isEx ? xCoin : liveCoin(); location.search = '?multi=ws' + (c && c.base ? `&b=${encodeURIComponent(c.base)}&m=${encodeURIComponent(c.market || '')}` : ''); };
     document.querySelectorAll('[data-c]').forEach(b => b.onchange = () => {
       cfg[b.dataset.c] = b.checked;
       // „4 Zeiteinheiten“ ohne „Symbol koppeln“: jede Zelle behält ihren Coin, das Layout gibt keinen mehr vor
@@ -775,7 +778,7 @@ export function hostMulti(lay) {
 
 function layIcon(k) {
   const r = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"/>`;
-  const body = k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'cf' ? r(3, 5, 13, 18) + r(18, 5, 7, 8) + '<path d="M19.5 7.5h4M19.5 9.5h3M19.5 11.5h4" stroke-width="1"/>' + r(18, 15, 7, 8) + '<path d="M20 17v4M22 16.5v5M24 18v3" stroke-width="1"/>' : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : k === 'mtf' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8) + '<path d="M6 11.2h5M17 10h5M6 18.8h5M17 17.6h5" stroke-width="1.2"/>' : k === 'ex' ? r(3, 5, 10, 18) + '<path d="M5.5 9h5M5.5 12h5M5.5 15h5M5.5 18h5" stroke-width="1"/>' + r(14.5, 5, 6, 18) + '<path d="M16 17l1.5-4 1.5 2 1-5" stroke-width="1"/>' + r(22, 5, 3, 18) : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
+  const body = k === 'ws' ? r(4, 5, 12, 10) + r(18, 5, 6, 10) + r(4, 17, 8, 6) + r(14, 17, 10, 6) : k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'cf' ? r(3, 5, 13, 18) + r(18, 5, 7, 8) + '<path d="M19.5 7.5h4M19.5 9.5h3M19.5 11.5h4" stroke-width="1"/>' + r(18, 15, 7, 8) + '<path d="M20 17v4M22 16.5v5M24 18v3" stroke-width="1"/>' : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : k === 'mtf' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8) + '<path d="M6 11.2h5M17 10h5M6 18.8h5M17 17.6h5" stroke-width="1.2"/>' : k === 'ex' ? r(3, 5, 10, 18) + '<path d="M5.5 9h5M5.5 12h5M5.5 15h5M5.5 18h5" stroke-width="1"/>' + r(14.5, 5, 6, 18) + '<path d="M16 17l1.5-4 1.5 2 1-5" stroke-width="1"/>' + r(22, 5, 3, 18) : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
   return `<svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${body}</svg>`;
 }
 export { layIcon };
@@ -822,10 +825,15 @@ export function linkSlot(app, slot) {
     } else if (m.type === 'tqi-sym' && (m.base !== app.state.base || m.market !== app.state.market)) {
       app._symRemote = true;
       app.setSymbol(m.base, m.market);
-    } else if (m.type === 'tqi-ex-view' && slot === EX_SLOTS.heat) {
+    } else if (m.type === 'tqi-ex-view' && APP.ex === 'heat') {
       // Handy-Ansicht der „Ausführung“: diese Zelle zeigt die Heatmap oder bildschirmfüllend das Tape
       app.ui.exView?.(m.view);
     }
+  });
+  // Fenster eines Workspace: Alt + 1 … 9 wechselt den Workspace – auch wenn gerade ein Fenster die Tasten bekommt
+  if (APP.ws) window.addEventListener('keydown', (e) => {
+    const k = /^Digit([1-9])$/.exec(e.code || '');
+    if (k && e.altKey && !e.ctrlKey && !e.metaKey) { e.preventDefault(); window.parent.postMessage({ type: 'tqi-ws-key', n: +k[1] }, location.origin); }
   });
   // dem Layout melden, dass die Zelle bereit ist (Coin-Orderflow schickt dann den Coin des großen Charts)
   window.parent.postMessage({ type: 'tqi-ready', slot }, location.origin);
