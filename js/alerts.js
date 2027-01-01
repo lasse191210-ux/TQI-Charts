@@ -8,6 +8,7 @@ import { fmtPrice, claimOnce, alarmClaimKey } from './util.js';
 import { APP } from './config.js';
 import { ATAS_INFO } from './exchanges.js';
 import { ringBell, bellCfg } from './alarmbell.js';
+import { coinMarket } from './stars.js';
 import { logAlarm } from './alarmlog.js';
 
 export const ALERT_CONDS = [['cross', 'kreuzt'], ['up', 'steigt über'], ['down', 'fällt unter']];
@@ -89,8 +90,8 @@ export class Alerts {
     const bell = bellCfg().bell;
     if (bell) {
       // Coin des Alarms (ab 1.9.15): der Wecker bietet dann „Ausführung … öffnen“ an. Nicht für NQ & Co. über ATAS;
-      // Börse = die des offenen Charts, wenn er selbst auf einer Börse steht
-      const m = this.app.market, coin = base && !(ATAS_INFO && base === ATAS_INFO.symbol) ? { base, market: m && !m.local ? this.app.state.market : null } : {};
+      // Börse (ab 1.9.20) = die des Coins: Binance Perp – oder die Börse, an der sein Stern hängt (bis 1.9.19 die des offenen Charts)
+      const coin = base && !(ATAS_INFO && base === ATAS_INFO.symbol) ? { base, market: coinMarket(base) } : {};
       // im Mehrfach-Layout klingelt das Hauptfenster (dort ist der Ton sicher freigeschaltet)
       if (APP.embed) { try { window.parent.postMessage({ type: 'tqi-alarm', text: full, ...coin }, location.origin); } catch { ringBell(full, coin); } } else ringBell(full, coin);
     } else {

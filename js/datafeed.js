@@ -1,6 +1,7 @@
 // Kerzen-Speicher je (Markt, Coin, Zeiteinheit) + Live-Daten (Trades) für alle Speicher eines Symbols.
 import { MARKETS, fetchBars } from './exchanges.js';
 import { Emitter, floorTf, tfMs, sleep } from './util.js';
+import { TrevStore, isTrevKey } from './trev.js';
 
 export class BarStore extends Emitter {
   constructor(marketId, base, tf) {
@@ -132,16 +133,35 @@ export class DataHub extends Emitter {
   store(marketId, base, tf) {
     const k = `${marketId}|${base}|${tf}`;
     let s = this.stores.get(k);
-    if (!s) { s = new BarStore(marketId, base, tf); this.stores.set(k, s); }
+    if (!s) {
+      // Trend-Reversal-Kerzen (ab 1.9.21): eigener Speicher, der die Kerzen aus den Trades der Börse baut
+      s = isTrevKey(tf) ? new TrevStore(marketId, base, tf, (m, b) => this.trevSource(m, b)) : new BarStore(marketId, base, tf);
+      this.stores.set(k, s);
+    }
     return s;
   }
   storesFor(marketId, base) {
     const p = `${marketId}|${base}|`;
     return [...this.stores.values()].filter(s => s.key.startsWith(p));
   }
+  /** Quelle der Trades für Trend-Reversal-Kerzen: eigener Live-Stream und – wo die Börse sie herausgibt – ältere Trades. */
+  trevSource(marketId, base) {
+    const m = MARKETS[marketId];
+    if (!m || m.local || !m.ad || !m.ad.tradeSocket) return null;
+    const inst = m.inst(base);
+    return {
+      socket: (onTrade, onStatus) => m.ad.tradeSocket(inst, onTrade, onStatus || (() => {}), null),
+      iter: m.ad.tradeHistory ? (o) => m.ad.tradeHistory(inst, o) : null,
+      host: m.ad.hosts ? m.ad.hosts[0] : marketId.split('-')[0],
+    };
+  }
   /** Speicher anderer Coins wegwerfen (Speicher sparen). Andere Börsen desselben Coins bleiben (Indikator-Daten). */
   prune(marketId, base) {
-    for (const k of [...this.stores.keys()]) if (k.split('|')[1] !== base) this.stores.delete(k);
+    for (const k of [...this.stores.keys()]) if (k.split('|')[1] !== base) { this.stores.get(k).dispose?.(); this.stores.delete(k); }
+  }
+  /** Trend-Reversal-Speicher schließen, die nicht mehr gebraucht werden (keep = der des Charts, sonst alle). */
+  dropTrev(keep = null) {
+    for (const [k, s] of [...this.stores]) if (s.isTrev && s !== keep) { s.dispose(); this.stores.delete(k); }
   }
 
   startLive(marketId, base, chartTf) {

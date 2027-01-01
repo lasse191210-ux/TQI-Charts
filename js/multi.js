@@ -38,9 +38,14 @@ const cfCells = (b, m, theme, third = 'fp') => ({
  * höher (Woche · Monat · Quartal · Jahr). pin = die Vorlage bleibt beim Coin-Wechsel. Ein Coin-Wechsel gilt hier für alle vier.
  */
 export const MTF_TFS = ['30m', '1h', '4h', '1D'];
-/** coin = Coin, mit dem eine Zelle startet, die noch nie offen war (sonst der des normalen Charts). */
-const mtfCells = (coin) => ({
-  src: MTF_TFS.map((tf, i) => `index.html?slot=${21 + i}&embed=1&tpl=mtf&pin=1&tf=${tf}${coin && coin.base && coin.market ? `&m=${encodeURIComponent(coin.market)}&b=${encodeURIComponent(coin.base)}` : ''}`),
+/** Handy oder schmales Fenster: dort zeigen die „4 Charts“ von sich aus einen Chart in voller Größe mit vier Knöpfen. */
+export const MTF_PHONE_Q = '(max-width: 900px), (max-height: 500px) and (max-width: 1000px)';
+/**
+ * coin = Coin, mit dem eine Zelle startet, die noch nie offen war (sonst der des normalen Charts).
+ * big = Ansicht „1 Chart groß“ (ab 1.9.21): one=1 in der Adresse sagt es der Zelle (Menü „Vorlagen“).
+ */
+const mtfCells = (coin, big = false) => ({
+  src: MTF_TFS.map((tf, i) => `index.html?slot=${21 + i}&embed=1&tpl=mtf&pin=1&tf=${tf}${big ? '&one=1' : ''}${coin && coin.base && coin.market ? `&m=${encodeURIComponent(coin.market)}&b=${encodeURIComponent(coin.base)}` : ''}`),
   titles: ['30 Minuten', '1 Stunde', '4 Stunden', '1 Tag'],
 });
 /**
@@ -100,7 +105,10 @@ export async function openOnOtherScreen(url, name) {
 }
 const KEY = 'tqi-charts:multi';
 /** Adresse eines Layouts. „4 Zeiteinheiten“ und „Ausführung“ nehmen den Coin des Charts mit, von dem man kommt (st = dessen Stand). */
-export const layoutUrl = (lay, st) => '?multi=' + lay + ((lay === 'mtf' || lay === 'ex') && st && st.base ? `&b=${encodeURIComponent(st.base)}&m=${encodeURIComponent(st.market || '')}` : '');
+export const layoutUrl = (lay, st, view = null) => '?multi=' + lay
+  // „4 Charts“ (ab 1.9.21): one = 1 „1 Chart groß“ (tab = welcher der vier, 0 … 3) bzw. 0 = alle vier; ohne Angabe gilt die zuletzt gewählte Ansicht
+  + (lay === 'mtf' && view && (view.one === 0 || view.one === 1) ? '&one=' + view.one + (view.one === 1 && Number.isInteger(view.tab) && view.tab >= 0 && view.tab <= 3 ? '&tab=' + view.tab : '') : '')
+  + ((lay === 'mtf' || lay === 'ex') && st && st.base ? `&b=${encodeURIComponent(st.base)}&m=${encodeURIComponent(st.market || '')}` : '');
 /**
  * Adresse des einzelnen Charts beim Verlassen der „4 Charts“ (ab 1.9.14): der Coin geht mit (c = { base, market }), auf
  * Wunsch auch die Vorlage, die in einem der vier Charts gewählt wurde – überall derselbe Chart, wie bei TradingView.
@@ -181,7 +189,18 @@ export function hostMulti(lay) {
   // (zweite Bedingung = Handy quer; ein breites, nur niedriges Fenster am PC bleibt bei den vier Charts)
   // „Ausführung“ (ab 1.9.15): dort drei Knöpfe – Delta-Kerzen · Heatmap · Tape. Beide Zellen laden gleich, damit die
   // Heatmap sofort mitschreibt und die Historie der Delta-Kerzen schon lädt.
-  const one = (isMtf && matchMedia('(max-width: 900px), (max-height: 500px) and (max-width: 1000px)').matches)
+  // „1 Chart groß“ (ab 1.9.21): dieselbe Ansicht am PC, wenn sie gewählt ist – one=1 / one=0 in der Adresse (Menü
+  // „Vorlagen“, Knöpfe „1 Chart groß“ / „4 Charts“), sonst die zuletzt gewählte. tab = welcher der vier Charts offen ist.
+  // Am PC laden die anderen drei kurz danach im Hintergrund, damit das Umschalten sofort geht.
+  const phone = isMtf && matchMedia(MTF_PHONE_Q).matches;
+  if (isMtf) {
+    const q = new URLSearchParams(location.search), o = q.get('one'), t = q.get('tab');
+    if (o === '1' || o === '0') cfg.mtfBig = o === '1';
+    if (o === '1' && /^[0-3]$/.test(t || '')) { cfg.mtfTab = +t; cfg.mtfTabC = +t; }
+    if (o != null || t != null) history.replaceState(null, '', location.pathname + '?multi=mtf' + (q.get('b') ? `&b=${encodeURIComponent(q.get('b'))}` + (q.get('m') ? `&m=${encodeURIComponent(q.get('m'))}` : '') : ''));
+  }
+  const big = isMtf && !phone && cfg.mtfBig === true;
+  const one = phone || big
     || (isEx && matchMedia('(max-width: 1100px), (max-height: 500px) and (max-width: 1200px)').matches);
   // Ausführung in den „4 Charts“ (ab 1.9.16): rechts neben den vier Charts eine Spalte mit den beiden Zellen der Ansicht
   // „Ausführung“ – oben die Delta-Kerzen, unten Heatmap · Orderbuch · Tape. Gleicher Coin, Einzeichnungen der „4 Charts“.
@@ -229,16 +248,18 @@ export function hostMulti(lay) {
   const canFlip = L[0] === '3' || isCf;
   let sym = 'NQ';
   try { const x = new XMLHttpRequest(); x.open('GET', '/api/status', false); x.send(); const j = JSON.parse(x.responseText); if (j && j.atas !== false && j.symbol) sym = j.symbol; } catch { /* nicht lokal */ }
-  document.title = 'TQI Charts · ' + (isEx ? 'Ausführung' : L[1]);
+  document.title = 'TQI Charts · ' + (isEx ? 'Ausführung' : big ? '1 Chart groß (30 Min. · 1 Std. · 4 Std. · 1 Tag)' : L[1]);
   document.body.className = 'multi-host';
   // Orderflow-Layout immer dunkel (wie ATAS / Bookmap), „Ausführung“ wie ihre Zellen (weißes Layout), sonst wie der Haupt-Chart
   const exTheme = () => ((storage.get(slotKey(EX_SLOTS.fp), null) || {}).theme === 'dark' ? 'dark' : 'light');
   try { const th = isOf ? 'dark' : isEx ? exTheme() : (mainSt.theme || 'light'); document.documentElement.dataset.theme = th; } catch { /* egal */ }
-  // Coin-Orderflow: Coin des Haupt-Charts (steht der auf NQ über ATAS, starten die Coin-Felder mit BTC auf Bybit Perp)
-  const cur = String(mainSt.market || '').startsWith('atas') || !mainSt.base ? { base: 'BTC', market: 'bybit-perp' } : { base: mainSt.base, market: mainSt.market || 'bybit-perp' };
+  // Coin-Orderflow: Coin des Haupt-Charts (steht der auf NQ über ATAS, starten die Coin-Felder mit BTC auf Binance Perp)
+  const cur = String(mainSt.market || '').startsWith('atas') || !mainSt.base ? { base: 'BTC', market: 'binance-perp' } : { base: mainSt.base, market: mainSt.market || 'binance-perp' };
   const third = cfg.cf3 === 'heat' ? 'heat' : 'fp';
   // Handy-Ansicht der „4 Charts“: Knöpfe 0 … 3 = die vier Charts, ab 1.9.16 dazu 4 … 6 = Delta · Heatmap · Tape (Ausführung)
-  const tab0 = !one ? -1 : isEx ? Math.max(0, Math.min(2, cfg.exTab | 0)) : Math.max(0, Math.min(6, cfg.mtfTab | 0));
+  // („1 Chart groß“ am PC kennt nur die vier Charts: die Ausführung ist dort ein Knopf zur eigenen Ansicht)
+  const tab0 = !one ? -1 : isEx ? Math.max(0, Math.min(2, cfg.exTab | 0))
+    : big ? Math.max(0, Math.min(3, (cfg.mtfTab >= 4 ? cfg.mtfTabC : cfg.mtfTab) | 0)) : Math.max(0, Math.min(6, cfg.mtfTab | 0));
   if (isMtf && coin) for (const [i, s] of MTF_SLOTS.entries()) if (!one || i === tab0) presetCoin(s, coin);
   // Coin der beiden Ausführungs-Zellen. In der Ansicht „Ausführung“ der dort gewählte; in den „4 Charts“ der Coin der vier
   // Charts – gibt es dafür keine Börsen-Daten (NQ über ATAS) oder ist „Symbol koppeln“ aus, der zuletzt dort gezeigte.
@@ -251,16 +272,20 @@ export function hostMulti(lay) {
   }
   if (withEx) { cfg.exCoin = { base: xCoin.base, market: xCoin.market }; storage.set(KEY, cfg); }
   if (isEx || withEx) for (const s of [EX_SLOTS.fp, EX_SLOTS.heat]) presetCoin(s, xCoin);
-  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : isMtf ? mtfCells(coin) : isEx ? exCells(coin) : null;
+  const OC = isOf ? ofCells(L[0], sym) : isCf ? cfCells(cur.base, cur.market, mainSt.theme || 'light', third) : isMtf ? mtfCells(coin, big) : isEx ? exCells(coin) : null;
   const frameHtml = (i, src) => `<iframe title="${OC ? OC.titles[i] : 'Chart ' + (i + 1)}" src="${src || (OC ? OC.src[i] : `index.html?slot=${i + 1}&embed=1`)}"></iframe>`;
   const tabTf = (i) => ((storage.get(slotKey(MTF_SLOTS[i]), null) || {}).tf || MTF_TFS[i]);
-  const exTf = () => TF_TXT[(storage.get(slotKey(EX_SLOTS.fp), null) || {}).tf || '30m'] || '30 Min.';
+  // (ab 1.9.21: mit Trend-Reversal-Kerzen steht dort „TR 120/80“)
+  const exTf = () => { const s = storage.get(slotKey(EX_SLOTS.fp), null) || {}; return s.trev && s.trev.on === true ? `TR ${s.trev.trend}/${s.trev.rev}` : TF_TXT[s.tf || '30m'] || '30 Min.'; };
+  const EX_SMALL = 'Bid × Ask je Preisstufe, Delta als Balken, unten Ask / Bid / Delta', EX_SMALL_V = 'als Profile, Werte in US-Dollar, POC je Kerze (wie WEB3 Vince)';
+  // Umschalter in der Titelzeile der Delta-Kerzen (ab 1.9.21): Zeitkerzen · TR 120/80 · TR 96/64 und „Vince-Profil“
+  const exKzHtml = `<span class="mh-kz" id="exKz"><span class="fv-seg" title="Kerzen dieser Zelle: Zeitkerzen oder Trend-Reversal-Kerzen ohne feste Dauer (wie ExoCharts „Trend Reversal“ und ATAS „RangeUS“). WEB3 Vince nimmt bei Bitcoin 120 zu 80 oder 96 zu 64. Eigene Größen: im Chart über das Menü der Zeiteinheiten."><button data-kz="tf">30 Min.</button><button data-kz="120/80">TR 120/80</button><button data-kz="96/64">TR 96/64</button></span><button class="mh-vince" data-kz="vince" title="Footprint wie WEB3 Vince zeigen: als Profile (Volumen-Balken je Preisstufe), Werte in US-Dollar, POC jeder Kerze. Noch einmal klicken: wieder deine Delta-Kerzen.">Vince-Profil</button></span>`;
   const brandOne = `<a class="brand" href="./" title="Zurück zu einem Chart">${ICON.candles}</a>`, closeOne = `<a class="tb" href="./" title="Zurück zu einem Chart">${ICON.close}</a>`;
   const grid = () => document.querySelector('.mh-grid');
   // Die beiden Zellen der „Ausführung“ mit ihrer Titelzeile. num = mit „1 · 2 · 3“ (eigene Ansicht); chip = die Alarm-Anzeige
   // steht in der Titelzeile der Delta-Kerzen (in den „4 Charts“ – dort ist die Leiste oben schon voll).
   const exCellHtml = (X, i0, num, chip) => `
-      <div class="mh-cell ex" data-slot="${i0 + 1}" data-ex="fp"><div class="mh-cap"><span class="mh-cs"><b id="exCapA">${num ? '1 · ' : ''}Delta-Kerzen ${exTf()}</b><small>Bid × Ask je Preisstufe, Delta als Balken, unten Ask / Bid / Delta</small></span>${chip ? '<button class="mh-chip none" id="exChip"></button>' : ''}</div><div class="mh-frame" data-min="780"><iframe title="${X.titles[0]}" src="${X.src[0]}"></iframe></div></div>
+      <div class="mh-cell ex" data-slot="${i0 + 1}" data-ex="fp"><div class="mh-cap"><span class="mh-cs"><b id="exCapA">${num ? '1 · ' : ''}Delta-Kerzen ${exTf()}</b><small id="exCapS">${EX_SMALL}</small></span>${exKzHtml}${chip ? '<button class="mh-chip none" id="exChip"></button>' : ''}</div><div class="mh-frame" data-min="780"><iframe title="${X.titles[0]}" src="${X.src[0]}"></iframe></div></div>
       <div class="mh-cell ex" data-slot="${i0 + 2}" data-ex="heat"><div class="mh-cap"><span class="mh-cs"><b>${num ? '2 · ' : ''}Heatmap</b><small>Orderbuch über die Zeit · Kreise = große Orders · unten Volumen, CVD</small></span><span class="mh-cs fix" id="exCapOb"><b>Orderbuch</b><small id="exCapBase"></small></span><span class="mh-cs fix" id="exCapTape"><b>${num ? '3 · ' : ''}Tape</b><small>jede Market-Order</small></span></div><div class="mh-frame" data-min="780"><iframe title="${X.titles[1]}" src="${X.src[1]}"></iframe></div></div>`;
   const X_TABS = ['Delta', 'Heatmap', 'Tape'], X_TIPS = ['Delta-Kerzen (Bid × Ask)', 'Orderbuch-Heatmap mit Orderbuch', 'Tape: jede Market-Order'];
   if (one && isEx) {
@@ -273,9 +298,24 @@ export function hostMulti(lay) {
     <main class="mh-grid lay-ex one stack">${[0, 1].map(i => `<div class="mh-cell ${i === (tab0 ? 1 : 0) ? 'on' : ''}" data-slot="${i + 1}" data-noscale="1">${frameHtml(i)}</div>`).join('')}</main>`;
   } else if (one) {
     // (der Knopf rechts neben den Zeiteinheiten wechselt zur Ausführung und zurück; ihre Knöpfe und Zellen entstehen unten)
-    document.body.innerHTML = `
+    const tabsHtml = `<div class="mh-tabs">${MTF_TFS.map((_, i) => `<button class="tb mh-tab ${i === tab0 ? 'on' : ''}" data-tab="${i}" title="${OC.titles[i]}">${big ? TF_TXT[tabTf(i)] || tabTf(i) : tabTf(i)}</button>`).join('')}</div>`;
+    // „1 Chart groß“ am PC (ab 1.9.21): Schriftzug, die vier Knöpfe, daneben der Weg zu allen vier Charts und zur Ausführung.
+    // Die Zellen liegen übereinander (stack) und behalten ihre Größe – so können die anderen drei im Hintergrund laden.
+    document.body.innerHTML = big ? `
+    <header class="mh-bar one sw big">
+      <a class="brand" href="./" title="Zurück zum normalen Chart">${ICON.candles}<span>TQI <b>Charts</b></span></a>
+      <span class="sep"></span>
+      ${tabsHtml}
+      <span class="sep"></span>
+      <button class="tb ws" id="mhFour" title="Alle vier Charts nebeneinander zeigen (30 Min. · 1 Std. · 4 Std. · 1 Tag)">${layIcon('mtf')}<span>4 Charts</span></button>
+      <button class="tb ws" id="mhExGo" title="Ansicht „Ausführung“ öffnen: Delta-Kerzen · Heatmap · Orderbuch · Tape – gleicher Coin">${layIcon('ex')}<span>Ausführung</span></button>
+      <div class="grow"></div>
+      <a class="tb" id="mhOne" href="./" title="Zurück zum normalen Chart">${ICON.close}<span>Normaler Chart</span></a>
+    </header>
+    <button class="mh-alarm" id="exChip" hidden></button>
+    <main class="mh-grid lay-mtf one stack">${MTF_TFS.map((_, i) => `<div class="mh-cell ${i === tab0 ? 'on' : ''}" data-slot="${i + 1}" data-noscale="1">${i === tab0 ? frameHtml(i) : ''}</div>`).join('')}</main>` : `
     <header class="mh-bar one sw">${brandOne}
-      <div class="mh-tabs">${MTF_TFS.map((_, i) => `<button class="tb mh-tab ${i === tab0 ? 'on' : ''}" data-tab="${i}" title="${OC.titles[i]}">${tabTf(i)}</button>`).join('')}</div>
+      ${tabsHtml}
       <button class="tb mh-swap" id="mhSwap" title="Ausführung: Delta-Kerzen · Heatmap · Tape (gleicher Coin)">${layIcon('ex')}</button>
       <div class="grow"></div>${closeOne}
     </header>
@@ -303,6 +343,7 @@ export function hostMulti(lay) {
       ${isCf ? `<span class="fv-seg mh-seg" title="Feld unten: Footprint wie ATAS oder Orderbuch-Heatmap (Buch der Börse, beginnt beim Öffnen)"><button data-cf3="fp" class="${third === 'fp' ? 'on' : ''}">Footprint</button><button data-cf3="heat" class="${third === 'heat' ? 'on' : ''}">Heatmap</button></span>` : ''}
       <span class="sep"></span>${kop}
       ${isMtf ? `<button class="tb ws ${withEx ? 'on' : ''}" id="mhEx" title="${exTip}">${layIcon('ex')}<span>Ausführung</span></button>` : ''}
+      ${isMtf ? `<button class="tb ws" id="mhBig" title="Statt vier kleiner Charts einen großen zeigen – oben umschalten zwischen 30 Min. · 1 Std. · 4 Std. · 1 Tag (gleiche Charts, gleiche Einzeichnungen)">${layIcon('one')}<span>1 Chart groß</span></button>` : ''}
       <div class="grow"></div>
       <span class="muted" id="mhMsg"></span>
       <div class="mh-lay"><button class="tb ws" id="mhLay" title="Layout speichern und laden (wie bei TradingView)">${ICON.save}<span>Layouts</span></button><div class="menu mh-menu" id="mhLayMenu" hidden></div></div>
@@ -465,8 +506,26 @@ export function hostMulti(lay) {
       const head = `<b>Ausführung</b>${coinBadge(coin.base, 18)}<b>${esc(mk ? mk.ticker(coin.base) : coin.base)}</b><small>${esc(mk ? mk.label : '')}</small>`;
       if (ce && ce.dataset.k !== coin.base + '|' + coin.market) { ce.dataset.k = coin.base + '|' + coin.market; ce.innerHTML = head; }
       if (cb && cb.textContent !== coin.base) cb.textContent = coin.base;
-      const ta = (isEx ? '1 · ' : '') + 'Delta-Kerzen ' + exTf();
+      // Umschalter der Kerzen: Stand der Zelle (live, sonst aus ihrem Speicher)
+      let fa = null;
+      try { fa = exFrame('fp')?.contentWindow?.tqi || null; } catch { /* Zelle lädt noch */ }
+      const fs = (fa && fa.state) || storage.get(slotKey(EX_SLOTS.fp), null) || {};
+      const tv = fs.trev || {}, trOn = tv.on === true, vince = !!(fs.indicators || []).find(x => x.type === 'footprint')?.s?.vince;
+      const tfTxt = TF_TXT[trOn ? (tv.back || '30m') : (fs.tf || '30m')] || '30 Min.';
+      const ta = (isEx ? '1 · ' : '') + (vince ? 'Footprint-Profile ' : 'Delta-Kerzen ') + (trOn ? `TR ${tv.trend}/${tv.rev}` : tfTxt);
       if (ca && ca.textContent !== ta) ca.textContent = ta;
+      const kz = document.getElementById('exKz'), cs = document.getElementById('exCapS');
+      if (cs && cs.textContent !== (vince ? EX_SMALL_V : EX_SMALL)) cs.textContent = vince ? EX_SMALL_V : EX_SMALL;
+      const ksig = [trOn, tv.trend, tv.rev, tfTxt, vince].join('|');
+      if (kz && kz.dataset.k !== ksig) {
+        kz.dataset.k = ksig;
+        for (const b of kz.querySelectorAll('[data-kz]')) {
+          const k = b.dataset.kz;
+          if (k === 'tf') { b.textContent = tfTxt; b.classList.toggle('on', !trOn); }
+          else if (k === 'vince') b.classList.toggle('on', vince);
+          else b.classList.toggle('on', trOn && k === tv.trend + '/' + tv.rev);
+        }
+      }
       const chip = document.getElementById('exChip');
       if (!chip) return;
       // alle scharfen Alarme dieses Coins, aus allen Speichern (normaler Chart, „4 Charts“, TPO-Ansicht, Fenster)
@@ -496,6 +555,18 @@ export function hostMulti(lay) {
       fitBar();
     };
     // Klick auf die Alarm-Anzeige: alle Alarme (Liste in der Zelle mit den Delta-Kerzen; am Handy erst dorthin wechseln)
+    // Umschalter: Zeitkerzen · TR 120/80 · TR 96/64 · Vince-Profil – wirkt in der Zelle der Delta-Kerzen
+    document.getElementById('exKz')?.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-kz]');
+      let a = null;
+      try { a = exFrame('fp')?.contentWindow?.tqi || null; } catch { /* Zelle lädt noch */ }
+      if (!b || !a || !a.bars) return;
+      const k = b.dataset.kz;
+      if (k === 'tf') a.setTrev(null);
+      else if (k === 'vince') { const x = a.state.indicators.find(i => i.type === 'footprint'); if (x) a.updateIndicator(x.uid, { ...x.s, vince: !x.s.vince }, { local: true }); }
+      else { const [t, r] = k.split('/').map(Number); a.setTrev({ trend: t, rev: r }); }
+      setTimeout(paintEx, 60);
+    });
     document.getElementById('exChip')?.addEventListener('click', () => { exTab(0); try { exFrame('fp')?.contentWindow?.tqi?.ui?.openAlerts?.(); } catch { /* Zelle lädt noch */ } });
     paintEx();
     setInterval(() => { if (document.visibilityState === 'visible') { paintEx(); if (!one) capFit(); } }, 1000);
@@ -531,11 +602,19 @@ export function hostMulti(lay) {
       const exec = i >= 4;
       tabsEl.innerHTML = exec
         ? X_TABS.map((t, k) => `<button class="tb mh-tab ${k + 4 === i ? 'on' : ''}" data-tab="${k + 4}" title="${X_TIPS[k]}">${t}</button>`).join('')
-        : MTF_TFS.map((_, k) => `<button class="tb mh-tab ${k === i ? 'on' : ''}" data-tab="${k}" title="${OC.titles[k]}">${tabTf(k)}</button>`).join('');
+        : MTF_TFS.map((_, k) => `<button class="tb mh-tab ${k === i ? 'on' : ''}" data-tab="${k}" title="${OC.titles[k]}">${tabText(k)}</button>`).join('');
+      if (!swap) return;
       // der Knopf zeigt, wohin er führt
       swap.innerHTML = layIcon(exec ? 'mtf' : 'ex');
       swap.title = exec ? 'Zurück zu den vier Charts (30m · 1h · 4h · 1D)' : 'Ausführung: Delta-Kerzen · Heatmap · Tape (gleicher Coin)';
       swap.classList.toggle('on', exec);
+    };
+    const tabText = (k) => (big ? TF_TXT[tabTf(k)] || tabTf(k) : tabTf(k));
+    // Zelle laden (erste Öffnung in dieser Sitzung): mit dem Coin, den die anderen Charts gerade zeigen
+    const fill = (i) => {
+      if (cells[i].firstElementChild) return;
+      if (coin) presetCoin(MTF_SLOTS[i], coin);
+      cells[i].innerHTML = frameHtml(i, mtfCells(coin, big).src[i]);
     };
     const show = (i) => {
       const exec = i >= 4;
@@ -549,19 +628,31 @@ export function hostMulti(lay) {
       if (exec) {
         // Heatmap und Tape sind dieselbe Zelle – „Tape“ zeigt es dort bildschirmfüllend
         try { exFrame('heat')?.contentWindow?.postMessage({ type: 'tqi-ex-view', view: i === 6 ? 'tape' : 'heat' }, location.origin); } catch { /* Zelle lädt noch */ }
-      } else if (!cells[i].firstElementChild) {
-        // erste Öffnung in dieser Sitzung: mit dem Coin, den die anderen Charts gerade zeigen
-        if (coin) presetCoin(MTF_SLOTS[i], coin);
-        cells[i].innerHTML = frameHtml(i, mtfCells(coin).src[i]);
-      }
+      } else fill(i);
       paintEx(); fit();
+      // am PC: Tastatur gleich im sichtbaren Chart (Symbol tippen, Kürzel der Zeichenwerkzeuge)
+      if (big) { try { cells[i].querySelector('iframe')?.contentWindow?.focus(); } catch { /* Zelle lädt noch */ } }
     };
     tabsEl.onclick = (e) => { const b = e.target.closest('[data-tab]'); if (b) show(+b.dataset.tab); };
-    swap.onclick = () => show(cfg.mtfTab >= 4 ? lastTf : lastX);
-    exTab = (k) => show(4 + k);
+    if (swap) swap.onclick = () => show(cfg.mtfTab >= 4 ? lastTf : lastX);
+    exTab = big ? () => {} : (k) => show(4 + k);
     // andere Zeiteinheit in einem Chart gewählt: der Knopf zeigt sie
-    window.addEventListener('storage', (e) => { const i = MTF_SLOTS.findIndex(s => slotKey(s) === e.key); if (i >= 0) { const b = tabsEl.querySelector(`[data-tab="${i}"]`); if (b) b.textContent = tabTf(i); } });
+    window.addEventListener('storage', (e) => { const i = MTF_SLOTS.findIndex(s => slotKey(s) === e.key); if (i >= 0 && !(cfg.mtfTab >= 4)) { const b = tabsEl.querySelector(`[data-tab="${i}"]`); if (b) b.textContent = tabText(i); } });
     if (tab0 >= 4) show(tab0);
+    if (big) {
+      // Zustand merken (ein Aufruf über tab=… hat ihn oben schon gesetzt)
+      if (cfg.mtfTab !== tab0) { cfg.mtfTab = tab0; cfg.mtfTabC = tab0; storage.set(KEY, cfg); }
+      // die anderen drei Charts kurz nach dem ersten laden – danach ist das Umschalten sofort da
+      let pre = 0;
+      const preload = () => { for (const i of MTF_TFS.keys()) fill(i); fit(); };
+      const first = cells[tab0].querySelector('iframe');
+      const arm = (ms) => { clearTimeout(pre); pre = setTimeout(preload, ms); };
+      if (first) first.addEventListener('load', () => arm(1500), { once: true });
+      arm(6000);
+      const go = (url) => { location.search = url; };
+      document.getElementById('mhFour').onclick = () => go(layoutUrl('mtf', liveCoin(), { one: 0 }));
+      document.getElementById('mhExGo').onclick = () => { const c = exPick(liveCoin() || coin) || xCoin; go(layoutUrl('ex', c)); };
+    }
   } else {
     // Leiste passt sich der Breite an (ab 1.9.13), damit nichts ineinander läuft: erst die Namen der Knöpfe rechts weg
     // (Symbol und Tooltip bleiben), dann „koppeln“ nur noch einmal davor, dann der Schriftzug; reicht das nicht (Handy),
@@ -698,6 +789,9 @@ export function hostMulti(lay) {
       if (cfg.autoSave) { const a = act(); if (a) save(a.name, true); }
       location.reload();
     };
+    // „4 Charts“ → „1 Chart groß“ (ab 1.9.21): dieselben vier Charts, aber einer in voller Größe mit Knöpfen zum Umschalten
+    const bigBtn = document.getElementById('mhBig');
+    if (bigBtn) bigBtn.onclick = () => { location.search = layoutUrl('mtf', liveCoin(), { one: 1 }); };
     const flipBtn = document.getElementById('mhFlip');
     if (flipBtn) flipBtn.onclick = () => {
       cfg.flip = !cfg.flip; storage.set(KEY, cfg);
@@ -778,7 +872,7 @@ export function hostMulti(lay) {
 
 function layIcon(k) {
   const r = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="1"/>`;
-  const body = k === 'ws' ? r(4, 5, 12, 10) + r(18, 5, 6, 10) + r(4, 17, 8, 6) + r(14, 17, 10, 6) : k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'cf' ? r(3, 5, 13, 18) + r(18, 5, 7, 8) + '<path d="M19.5 7.5h4M19.5 9.5h3M19.5 11.5h4" stroke-width="1"/>' + r(18, 15, 7, 8) + '<path d="M20 17v4M22 16.5v5M24 18v3" stroke-width="1"/>' : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : k === 'mtf' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8) + '<path d="M6 11.2h5M17 10h5M6 18.8h5M17 17.6h5" stroke-width="1.2"/>' : k === 'ex' ? r(3, 5, 10, 18) + '<path d="M5.5 9h5M5.5 12h5M5.5 15h5M5.5 18h5" stroke-width="1"/>' + r(14.5, 5, 6, 18) + '<path d="M16 17l1.5-4 1.5 2 1-5" stroke-width="1"/>' + r(22, 5, 3, 18) : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
+  const body = k === 'one' ? r(4, 6, 20, 16) + '<path d="M8 3.5h3M12.5 3.5h3M17 3.5h3" stroke-linecap="round"/>' : k === 'ws' ? r(4, 5, 12, 10) + r(18, 5, 6, 10) + r(4, 17, 8, 6) + r(14, 17, 10, 6) : k === '2h' ? r(4, 6, 9, 16) + r(15, 6, 9, 16) : k === '2v' ? r(5, 4, 18, 9) + r(5, 15, 18, 9) : k === '3' ? r(4, 6, 10, 16) + r(16, 6, 8, 7) + r(16, 15, 8, 7) : k === 'cf' ? r(3, 5, 13, 18) + r(18, 5, 7, 8) + '<path d="M19.5 7.5h4M19.5 9.5h3M19.5 11.5h4" stroke-width="1"/>' + r(18, 15, 7, 8) + '<path d="M20 17v4M22 16.5v5M24 18v3" stroke-width="1"/>' : k === 'of' ? r(3, 5, 12, 18) + r(17, 5, 8, 9) + r(17, 16, 3.5, 7) + r(21.5, 16, 3.5, 7) : k === 'of4' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 4, 8) + r(20, 15, 4, 8) : k === 'mtf' ? r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8) + '<path d="M6 11.2h5M17 10h5M6 18.8h5M17 17.6h5" stroke-width="1.2"/>' : k === 'ex' ? r(3, 5, 10, 18) + '<path d="M5.5 9h5M5.5 12h5M5.5 15h5M5.5 18h5" stroke-width="1"/>' + r(14.5, 5, 6, 18) + '<path d="M16 17l1.5-4 1.5 2 1-5" stroke-width="1"/>' + r(22, 5, 3, 18) : r(4, 5, 9, 8) + r(15, 5, 9, 8) + r(4, 15, 9, 8) + r(15, 15, 9, 8);
   return `<svg viewBox="0 0 28 28" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">${body}</svg>`;
 }
 export { layIcon };

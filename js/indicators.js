@@ -8,8 +8,9 @@ import { buildTpoSessions } from './render/tpo.js';
 import { anchoredVwap, compositeVwap, rollingVwap, sessionAlignedRolling, autoResolution, projectToChart, periodSummary } from './calc/vwap.js';
 import { detectHvb, hvbProfile } from './calc/hvb.js';
 import { mergeProfiles, profileLevels, findSingles, findUfa, firstTouch } from './calc/profile.js';
-import { institutionalLevels, sfp, msb, volumeCandles } from './calc/levels.js';
+import { institutionalLevels, sfp, msb, msbVince, msbAfterSfp, aggBars, volumeCandles } from './calc/levels.js';
 import { maLine, bollinger, rsi, macd, atr, cvd } from './calc/std.js';
+import { cvdOnChart, cvdTrend, spotPerpText, cbBinanceText, driverRow, weightedFunding, oiShares } from './calc/flow.js';
 
 const SRC = [['ohlc4', 'OHLC4'], ['hlc3', 'HLC3'], ['hl2', 'HL2'], ['close', 'Close']];
 const PERIODS = [['day', 'Tag'], ['week', 'Woche'], ['month', 'Monat'], ['quarter', 'Quartal'], ['year', 'Jahr']];
@@ -237,8 +238,8 @@ function tvBox(sc, s, p, tag, from, to, labels) {
   sc.level({ p: hi, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAH'), name: nam('VAH'), lc: hex });
   sc.level({ p: p.vwap, from, to, color: rgba(hex, 0.95), dash: 'dashed', width: 1, label: lab('VWAP'), name: nam('VWAP'), lc: hex });
   sc.level({ p: lo, from, to, color: rgba(hex, 0.75), dash: 'dashed', label: lab('VAL'), name: nam('VAL'), lc: hex });
-  // weitere Bänder der Vorperiode (2. und 3. Standardabweichung)
-  for (const m of [2, 3]) {
+  // weitere Bänder der Vorperiode (2., 3. und – ab 1.9.21 – 4. Standardabweichung)
+  for (const m of [2, 3, 4]) {
     if (!s['b' + m]) continue;
     sc.level({ p: p.vwap + m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('+' + m + 'σ'), name: nam('+' + m + 'σ'), lc: hex });
     sc.level({ p: p.vwap - m * p.sd, from, to, color: rgba(hex, 0.5), dash: 'dotted', label: lab('−' + m + 'σ'), name: nam('−' + m + 'σ'), lc: hex });
@@ -249,7 +250,7 @@ const tvwap = {
   desc: 'Wie bei WEB3 Vince: je Woche, Monat, Quartal und Jahr der Developing VWAP ab Periodenbeginn mit ±1σ (VAH / VAL) als Zone, über jeder Periode der Kasten der Periode davor (VAH, VWAP, VAL). Alles in einer Farbe.',
   defaults: {
     auto: false, w: true, m: true, q: true, y: true, source: 'ohlc4',
-    line: true, band: true, zoneAlpha: 0.045, width: 1, b2: false, b3: false,
+    line: true, band: true, zoneAlpha: 0.045, width: 1, b2: false, b3: false, b4: false,
     box: true, boxAlpha: 0.025, boxLabels: true, boxN: 1000,
     labels: true, axis: true, color: TV_COLOR,
   },
@@ -268,6 +269,7 @@ const tvwap = {
     { k: 'zoneAlpha', label: 'Deckkraft der Zone', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['band', false] },
     { k: 'b2', label: '2. Band (±2σ) – auch im Kasten der Vorperiode', t: 'bool' },
     { k: 'b3', label: '3. Band (±3σ) – auch im Kasten der Vorperiode', t: 'bool' },
+    { k: 'b4', label: '4. Band (±4σ) – auch im Kasten der Vorperiode (WEB3 Vince: Bänder 2, 3 und 4 als weitere Zonen und Ziele)', t: 'bool' },
     { sec: 'Kasten der Vorperiode (Previous VAH / VWAP / VAL)' },
     { k: 'box', label: 'Über jeder Periode der Kasten der Periode davor', t: 'bool' },
     { k: 'boxAlpha', label: 'Deckkraft des Kastens', t: 'num', min: 0, max: 1, step: 0.01, offIf: ['box', false] },
@@ -315,7 +317,7 @@ const tvwap = {
         sc.line(b.up, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAH` : null, name: `${P.tag} VAH`, lc: hex });
         sc.line(b.dn, { color: rgba(hex, 0.5), width: 1, breaks: x.breaks, label: s.labels ? `${P.tag} VAL` : null, name: `${P.tag} VAL`, lc: hex });
       }
-      for (const m of [2, 3]) {
+      for (const m of [2, 3, 4]) {
         if (!s['b' + m]) continue;
         const b = bandArrays(x.vwap, x.sd, m);
         sc.line(b.up, { color: rgba(hex, 0.38), width: 1, dash: 'dashed', breaks: x.breaks, label: s.labels ? `${P.tag} +${m}σ` : null, name: `${P.tag} +${m}σ`, lc: hex });
@@ -334,7 +336,7 @@ const tvwap = {
 const pvwap = {
   type: 'pvwap', name: 'Previous VWAPs pW / pM / pQ / pY', cat: 'tqi', pane: 'main', multi: true,
   desc: 'Nur die Vorperioden wie bei WEB3 Vince: Previous Week, Previous Month, Previous Quarter und Previous Year – VAH, VWAP und VAL (±1σ) der letzten Periode als Kasten über der laufenden Periode. Eine Farbe.',
-  defaults: { w: true, m: true, q: true, y: true, source: 'ohlc4', b2: false, b3: false, boxAlpha: 0.025, labels: true, color: TV_COLOR },
+  defaults: { w: true, m: true, q: true, y: true, source: 'ohlc4', b2: false, b3: false, b4: false, boxAlpha: 0.025, labels: true, color: TV_COLOR },
   schema: [
     { sec: 'Vorperioden' },
     { k: 'w', label: 'Previous Week (pW VAH / VWAP / VAL)', t: 'bool' },
@@ -345,6 +347,7 @@ const pvwap = {
     { sec: 'Bänder der Vorperiode' },
     { k: 'b2', label: '2. Band (±2σ)', t: 'bool' },
     { k: 'b3', label: '3. Band (±3σ)', t: 'bool' },
+    { k: 'b4', label: '4. Band (±4σ)', t: 'bool' },
     { sec: 'Darstellung', tab: 'style' },
     { k: 'color', label: 'Farbe (eine für alles)', t: 'color' },
     { k: 'boxAlpha', label: 'Deckkraft des Kastens (0 = nur Linien)', t: 'num', min: 0, max: 1, step: 0.01 },
@@ -1562,25 +1565,95 @@ const myTradesInd = {
 };
 
 // ============================================================================ TQI: SFP
+// ---------------------------------------------------------------------------- SFP und MSB auf einer anderen Zeiteinheit als der Chart (ab 1.9.19)
+// Framework von WEB3 Vince, Einstieg „SFP + MSB“: das SFP auf der hohen Zeitebene, der nächste MSB eine Ebene tiefer ist der Auslöser.
+// Seine üblichen Paare: H1 + M5, H4 + M30, H12 + H1. „Automatisch“ wählt das Paar nach dem Chart:
+// bis 30 Min. → SFP 1 Std. und MSB 5 Min. · 1 bis 2 Std. → 4 Std. und 30 Min. · ab 4 Std. → 12 Std. und 1 Std. (ab dem Tageschart das SFP auf dem Chart selbst).
+const SM_TF = [['auto', 'Automatisch (nach dem Chart)'], ['chart', 'Wie der Chart'], ['5m', '5 Minuten'], ['15m', '15 Minuten'], ['30m', '30 Minuten'], ['1h', '1 Stunde'], ['4h', '4 Stunden'], ['12h', '12 Stunden'], ['1D', '1 Tag']];
+/** [Zeiteinheit SFP, Zeiteinheit MSB] für einen Chart. */
+export function smPair(tf) { const m = tfMs(tf) / MIN; return m <= 30 ? ['1h', '5m'] : m < 240 ? ['4h', '30m'] : m < 1440 ? ['12h', '1h'] : [tf, '1h']; }
+const smTf = (v, tf, k) => (!v || v === 'auto' ? smPair(tf)[k] : v === 'chart' ? tf : v);
+/** Lässt sich die Zeiteinheit aus den Chart-Kerzen bilden (gröber, glatt teilbar, höchstens ein Tag: an UTC ausgerichtet wie an der Börse)? */
+const smAgg = (c, ms) => ms > c.tfMs && ms <= DAY && ms % c.tfMs === 0;
+/** Kerzen einer Zeiteinheit: die des Charts, daraus gebildete gröbere (ohne Nachladen) oder nachgeladene. null = (noch) nicht da. */
+function smBars(c, tf) {
+  const ms = tfMs(tf);
+  if (ms === c.tfMs) return c.bars;
+  if (smAgg(c, ms)) {
+    const a = aggBars(c.bars, ms);
+    if (a.length && c.bars[0].t !== a[0].t) a.shift();   // die erste Kerze ist unvollständig
+    return a;
+  }
+  return c.store(tf)?.bars || null;
+}
+/** Nachladen, was sich nicht aus dem Chart bilden lässt – höchstens SM_MAX Kerzen zurück (5 Min.: rund 3 Wochen). */
+const SM_MAX = 6000;
+function smNeeds(c, tf) {
+  const ms = tfMs(tf);
+  if (ms === c.tfMs || smAgg(c, ms)) return [];
+  return [{ tf, from: Math.max(c.bars.length ? c.bars[0].t : 0, c.now - SM_MAX * ms), count: 1500 }];
+}
+/**
+ * Kerze im Chart zu einem Zeitraum [t0, t1) einer anderen Zeiteinheit: mit side 'h' / 'l' die Kerze, die darin das Hoch / Tief gemacht hat,
+ * sonst die letzte. Ist der Chart gröber, die Kerze, in der der Zeitraum liegt. −1 = liegt vor den geladenen Kerzen.
+ */
+function smBarOf(c, t0, t1, side) {
+  const b = c.bars;
+  if (!b.length || t1 <= b[0].t) return -1;
+  const i0 = lowerBound(b, t0), i1 = lowerBound(b, t1) - 1;
+  if (i1 < i0) return i1;
+  let x = side ? i0 : i1;
+  if (side === 'h') { for (let i = i0 + 1; i <= i1; i++) if (b[i].h > b[x].h) x = i; }
+  else if (side === 'l') { for (let i = i0 + 1; i <= i1; i++) if (b[i].l < b[x].l) x = i; }
+  return x;
+}
+/** SFPs auf ihrer eigenen Zeiteinheit (Einstellungen des SFP-Indikators). */
+function sfpOnTf(s, c) {
+  const tf = smTf(s.tf, c.tf, 0), ms = tfMs(tf), bars = smBars(c, tf);
+  const list = bars && bars.length > 2 ? sfp(bars, { strength: s.strength, minDist: s.minDist, maxSwings: s.maxSwings, margin: s.margin }) : [];
+  return { tf, ms, bars, list };
+}
+
 const sfpInd = {
   type: 'sfp', name: 'SFP (Swing Failure Pattern)', cat: 'tqi', pane: 'main', multi: true,
-  desc: 'Hoch/Tief über einen offenen Swing, Schluss zurück im Level.',
-  defaults: { strength: 5, minDist: 0, maxSwings: 5, lines: true, bear: INK, bull: INK2 },
+  desc: 'Hoch/Tief über einen offenen Swing, Schluss klar zurück im Level. Zeiteinheit automatisch nach dem Chart (Paare von WEB3 Vince): bis zum 30-Min.-Chart die 1-Std.-Kerze, bei 1 Std. die 4-Std.-Kerze, ab 4 Std. die 12-Std.-Kerze.',
+  defaults: { tf: 'auto', strength: 5, minDist: 0, margin: 0.05, maxSwings: 5, lines: true, bear: INK, bull: INK2 },
   schema: [
+    { k: 'tf', label: 'Zeiteinheit des SFP', t: 'select', opts: SM_TF },
     { k: 'strength', label: 'Swing-Stärke (Kerzen links/rechts)', t: 'int', min: 1, max: 50 },
+    { k: 'margin', label: 'Klar zurückschließen: mind. x × ATR hinter dem Level (0 = aus)', t: 'num', min: 0, max: 5, step: 0.01 },
     { k: 'minDist', label: 'Schluss mind. so weit zurück im Level (Preis)', t: 'num', min: 0, max: 100000, step: 0.1 },
     { k: 'maxSwings', label: 'Max. offene Swings je Seite', t: 'int', min: 1, max: 50 },
     { k: 'lines', label: 'Linie vom Swing zum SFP', t: 'bool' },
     { k: 'bear', label: 'Farbe bearish SFP (am Hoch)', t: 'color' },
     { k: 'bull', label: 'Farbe bullish SFP (am Tief)', t: 'color' },
   ],
-  title(s) { return `SFP ${s.strength}`; },
-  needs() { return []; },
-  compute(s, c) { return { list: sfp(c.bars, { strength: s.strength, minDist: s.minDist, maxSwings: s.maxSwings }) }; },
+  title(s, c) {
+    // Zeiteinheit nur nennen, wenn sie eine andere ist als die des Charts
+    const tf = c?.tf ? smTf(s.tf, c.tf, 0) : null;
+    return `SFP ${s.strength}` + (tf && tf !== c.tf ? ` · ${tf}` : '') + (!s.tf || s.tf === 'auto' ? ' (auto)' : '');
+  },
+  needs(s, c) { return smNeeds(c, smTf(s.tf, c.tf, 0)); },
+  compute(s, c) {
+    const S = sfpOnTf(s, c);
+    if (S.bars === c.bars) return { list: S.list, tf: S.tf };
+    // andere Zeiteinheit: Marke an die Chart-Kerze, die in der SFP-Kerze das Hoch / Tief gemacht hat; Linie ab der Kerze des Swings
+    const list = [];
+    for (const x of S.list) {
+      const side = x.type === 'bear' ? 'h' : 'l';
+      const i = smBarOf(c, x.t, x.t + S.ms, side);
+      if (i < 0) continue;
+      const k = smBarOf(c, x.swingT, x.swingT + S.ms, side);
+      list.push({ ...x, i, t: c.bars[i].t, swingI: k, swingT: k >= 0 ? c.bars[k].t : x.swingT, srcT: x.t });
+    }
+    return { list, tf: S.tf, other: true, wait: !S.bars };
+  },
   draw(s, d, sc, c) {
+    const text = d.other ? 'sfp ' + d.tf : 'sfp';
     for (const x of d.list) {
       const col = x.type === 'bear' ? s.bear : s.bull;
-      sc.mark({ i: x.i, p: x.type === 'bear' ? c.bars[x.i].h : c.bars[x.i].l, shape: 'text', color: col, text: 'sfp', below: x.type !== 'bear' });
+      // Marke einer anderen Zeiteinheit („sfp 1h“) ist breiter als eine Kerze: mit Rand in der Hintergrundfarbe, damit sie lesbar bleibt
+      sc.mark({ i: x.i, p: x.type === 'bear' ? c.bars[x.i].h : c.bars[x.i].l, shape: 'text', color: col, text, below: x.type !== 'bear', halo: d.other ? c.theme?.bg : null });
       if (s.lines) sc.level({ p: x.price, from: x.swingT, to: x.t, color: rgba(col, 0.75), width: 1 });
     }
   },
@@ -1588,28 +1661,70 @@ const sfpInd = {
 
 // ============================================================================ TQI: MSB (Market Structure Break)
 // Gegenstück zum SFP: dort nur der Docht über dem Swing und Schluss zurück, hier der Schluss darüber – die Struktur bricht.
+// Ab 1.9.19 nach dem Framework von WEB3 Vince: Marke = Körper der letzten Gegenkerze vor dem Extrem, sauberer Schluss jenseits davon.
+const MSB_MODES = [['entry', 'Einstieg: erster Bruch nach einem SFP'], ['all', 'Alle Brüche (Körper der letzten Gegenkerze)'], ['swing', 'Alle Brüche über Swing-Hoch / -Tief (wie bisher)']];
 const msbInd = {
   type: 'msb', name: 'MSB (Market Structure Break)', cat: 'tqi', pane: 'main', multi: true,
-  desc: 'Schluss über dem letzten Swing-Hoch bzw. unter dem letzten Swing-Tief, wenn das die Struktur dreht. Linie vom Swing zur Bruch-Kerze.',
-  defaults: { strength: 5, wick: false, bos: false, lines: true, bear: INK, bull: INK2 },
+  desc: 'Strukturbruch nach dem Framework von WEB3 Vince: sauberer Schlusskurs jenseits der Marke (Körper der letzten Gegenkerze vor dem Extrem). Gezeigt wird der erste Bruch nach einem SFP, also der Einstieg „SFP + MSB“. Zeiteinheit automatisch nach dem Chart: bis zum 30-Min.-Chart die 5-Min.-Kerze, bei 1 Std. die 30-Min.-Kerze, ab 4 Std. die 1-Std.-Kerze.',
+  defaults: { mode: 'entry', tf: 'auto', margin: 0.05, strength: 5, wick: false, bos: false, lines: true, bear: INK, bull: INK2 },
   schema: [
-    { k: 'strength', label: 'Swing-Stärke (Kerzen links/rechts)', t: 'int', min: 1, max: 50 },
-    { k: 'wick', label: 'Schon der Docht zählt als Bruch (sonst nur der Schlusskurs)', t: 'bool' },
-    { k: 'bos', label: 'Auch Fortsetzungen zeigen (BOS: weiterer Bruch in dieselbe Richtung)', t: 'bool' },
-    { k: 'lines', label: 'Linie vom Swing zur Bruch-Kerze', t: 'bool' },
+    { k: 'mode', label: 'Was zeigen', t: 'select', opts: MSB_MODES },
+    { k: 'tf', label: 'Zeiteinheit des Strukturbruchs', t: 'select', opts: SM_TF },
+    { k: 'margin', label: 'Sauberer Schluss: mind. x × ATR jenseits der Marke', t: 'num', min: 0, max: 5, step: 0.01, offIf: ['mode', 'swing'] },
+    { k: 'strength', label: 'Swing-Stärke (Kerzen links/rechts)', t: 'int', min: 1, max: 50, onIf: ['mode', 'swing'] },
+    { k: 'wick', label: 'Schon der Docht zählt als Bruch (sonst nur der Schlusskurs)', t: 'bool', onIf: ['mode', 'swing'] },
+    { k: 'bos', label: 'Auch Fortsetzungen zeigen (BOS: weiterer Bruch in dieselbe Richtung)', t: 'bool', onIf: ['mode', 'swing'] },
+    { k: 'lines', label: 'Linie von der Marke zur Bruch-Kerze', t: 'bool' },
     { k: 'bull', label: 'Farbe bullischer MSB (Bruch nach oben)', t: 'color' },
     { k: 'bear', label: 'Farbe bärischer MSB (Bruch nach unten)', t: 'color' },
   ],
-  title(s) { return `MSB ${s.strength}${s.wick ? ' Docht' : ''}${s.bos ? ' + BOS' : ''}`; },
-  needs() { return []; },
-  compute(s, c) { return { list: msb(c.bars, { strength: s.strength, wick: s.wick }) }; },
-  draw(s, d, sc) {
+  title(s, c) {
+    const tf = c?.tf ? smTf(s.tf, c.tf, 1) : null;
+    const t = (tf && tf !== c.tf ? ' ' + tf : '') + (!s.tf || s.tf === 'auto' ? ' (auto)' : '');
+    if (s.mode === 'swing') return `MSB ${s.strength}${s.wick ? ' Docht' : ''}${s.bos ? ' + BOS' : ''}` + (t ? ' ·' + t : '');
+    return 'MSB' + t + (s.mode === 'all' ? ' · alle' : ' · nach SFP');
+  },
+  needs(s, c) {
+    const out = smNeeds(c, smTf(s.tf, c.tf, 1));
+    if (s.mode !== 'swing' && s.mode !== 'all') out.push(...smNeeds(c, smTf((c.indOf?.('sfp') || sfpInd.defaults).tf, c.tf, 0)));
+    return out;
+  },
+  compute(s, c) {
+    const tf = smTf(s.tf, c.tf, 1), ms = tfMs(tf), bars = smBars(c, tf);
+    if (!bars || bars.length < 3) return { list: [], tf, other: ms !== c.tfMs, wait: true };
+    let ev;
+    if (s.mode === 'swing') ev = msb(bars, { strength: s.strength, wick: s.wick });
+    else if (s.mode === 'all') ev = msbVince(bars, { margin: s.margin });
+    else {
+      // Einstieg „SFP + MSB“: die SFPs so, wie sie der SFP-Indikator dieses Charts zeigt (ohne ihn: mit dessen Standardwerten)
+      const S = sfpOnTf(c.indOf?.('sfp') || sfpInd.defaults, c);
+      ev = S.bars ? msbAfterSfp(S.list, S.ms, bars, ms, { margin: s.margin }) : [];
+    }
+    if (bars === c.bars) return { list: ev, tf };
+    // andere Zeiteinheit: auf die Chart-Kerzen umrechnen (Bruch-Kerze und Kerze der Marke)
+    const list = [];
+    for (const x of ev) {
+      const i = smBarOf(c, x.t, x.t + ms, null);
+      if (i < 0) continue;
+      const k = smBarOf(c, x.swingT, x.swingT + ms, null);
+      list.push({ ...x, i, t: c.bars[i].t, swingI: k >= 0 ? k : i, swingT: k >= 0 ? c.bars[k].t : c.bars[i].t, srcT: x.t });
+    }
+    return { list, tf, other: true, coarse: ms < c.tfMs };
+  },
+  draw(s, d, sc, c) {
+    const tag = d.other ? ' ' + d.tf : '';
     for (const x of d.list) {
       if (x.kind === 'bos' && !s.bos) continue;
       const up = x.type === 'bull', col = up ? s.bull : s.bear;
-      if (s.lines) sc.level({ p: x.price, from: x.swingT, to: x.t, color: rgba(col, x.kind === 'bos' ? 0.55 : 0.9), width: 1, dash: x.kind === 'bos' ? 'dashed' : null });
-      // Beschriftung mittig an der Linie: beim Bruch nach oben darüber, beim Bruch nach unten darunter (dort stehen keine Kerzen)
-      sc.mark({ i: Math.round((x.swingI + x.i) / 2), p: x.price, shape: 'text', color: col, text: x.kind === 'bos' ? 'BOS' : 'MSB', below: !up, fs: 10 });
+      // Marke und Bruch in derselben Chart-Kerze (tiefere Zeiteinheit): die Linie eine Kerze früher beginnen, sonst ist sie nicht zu sehen
+      const from = x.swingI < x.i ? x.swingT : c.bars[Math.max(0, x.i - 1)].t;
+      if (s.lines) sc.level({ p: x.price, from, to: x.t, color: rgba(col, x.kind === 'bos' ? 0.55 : 0.9), width: 1, dash: x.kind === 'bos' ? 'dashed' : null });
+      const text = (x.kind === 'bos' ? 'BOS' : 'MSB') + tag;
+      // Bruch einer tieferen Zeiteinheit: die Linie ist nur ein, zwei Kerzen lang und liegt in den Kerzen – die Beschriftung deshalb
+      // außen an die Kerze des Bruchs (nach oben: über das Hoch, nach unten: unter das Tief; das SFP davor steht auf der anderen Seite)
+      if (d.coarse) sc.mark({ i: x.i, p: up ? c.bars[x.i].h : c.bars[x.i].l, shape: 'text', color: col, text, below: !up, fs: 10, halo: c.theme?.bg });
+      // sonst mittig an der Linie: beim Bruch nach oben darüber, beim Bruch nach unten darunter (dort stehen keine Kerzen)
+      else sc.mark({ i: Math.round((x.swingI + x.i) / 2), p: x.price, shape: 'text', color: col, text, below: !up, fs: 10 });
     }
   },
 };
@@ -2265,7 +2380,7 @@ const footprintInd = {
   type: 'footprint', name: 'Footprint (Bid × Ask, Delta)', cat: 'of', pane: 'main',
   desc: 'Verkauf (Bid) × Kauf (Ask) der aggressiven Orders je Preisstufe in jeder Kerze – aus den Trades der Börse bzw. den ATAS-Kerzen. Komplett einstellbar: Bid × Ask, Delta je Stufe, Delta-Profil, Volumen; Zellfarben nach Delta oder Volumen; Imbalances, POC, Value Area; Statistik-Tabelle mit Delta, Delta %, Delta-Änderung, Cum Delta, Volumen (unter der Kerze oder unten wie ATAS). Zum Lesen hineinzoomen.',
   defaults: {
-    mode: 'bidask', fill: 'auto', barScale: 'all', row: 0, width: 94, candle: true, fontSize: 0, numSpacing: 60, hideZero: false, outline: false,
+    mode: 'bidask', fill: 'auto', barScale: 'all', row: 0, width: 94, candle: true, fontSize: 0, numSpacing: 60, hideZero: false, outline: false, unit: 'coin', vince: false,
     deltaHi: 0, strong: false, strongPct: 6, strongMin: 0, strongCol: '#ff9500', statsPos: 'candle', statsOrder: 'std', stats: true, sDelta: true, sVol: true, sDeltaPct: false, sDeltaChg: false, sCum: false, sBuy: false, sSell: false,
     ratio: 250, minImb: 0, imbStyle: 'text', stacked: true, stackN: 3,
     poc: true, pocCol: POC, pocStyle: 'box', va: false, vaCol: '#787b86', vaPct: 70,
@@ -2274,6 +2389,8 @@ const footprintInd = {
   },
   schema: [
     { sec: '1 · Darstellung' },
+    { k: 'vince', label: 'Wie WEB3 Vince zeigen: als Profile (Volumen-Balken je Preisstufe), Werte in US-Dollar, POC jeder Kerze – aus: wieder deine Einstellungen unten', t: 'bool' },
+    { k: 'unit', label: 'Werte in', t: 'select', opts: [['coin', 'Coins (Stückzahl)'], ['usd', 'US-Dollar (Stückzahl × Preis)']], offIf: ['vince', true] },
     { k: 'mode', label: 'Anzeige', t: 'select', opts: [['bidask', 'Bid × Ask (wie ATAS BidAsk)'], ['bidaskDelta', 'Bid × Ask + Delta je Stufe'], ['profile', 'Bid × Ask mit Volumen-Balken (wie ATAS Cluster)'], ['delta', 'Delta je Preisstufe'], ['deltaProfile', 'Delta-Profil (Balken links − / rechts +)'], ['volume', 'Volumen je Preisstufe']] },
     { k: 'fill', label: 'Zellen einfärben nach', t: 'select', opts: [['auto', 'automatisch (passend zur Anzeige)'], ['delta', 'Delta der Stufe'], ['deltaSolid', 'Delta der Stufe, volle Farbe (ohne Abstufung)'], ['deltaBar', 'Delta der Stufe als Balken (je größer, desto länger)'], ['dominance', 'Kauf/Verkauf-Überhang in %'], ['volume', 'Volumen (grau)'], ['volumeBar', 'Volumen als Balken (grau)'], ['profile', 'Volumen-Balken, Farbe nach Überhang'], ['none', 'gar nicht']] },
     { k: 'barScale', label: 'Delta-Balken: volle Länge hat', t: 'select', opts: [['all', 'das stärkste Delta aller sichtbaren Kerzen (vergleichbar)'], ['bar', 'das stärkste Delta jeder Kerze']], onIf: ['fill', 'deltaBar'] },
@@ -2318,7 +2435,7 @@ const footprintInd = {
     { k: 'imbBuyCol', label: 'Imbalance Kauf', t: 'color' }, { k: 'imbSellCol', label: 'Imbalance Verkauf', t: 'color' },
     { k: 'txtOwn', label: 'Eigene Textfarbe', t: 'bool', color: 'txtCol' },
   ],
-  title(s) { return 'Footprint ' + ({ profile: 'Bid × Ask', bidask: 'Bid × Ask', bidaskDelta: 'Bid × Ask + Δ', delta: 'Delta', deltaProfile: 'Delta-Profil', volume: 'Volumen' }[s.mode] || '') + ' ' + s.ratio + ' %'; },
+  title(s) { return 'Footprint ' + (s.vince ? 'wie Vince (Profile, US-Dollar)' : ({ profile: 'Bid × Ask', bidask: 'Bid × Ask', bidaskDelta: 'Bid × Ask + Δ', delta: 'Delta', deltaProfile: 'Delta-Profil', volume: 'Volumen' }[s.mode] || '') + (s.unit === 'usd' ? ' US-Dollar' : '')) + ' ' + s.ratio + ' %'; },
   needs() { return []; },
   compute(s, c) {
     const fp = c.fp();
@@ -2354,9 +2471,24 @@ const footprintInd = {
       }
       prev = x.i; sess = ss;
     }
-    return { bars: out, rb: fp.rb, note: fp.src === 'atas' ? 'aus den ATAS-Kerzen (volle Historie)' : c.btInfo() };
+    return { bars: out, rb: fp.rb, full: fp.src === 'trev', note: fp.note || (fp.src === 'atas' ? 'aus den ATAS-Kerzen (volle Historie)' : c.btInfo()) };
   },
-  draw(s, d, sc) { if (d.bars.length) sc.footprint({ bars: d.bars, rb: d.rb, o: s }); },
+  draw(s, d, sc) {
+    if (!d.bars.length) return;
+    // „Wie WEB3 Vince“ (ab 1.9.21, Schalter): als Profile, Werte in US-Dollar, POC je Kerze – die eigenen Einstellungen bleiben
+    let o = s.vince ? { ...s, mode: 'profile', fill: 'auto', poc: true, unit: 'usd' } : s, bars = d.bars;
+    // Werte in US-Dollar: jede Zelle mal ihren Preis; Grenzen, die in Coins eingestellt sind, gehen mit dem Kurs mit
+    if (o.unit === 'usd') {
+      const rb = d.rb, px = bars[bars.length - 1].c;
+      bars = bars.map(b => {
+        const cells = new Map();
+        for (const [r, c] of b.cells) { const p = r * rb; cells.set(r, [c[0] * p, c[1] * p]); }
+        return { ...b, cells, ...(b.cum0 != null ? { cum0: b.cum0 * b.o } : {}) };
+      });
+      o = { ...o, minImb: (+o.minImb || 0) * px, deltaHi: (+o.deltaHi || 0) * px, strongMin: (+o.strongMin || 0) * px };
+    }
+    sc.footprint({ bars, rb: d.rb, o, full: !!d.full });
+  },
 };
 
 // ============================================================================ Orderflow: Speed of Tape & Deep Effort Zones
@@ -2694,6 +2826,105 @@ const absorptionInd = {
   },
 };
 
-export const REGISTRY = [vwap, tvwap, pvwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, msbInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, oiInd, fundingInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
+
+// ============================================================================ Orderflow: Wer treibt die Bewegung? (ab 1.9.21)
+// Nach dem „WEB3Vince Framework“ (Werkzeuge und Tracking): diese Daten sagen, wie stabil eine Bewegung ist – kein Einstieg.
+//  · CVD-Vergleich: Spot gegen Futures und Coinbase gegen Binance.
+//  · Preis · Delta · Open Interest: neue Longs / Shorts oder nur geschlossene Positionen.
+//  · Funding über mehrere Börsen, nach Open Interest gewichtet.
+const CVDX_SRC = [['perp', 'binance-perp', 'Binance Perp', 'Perp'], ['spot', 'binance-spot', 'Binance Spot', 'Spot'], ['cb', 'coinbase-spot', 'Coinbase Spot', 'Coinbase']];
+const CVDX_BARS = 1000;   // so viele Chart-Kerzen zurück (ältere bleiben leer – die anderen Börsen müssten sonst sehr viel laden)
+const cvdxInd = {
+  type: 'cvdx', name: 'CVD-Vergleich (Spot · Perp · Coinbase)', cat: 'of', pane: 'own',
+  desc: 'Wie bei WEB3 Vince: das CVD von Binance Perp, Binance Spot und Coinbase Spot in einem Feld. Steigt der Preis nur durch Futures, während Spot verkauft, steht die Bewegung auf schwächerem Fundament; kaufen Coinbase und Binance beide, ist sie nachhaltiger. Jede Linie in Vielfachen des mittleren Kerzen-Volumens ihrer Börse – so sind sie vergleichbar. Binance genau aus den Taker-Käufen; Coinbase liefert die nicht, dort ist das Delta aus den Kerzen geschätzt.',
+  defaults: { perp: true, spot: true, cb: true, reset: 'day', look: 20, read: true, perpCol: INK, spotCol: '#2962ff', cbCol: '#f59e0b' },
+  schema: [
+    { k: 'perp', label: 'Binance Perp (Futures)', t: 'bool', color: 'perpCol' },
+    { k: 'spot', label: 'Binance Spot', t: 'bool', color: 'spotCol' },
+    { k: 'cb', label: 'Coinbase Spot (Delta aus den Kerzen geschätzt)', t: 'bool', color: 'cbCol' },
+    { k: 'reset', label: 'Zurücksetzen', t: 'select', opts: [['none', 'nie'], ['day', 'jeden Tag'], ['week', 'jede Woche']] },
+    { k: 'look', label: 'Lesart über die letzten … Kerzen', t: 'int', min: 3, max: 500 },
+    { k: 'read', label: 'Lesart in Worten zeigen (wer kauft, wer verkauft)', t: 'bool' },
+  ],
+  plots: [{ key: 'perp', kind: 'line', title: 'Perp', width: 2 }, { key: 'spot', kind: 'line', title: 'Spot', width: 2 }, { key: 'cb', kind: 'line', title: 'Coinbase', width: 2 }],
+  title(s) { return 'CVD ' + (CVDX_SRC.filter(([k]) => s[k]).map(x => x[3]).join(' · ') || '–'); },
+  needs(s, c) {
+    const n = c.bars.length, first = n ? c.bars[Math.max(0, n - CVDX_BARS)].t : null;
+    return CVDX_SRC.filter(([k, m]) => s[k] && m !== c.marketId && MARKETS[m] && c.feedOk(m)).map(([, m]) => ({ tf: c.tf, market: m, from: first, count: 300 }));
+  },
+  compute(s, c) {
+    const n = c.bars.length, plots = {}, dirs = {}, miss = [];
+    const i0 = Math.max(0, n - CVDX_BARS), chart = i0 ? c.bars.slice(i0) : c.bars;
+    for (const [k, m, label] of CVDX_SRC) {
+      if (!s[k]) continue;
+      const own = m === c.marketId;
+      const st = own ? null : c.storeOf(m, c.tf);
+      const src = own ? chart : st && st.bars;
+      if (!src || !src.length) { if (!own && (!MARKETS[m] || !c.feedOk(m))) miss.push(label); continue; }
+      const r = cvdOnChart(chart, src, { exact: !!MARKETS[m] && MARKETS[m].delta === true, reset: s.reset, offset: c.offset });
+      if (!r.n) continue;
+      const vals = new Float64Array(n).fill(NaN);
+      vals.set(r.values, i0);
+      plots[k] = { values: vals, color: s[k + 'Col'] };
+      dirs[k] = cvdTrend(r.run, s.look).dir;
+    }
+    if (!Object.keys(plots).length) return { plots: {}, dirs, note: miss.length ? miss.join(', ') + ': für diesen Coin nicht verfügbar' : 'lädt …' };
+    const parts = [spotPerpText(dirs.perp, dirs.spot), cbBinanceText(dirs.cb, dirs.spot != null ? dirs.spot : dirs.perp)].filter(Boolean);
+    return { plots, dirs, miss, read: s.read === false ? '' : parts.join(' · ') + (miss.length ? ` · ohne ${miss.join(', ')}` : '') };
+  },
+};
+
+const DRV_WINS = [[1, 'h1', '1 Std.'], [4, 'h4', '4 Std.'], [24, 'h24', '24 Std.']];
+const driverInd = {
+  type: 'driver', name: 'Wer treibt die Bewegung? (Preis · Delta · Open Interest)', cat: 'of', pane: 'main',
+  desc: 'Kleiner Kasten rechts im Chart, nach der Tabelle im WEB3Vince Framework: steigt der Preis mit positivem Delta und steigendem Open Interest, kommen neue Longs (starke Bewegung); fällt das Open Interest dabei, werden nur Shorts geschlossen (kein starkes Kaufsignal) – nach unten entsprechend. Über 1, 4 und 24 Stunden, aus den 5-Minuten-Kerzen und dem Open Interest der Börse. Kein Einstiegssignal: es sagt, wie stabil eine Bewegung ist.',
+  defaults: { h1: true, h4: true, h24: true },
+  schema: DRV_WINS.map(([, k, l]) => ({ k, label: 'Fenster ' + l, t: 'bool' })),
+  async: 'drv',
+  title() { return 'Wer treibt die Bewegung?'; },
+  needs() { return [{ tf: '5m', count: 320 }]; },
+  compute(s, c) {
+    if (!c.market.oi) return { rows: [], note: 'Open Interest gibt es nur für Perps (Binance, Bybit)' };
+    const st = c.store('5m'), oi = c.ext('drv');
+    if (!st || !st.bars.length || !oi) return { rows: [], note: 'lädt …' };
+    const rows = DRV_WINS.filter(([, k]) => s[k] !== false).map(([h, , label]) => ({ label, ...driverRow(st.bars, oi.points, h, c.now) }));
+    return { rows, note: c.market.delta ? null : 'Delta gibt es nur bei Binance' };
+  },
+  draw() { /* der Kasten rechts wird von der Oberfläche gezeichnet (ui.updateDriverBox) */ },
+};
+
+const FUNDX = [['bn', 'binance-perp', 'Binance'], ['by', 'bybit-perp', 'Bybit'], ['ok', 'okx-perp', 'OKX']];
+const fundxInd = {
+  type: 'fundx', name: 'Funding über mehrere Börsen (nach Open Interest gewichtet)', cat: 'of', pane: 'own',
+  desc: 'Wie bei WEB3 Vince: die nach Open Interest gewichtete Funding-Rate von Binance, Bybit und OKX, auf 8 Stunden umgerechnet. Stark negativ heißt, dass die Mehrheit short ist (das kann einen Short Squeeze antreiben); dreht es nach einem Anstieg ins Positive, ist die Mehrheit long. Gewichtet wird mit dem heutigen Open Interest jeder Börse – auch für die Vergangenheit.',
+  defaults: { bn: true, by: true, ok: true, lines: false, read: true, pos: INK2, neg: INK, bnCol: '#f59e0b', byCol: '#2962ff', okCol: '#787b86' },
+  schema: [
+    ...FUNDX.map(([k, , l]) => ({ k, label: l, t: 'bool', color: k + 'Col' })),
+    { k: 'lines', label: 'Dazu jede Börse einzeln als Linie', t: 'bool' },
+    { k: 'read', label: 'Aktuelle Werte und Anteile am Open Interest zeigen', t: 'bool' },
+    { k: 'pos', label: 'Farbe positiv', t: 'color' }, { k: 'neg', label: 'Farbe negativ', t: 'color' },
+  ],
+  plots: [{ key: 'f', kind: 'hist', title: 'gewichtet %' }, ...FUNDX.map(([k, , l]) => ({ key: k, kind: 'line', title: l, width: 1 }))],
+  async: 'fundx',
+  title(s) { return 'Funding gewichtet (' + (FUNDX.filter(([k]) => s[k] !== false).map(x => x[2]).join(' · ') || '–') + ') % je 8 Std.'; },
+  needs() { return []; },
+  compute(s, c) {
+    const x = c.ext('fundx');
+    if (!x) return { plots: {}, note: 'lädt …' };
+    const list = FUNDX.filter(([k]) => s[k] !== false).map(([k, id, label]) => ({ k, label, ...(x.list.find(e => e.id === id) || {}) })).filter(e => e.points && e.points.length);
+    if (!list.length) return { plots: {}, note: 'Funding für diesen Coin auf keiner der Börsen gefunden' };
+    const n = c.bars.length, ends = new Float64Array(n);
+    for (let i = 0; i < n; i++) ends[i] = i + 1 < n ? c.bars[i + 1].t : c.bars[i].t + c.tfMs;
+    const vals = weightedFunding(ends, list);
+    const plots = { f: { values: vals, colors: Array.from(vals, v => (v >= 0 ? rgba(s.pos, 0.7) : rgba(s.neg, 0.7))) } };
+    if (s.lines) for (const e of list) plots[e.k] = { values: weightedFunding(ends, [{ ...e, oiUsd: 1 }]), color: s[e.k + 'Col'] };
+    const sh = oiShares(list), f4 = nf(4);
+    const now = (e) => (Number.isFinite(e.live) ? e.live : e.points[e.points.length - 1].v) * (8 / (e.hours || 8)) * 100;
+    const read = s.read === false ? '' : list.map((e, i) => `${e.label} ${f4.format(now(e))} % (${Math.round(sh[i] * 100)} % des OI)`).join(' · ');
+    return { plots, read, shares: sh, list: list.map(e => e.label) };
+  },
+};
+
+export const REGISTRY = [vwap, tvwap, pvwap, rvwap, hvb, tpoInd, keylevels, optionsInd, gexHeatInd, liqHeatInd, myTradesInd, htfvwap, va, vpInd, naked, sfpInd, msbInd, inst, sessionsInd, ibInd, eventsInd, volcandles, volume, cvdInd, cvdxInd, oiInd, fundingInd, fundxInd, driverInd, bigtrades, footprintInd, speedTapeInd, speedMarkInd, effortInd, absorptionInd, liq, ma, bb, rsiInd, macdInd, atrInd, compareInd];
 export const TYPES = Object.fromEntries(REGISTRY.map(t => [t.type, t]));
 export const CATEGORIES = [['tqi', 'Meine Indikatoren (TQI)'], ['of', 'Orderflow'], ['std', 'Standard']];

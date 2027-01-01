@@ -91,7 +91,8 @@ export class OverlayPrimitive {
     const fg = isLight(bg) ? '#131722' : '#ffffff';
     const tf = this.app.state.tf;
     const left = last.t + tfMs(tf === '1M' ? '1W' : tf) - Date.now();
-    const cd = this.app.state.countdown !== false && left > 0 && left < 400 * 864e5 ? countdown(left) : null;
+    // (Trend-Reversal-Kerzen haben keine feste Dauer – dort gibt es keinen Countdown)
+    const cd = this.app.state.countdown !== false && !this.app.isTrev && left > 0 && left < 400 * 864e5 ? countdown(left) : null;
     target.useBitmapCoordinateSpace(({ context: ctx, bitmapSize, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {
       const W = bitmapSize.width;
       const h = (cd ? 31 : 18) * vr;
@@ -451,6 +452,8 @@ export class OverlayPrimitive {
             ctx.fillStyle = m.color;
             ctx.font = `600 ${Math.round((m.fs || 10.5) * vr2)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
             ctx.textAlign = 'center'; ctx.textBaseline = m.below ? 'top' : 'bottom';
+            // halo (ab 1.9.19): Rand in der Hintergrundfarbe, damit die Schrift auch über Nachbarkerzen lesbar bleibt
+            if (m.halo) { ctx.lineJoin = 'round'; ctx.lineWidth = 3 * vr2; ctx.strokeStyle = m.halo; ctx.strokeText(m.text || '', x, m.below ? y0 + 4 * vr2 : y0 - 4 * vr2); }
             ctx.fillText(m.text || '', x, m.below ? y0 + 4 * vr2 : y0 - 4 * vr2);
             ctx.font = `600 ${Math.round(9 * vr2)}px -apple-system, "Segoe UI", Roboto, sans-serif`;
             continue;

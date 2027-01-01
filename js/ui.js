@@ -3,8 +3,8 @@
 import { ICON, TOOL_ICON, CHART_TYPES, coinBadge } from './icons.js';
 import { TOOLS, COLORS, LINE_TYPES, STYLE_KEYS, TOOL_GROUPS, TOOL_KEYS, POS_COLORS } from './render/drawings.js';
 import { TYPES, REGISTRY, CATEGORIES } from './indicators.js';
-import { MARKETS, ATAS_INFO } from './exchanges.js';
-import { APP, COINS, COIN_NAME, TEMPLATES, TPL_MAIN, CANDLE_STYLES } from './config.js';
+import { MARKETS, ATAS_INFO, MAIN_MARKET, defaultMarket } from './exchanges.js';
+import { APP, COINS, COIN_NAME, TEMPLATES, TPL_MAIN, TPL_VIEWS, CANDLE_STYLES } from './config.js';
 import { ALERT_CONDS } from './alerts.js';
 import { LINKABLE } from './linealarm.js';
 import { LA_GROUPS, LA_DEFAULT, DISCORD_RE, TG_TOKEN_RE, NTFY_RE, newNtfyTopic } from './levelalerts.js';
@@ -12,10 +12,12 @@ import { allAlerts } from './alertwatch.js';
 import { bellCfg, setBellCfg, ringBell, repeatMin, repeatPauseMs, REPEAT_MINUTES } from './alarmbell.js';
 import { setRepeatAll, setRepeatList, setRepeatId } from './alarmrepeat.js';
 import { alarmLog, clearAlarmLog } from './alarmlog.js';
-import { LAYOUTS, layIcon, layoutUrl, chartUrl, openOnOtherScreen } from './multi.js';
+import { LAYOUTS, layIcon, layoutUrl, chartUrl, openOnOtherScreen, MTF_PHONE_Q } from './multi.js';
 import { TOKEN_RE } from './sync.js';
-import { stars, STARS_KEY } from './stars.js';
+import { stars, STARS_KEY, STAR_MK_KEY, coinMarket } from './stars.js';
 import { qrSvg } from './qr.js';
+import { TREV_PRESETS, TREV_MINS, cleanTrev, parseTrevInput } from './trev.js';
+import { toolFav, TOOL_FAV_KEY } from './toolfav.js';
 import { parseJoin } from './remoteproto.js';
 import { renderScan, scanCoins } from './scanui.js';
 import { listLayouts, layoutInfo, snapshotLayout, saveLayout, deleteLayout, loadLayout, activeLayout } from './layouts.js';
@@ -42,7 +44,7 @@ export function parsePriceNear(str, near) {
 }
 /** Spalten der Watchlist: Schlüssel, Kopf, Erklärung, Name im Menü. */
 const WL_COLS = [
-  ['rho', 'Korr.', 'Korrelation der Tagesrenditen mit BTC über 90 Tage (Bybit Perp). Niedrig = läuft eigenständig.', 'Korrelation zu BTC'],
+  ['rho', 'Korr.', 'Korrelation der Tagesrenditen mit BTC über 90 Tage (Binance Perp). Niedrig = läuft eigenständig.', 'Korrelation zu BTC'],
   ['px', 'Letzter', 'Letzter Kurs', 'Letzter Kurs'],
   ['chg', 'Änd. %', 'Änderung in den letzten 24 Stunden', 'Änderung 24 h in %'],
   ['vol', 'Vol. $', 'Umsatz der letzten 24 Stunden in Dollar', 'Volumen 24 h'],
@@ -137,7 +139,7 @@ export class UI {
       window.addEventListener('resize', () => { const n = window.innerWidth < 900; if (n !== this._exNarrow) { this._exNarrow = n; this.renderRight(); } });
     }
     $('#replayBtn').innerHTML = `${ICON.replay}<span>Replay</span>`;
-    $('#replayBtn').onclick = () => this.app.replay.toggle();
+    $('#replayBtn').onclick = () => (this.app.isTrev ? this.toast('Bar Replay gibt es für Zeitkerzen, nicht für Trend-Reversal-Kerzen', 'info', 3500) : this.app.replay.toggle());
     $('#traderBtn').innerHTML = `${ICON.trade}<span>Trader</span>`;
     $('#traderBtn').onclick = () => this.app.trader?.toggle();
     this.renderInstall();
@@ -175,7 +177,7 @@ export class UI {
       if (this.app.scan.cfg.tab === 'mover') this.app.scan.loadMovers(); else renderScan(this, true);
     }, 5000);
     // Sterne aus einem anderen Fenster desselben Browsers: Watchlist neu zeichnen
-    window.addEventListener('storage', (e) => { if (e.key === STARS_KEY) this.refreshStars(); });
+    window.addEventListener('storage', (e) => { if (e.key === STARS_KEY || e.key === STAR_MK_KEY) this.refreshStars(); if (e.key === TOOL_FAV_KEY) this.renderFavBar(); });
   }
 
   /**
@@ -200,11 +202,16 @@ export class UI {
     this.renderTape();
   }
 
-  /** Sternliste hat sich geändert: offene Watchlist (rechts bzw. Handy) neu zeichnen. */
+  /**
+   * Sternliste hat sich geändert: offene Watchlist (rechts bzw. Handy) neu zeichnen. Hängt ein Stern jetzt an einer
+   * anderen Börse, kommen auch die Kurse für die Alarme dieses Coins von dort (Alarm-Wächter hier und auf dem VPS).
+   */
   refreshStars() {
     const st = this.app.state;
     if (st.rightOpen && st.rightPanel === 'watch') this.renderRight();
     this._mWatchRender?.();
+    this.app.alertWatch?._soon?.();
+    this.app.remoteWatch?.soon?.();
   }
 
   renderAll() {
@@ -222,8 +229,12 @@ export class UI {
   renderTopbar() {
     const a = this.app, st = a.state, m = a.market;
     $('#symBtn').innerHTML = `${coinBadge(st.base, 20)}<span class="sym-t">${esc(m.ticker(st.base))}</span><span class="sym-x">${m.badge}</span>`;
-    $('#tfs').innerHTML = st.favTfs.map(tf => `<button class="tb tf ${tf === st.tf ? 'on' : ''}" data-tf="${tf}">${TF_SHORT[tf]}</button>`).join('') + (st.favTfs.includes(st.tf) ? '' : `<button class="tb tf on" data-tf="${st.tf}">${TF_SHORT[st.tf]}</button>`);
+    // Trend-Reversal-Kerzen (ab 1.9.21): keine Zeiteinheit ist aktiv, daneben steht „TR 120/80“ (öffnet das Menü)
+    const tr = a.trevName;
+    $('#tfs').innerHTML = st.favTfs.map(tf => `<button class="tb tf ${!tr && tf === st.tf ? 'on' : ''}" data-tf="${tf}">${TF_SHORT[tf]}</button>`).join('')
+      + (tr ? `<button class="tb tf on" data-trev="1" title="Trend-Reversal-Kerzen: Größe ändern oder zurück zu Zeitkerzen">${esc(tr)}</button>` : st.favTfs.includes(st.tf) ? '' : `<button class="tb tf on" data-tf="${st.tf}">${TF_SHORT[st.tf]}</button>`);
     $$('#tfs [data-tf]').forEach(b => b.onclick = () => a.setTf(b.dataset.tf));
+    $$('#tfs [data-trev]').forEach(b => b.onclick = () => this.openTfPop($('#tfMore') || b));
     $('#typeBtn').innerHTML = ICON[st.chartType === 'tpo' ? (st.lastType && st.lastType !== 'tpo' ? st.lastType : 'candles') : st.chartType] || ICON.candles;
     $('#tpoBtn').innerHTML = `${ICON.tpo}<span>TPO</span>`;
     $('#tpoBtn').classList.toggle('on', a.tpoOverlayOn);
@@ -315,6 +326,7 @@ export class UI {
     html += '<div class="tsep"></div>';
     html += `<button class="tool" data-tt="undo" title="Rückgängig (Strg+Z)">${ICON.undo}</button><button class="tool" data-tt="redo" title="Wiederholen (Strg+Y)">${ICON.redo}</button>`;
     html += `<button class="tool" data-tt="tree" title="Objektbaum: alle Indikatoren und Zeichnungen">${ICON.tree}</button>`;
+    html += `<button class="tool ${toolFav.get().list.length ? 'fav-on' : ''}" data-tt="fav" title="Favoriten: Werkzeuge mit Stern stehen in einer eigenen Leiste im Chart – links oder rechts (wie bei TradingView)">${toolFav.get().list.length ? ICON.starFill : ICON.star}</button>`;
     const box = $('#tools');
     box.innerHTML = `<div class="tools-in">${html}</div>`;
     $$('[data-tool]', box).forEach(b => b.onclick = () => a.drawings.setTool(b.dataset.tool));
@@ -324,19 +336,68 @@ export class UI {
       if (k === 'clear') { if (a.drawings.items.length && confirm('Alle Zeichnungen für ' + a.state.base + ' löschen?')) a.drawings.clearAll(); return; }
       if (k === 'undo' || k === 'redo') { a.undo(k === 'redo'); return; }
       if (k === 'tree') { this.openObjects(); return; }
+      if (k === 'fav') { this.openToolFav(b); return; }
       a.setState({ [k]: !st[k] }, { render: false });
       this.renderTools();
       a.drawings._changed(false);
     });
+    this.renderFavBar();
+  }
+  // ================================================================ Favoriten der Zeichenwerkzeuge (ab 1.9.21, wie TradingView)
+  /** Leiste im Chart mit den Werkzeugen mit Stern – links oder rechts (rechts: vor der Preisskala). */
+  renderFavBar() {
+    const bar = $('#favbar');
+    if (!bar) return;
+    const a = this.app, f = toolFav.get(), NAME = Object.fromEntries(TOOLS), tool = a.drawings?.tool || 'cursor';
+    const list = f.list.filter(t => NAME[t] && TOOL_ICON[t]);
+    if (!list.length || f.side === 'off') { bar.hidden = true; return; }
+    bar.hidden = false;
+    bar.className = 'favbar ' + (f.side === 'right' ? 'fav-r' : 'fav-l');   // (nicht „right“: so heißt die Seitenleiste)
+    bar.innerHTML = `<button class="fav-h" data-favmenu title="Favoriten ändern · Leiste nach links oder rechts">${ICON.starFill}</button>`
+      + list.map(t => `<button class="tool ${t === tool ? 'on' : ''}" data-ftool="${t}" title="${esc(NAME[t] + (TOOL_KEYS[t] ? ` (${TOOL_KEYS[t]})` : ''))}">${ICON[TOOL_ICON[t]]}</button>`).join('');
+    $$('[data-ftool]', bar).forEach(b => b.onclick = () => this.pickTool(a.drawings.tool === b.dataset.ftool ? 'cursor' : b.dataset.ftool));
+    $('[data-favmenu]', bar).onclick = (e) => { e.stopPropagation(); this.openToolFav(e.currentTarget); };
+    this.placeFavBar();
+  }
+  placeFavBar() {
+    const bar = $('#favbar');
+    if (!bar || bar.hidden || !this.app.chart) return;
+    try { bar.style.right = bar.classList.contains('fav-r') ? (this.app.chart.priceScale('right').width() + 8) + 'px' : ''; } catch { /* egal */ }
+  }
+  /** Zeile eines Werkzeugs mit Stern (Menü der Gruppe und Menü „Favoriten“). */
+  toolRow(t, NAME) {
+    const fav = toolFav.has(t);
+    return `<div class="mi act ${t === this.app.drawings.tool ? 'on' : ''}" data-t="${t}">${ICON[TOOL_ICON[t]]}<span>${esc(NAME[t])}</span>${TOOL_KEYS[t] ? `<small class="muted">${TOOL_KEYS[t]}</small>` : ''}<button class="star ${fav ? 'on' : ''}" data-fav="${t}" title="${fav ? 'Stern entfernen' : 'Stern: in die Favoriten-Leiste'}">${fav ? ICON.starFill : ICON.star}</button></div>`;
+  }
+  /** Menü „Favoriten“: alle Werkzeuge mit Stern zum An- und Abwählen, dazu die Seite der Leiste. */
+  openToolFav(anchor) {
+    const NAME = Object.fromEntries(TOOLS);
+    const draw = () => {
+      const f = toolFav.get();
+      return `${TOOLS.filter(([t]) => t !== 'cursor').map(([t]) => this.toolRow(t, NAME)).join('')}
+        <div class="msep">Leiste mit den Favoriten</div>
+        <div class="fav-side"><span class="fv-seg">${[['left', 'links'], ['right', 'rechts'], ['off', 'aus']].map(([k, l]) => `<button data-side="${k}" class="${f.side === k ? 'on' : ''}">${l}</button>`).join('')}</span><span>${f.list.length ? f.list.length + (f.list.length === 1 ? ' Werkzeug' : ' Werkzeuge') + ' mit Stern' : 'Stern anklicken, um ein Werkzeug aufzunehmen'}</span></div>`;
+    };
+    const box = el(`<div class="menu toolgrp toolfav">${draw()}</div>`);
+    box.onclick = (e) => {
+      const st = e.target.closest('[data-fav]'), sd = e.target.closest('[data-side]'), it = e.target.closest('[data-t]');
+      if (st) { e.stopPropagation(); toolFav.toggle(st.dataset.fav); box.innerHTML = draw(); this.renderTools(); return; }
+      if (sd) { e.stopPropagation(); toolFav.setSide(sd.dataset.side); box.innerHTML = draw(); this.renderFavBar(); return; }
+      if (it) { this.closePop(); this.pickTool(it.dataset.t); }
+    };
+    this.pop(anchor, box, { side: 'right', title: 'Favoriten der Zeichenwerkzeuge' });
   }
   /** Gruppe der Werkzeugleiste aufklappen (wie TradingView). */
   openToolGroup(gi, anchor) {
     const a = this.app, g = TOOL_GROUPS[gi];
     if (!g) return;
     const NAME = Object.fromEntries(TOOLS);
-    const box = el(`<div class="menu toolgrp">${g.map(t => `<div class="mi act ${t === a.drawings.tool ? 'on' : ''}" data-t="${t}">${ICON[TOOL_ICON[t]]}<span>${esc(NAME[t])}</span>${TOOL_KEYS[t] ? `<small class="muted">${TOOL_KEYS[t]}</small>` : ''}</div>`).join('')}</div>`);
+    const box = el(`<div class="menu toolgrp">${g.map(t => this.toolRow(t, NAME)).join('')}</div>`);
     let close = null;
     box.onclick = (e) => {
+      // Stern (ab 1.9.21): Werkzeug in die Favoriten-Leiste aufnehmen oder herausnehmen – das Menü bleibt offen
+      const fv = e.target.closest('[data-fav]');
+      if (fv) { e.stopPropagation(); toolFav.toggle(fv.dataset.fav); box.innerHTML = g.map(t => this.toolRow(t, NAME)).join(''); this.renderTools(); return; }
       const it = e.target.closest('[data-t]');
       if (!it) return;
       this.closePop(); close?.();
@@ -355,6 +416,7 @@ export class UI {
   onTool(t) {
     this.drawLayer.classList.toggle('on', t !== 'cursor');
     $$('#tools [data-tool]').forEach(b => b.classList.toggle('on', b.dataset.tool === t));
+    $$('#favbar [data-ftool]').forEach(b => b.classList.toggle('on', b.dataset.ftool === t));
     if (t !== 'cursor' && !$(`#tools [data-tool="${t}"]`)) this.renderTools();
     if (t === 'channel') this.toast(this.mobile ? 'Tippe Start und Ende der Linie, dann die Breite des Kanals' : 'Klick: Start, Ende der Linie, dann Breite des Kanals', 'info', 2600);
     else if (t === 'note') this.toast(this.mobile ? 'Tippe auf die Stelle, dann wohin die Notiz soll' : 'Klick auf die Stelle, dann wohin die Notiz soll', 'info', 2200);
@@ -869,7 +931,7 @@ export class UI {
           ${own ? `<ol><li>Auf dem VPS im Browser (Edge oder Chrome) diese Adresse öffnen:<br><b class="push-topic">${esc(url)}</b> <button class="tb sm" id="rwUrl">Adresse kopieren</button></li>
             <li><button class="tb sm" id="rwCode" ${s.on ? '' : 'disabled'}>Code kopieren</button> und im Wächter-Fenster einfügen, „Koppeln“ drücken. Fenster offen lassen (minimieren geht).</li></ol>` : '<div class="muted">Der Wächter wird an dem Gerät gekoppelt, an dem du die Verbindung eingeschaltet hast (meist der PC).</div>'}
           <div class="rw-stat ${s.state}">${wTxt}</div></div>
-        <div class="info-box">Geteilt werden Preis-Alarme für Coins (Kurse der USDT-Perpetuals von Bybit). Alarme für NQ und Level-Alarme (pdVAH, nPOC …) laufen weiter nur am PC; ihre Meldung kommt trotzdem aufs Handy. Ein Alarm wird an dem Gerät gelöscht, an dem du ihn gesetzt hast. Der Wächter-Code enthält dein ntfy-Thema bzw. deinen Webhook – nur auf deinem eigenen VPS einfügen; der Geräte-Code enthält nur das Abgleich-Thema. Darüber laufen bei ntfy nur Coin, Preis, Richtung und Notiz der Alarme. Nach einem Neustart des VPS das Wächter-Fenster wieder öffnen (es merkt sich die Kopplung).</div>
+        <div class="info-box">Geteilt werden Preis-Alarme für Coins (Kurse von Binance Perp; hängt der Stern eines Coins an einer anderen Börse, von dort – und Coins, die es bei Binance nicht gibt, über Bybit Perp). Alarme für NQ und Level-Alarme (pdVAH, nPOC …) laufen weiter nur am PC; ihre Meldung kommt trotzdem aufs Handy. Ein Alarm wird an dem Gerät gelöscht, an dem du ihn gesetzt hast. Der Wächter-Code enthält dein ntfy-Thema bzw. deinen Webhook – nur auf deinem eigenen VPS einfügen; der Geräte-Code enthält nur das Abgleich-Thema. Darüber laufen bei ntfy nur Coin, Preis, Richtung und Notiz der Alarme. Nach einem Neustart des VPS das Wächter-Fenster wieder öffnen (es merkt sich die Kopplung).</div>
         <div class="dlg-foot"><button class="tb" id="rwPing" ${s.on ? '' : 'disabled'}>Wächter jetzt fragen</button>${own ? `<button class="tb" id="rwNew" ${s.on ? '' : 'disabled'} title="Neues Abgleich-Thema: alle Codes werden ungültig, Wächter und Geräte müssen neu verbunden werden">Neuer Code</button>` : ''}<div class="grow"></div><button class="tb primary" id="rwOk">Fertig</button></div>`;
       if (join && !local) $('#rwQr', body).innerHTML = qrSvg(page + '#w=' + join, { size: 148 });
       $('#rwPush', body)?.addEventListener('click', () => { close(); this.openPushSetup(); });
@@ -1153,7 +1215,7 @@ export class UI {
     const name = m.local ? `${COIN_NAME[st.base] || st.base}` : `${COIN_NAME[st.base] || st.base} / ${m.quote === 'USD' ? 'US-Dollar' : 'TetherUS'}${m.type === 'Perp' ? ' Perp' : ''}`;
     $('#legend').innerHTML = `
       <div class="lg-row lg-main">
-        <span class="lg-sym" title="${esc(m.label)}">${esc(name)} · ${TF_LEGEND[st.tf]} · ${m.badge}</span>
+        <span class="lg-sym" title="${esc(m.label)}">${esc(name)} · ${a.trevName || TF_LEGEND[st.tf]} · ${m.badge}</span>
         <span class="lg-ohlc" id="lgOhlc"></span>
       </div>
       <div class="lg-inds ${st.legendOpen ? '' : 'closed'}">
@@ -1248,15 +1310,39 @@ export class UI {
     this.placeZTable();
   }
   placeZTable() {
-    const z = $('#ztable');
+    const z = $('#ztable'), dv = $('#drvbox');
     if (!z || !this.app.chart) return;
     try {
       const w = this.app.chart.priceScale('right').width() + 10;
-      if (this._zR !== w) { this._zR = w; z.style.right = w + 'px'; }
+      if (this._zR !== w) { this._zR = w; z.style.right = w + 'px'; if (dv) dv.style.right = w + 'px'; this.placeFavBar(); }
       // Handy: unten rechts im Hauptchart (über den Panels), sonst oben rechts
+      const zh = z.classList.contains('on') ? z.offsetHeight : 0;
       const top = this.mobile ? Math.max(8, this.app.chart.panes()[0].getHeight() - z.offsetHeight - 10) + 'px' : '8px';
       if (z.style.top !== top) z.style.top = top;
+      // Kasten „Wer treibt die Bewegung?“ (ab 1.9.21): rechts unter der Z-Tabelle (Handy: darüber)
+      if (dv) {
+        const dt = (this.mobile ? Math.max(8, this.app.chart.panes()[0].getHeight() - zh - dv.offsetHeight - (zh ? 16 : 10)) : 8 + (zh ? zh + 6 : 0)) + 'px';
+        if (dv.style.top !== dt) dv.style.top = dt;
+      }
     } catch { /* egal */ }
+  }
+  // ================================================================ Kasten „Wer treibt die Bewegung?“ (Preis · Delta · Open Interest)
+  updateDriverBox() {
+    const a = this.app, box = $('#drvbox');
+    if (!box) return;
+    const ind = a.state.indicators.find(x => x.type === 'driver' && x.visible && a.visOnTf(x));
+    const d = ind && a.data.get(ind.uid);
+    if (!d) { if (box.classList.contains('on')) { box.classList.remove('on'); this.placeZTable(); } return; }
+    const SHORT = { 2: 'Neue Longs', 1: 'Shorts schließen', '-2': 'Neue Shorts', '-1': 'Longs schließen' };
+    const arrow = (x) => (x === 1 ? '▲' : x === -1 ? '▼' : x === 0 ? '→' : '–'), cls = (x) => (x === 1 ? 'zp' : x === -1 ? 'zn' : '');
+    const pct = (v) => (Number.isFinite(v) ? nf(Math.abs(v) < 10 ? 1 : 0).format(Math.abs(v)) + ' %' : '');
+    const html = `<div class="drv-h" title="Nach dem WEB3Vince Framework: sagt, wie stabil eine Bewegung ist – kein Einstiegssignal">Wer treibt die Bewegung?</div>` + (d.rows.length ? `<table><thead><tr><td></td><td>Preis</td><td>Delta</td><td>OI</td><td></td></tr></thead><tbody>${d.rows.map(r => {
+      const tone = r.tone > 0 ? 'zp' : r.tone < 0 ? 'zn' : '';
+      return `<tr title="${esc(r.text)}"><td>${esc(r.label)}</td><td class="${cls(r.P)}">${arrow(r.P)} ${pct(r.dp)}</td><td class="${cls(r.D)}">${r.D == null ? '–' : r.D === 1 ? '+' : r.D === -1 ? '−' : '±'}</td><td class="${cls(r.O)}">${arrow(r.O)} ${pct(r.doi)}</td><td class="drv-t ${tone}${Math.abs(r.tone) === 2 ? ' strong' : ''}">${esc(SHORT[r.tone] || (r.P === 0 ? 'seitwärts' : r.P == null || r.D == null || r.O == null ? 'Daten fehlen' : 'gemischt'))}</td></tr>`;
+    }).join('')}</tbody></table>` : '') + (d.note ? `<div class="drv-n">${esc(d.note)}</div>` : '');
+    if (box.innerHTML !== html) box.innerHTML = html;
+    if (!box.classList.contains('on')) box.classList.add('on');
+    this.placeZTable();
   }
   checkPaneLayout() {
     const a = this.app;
@@ -1281,7 +1367,7 @@ export class UI {
         if (!Number.isFinite(x)) return '';
         const col = v.colors ? v.colors[i] : v.color;
         return `<b style="color:${col || 'inherit'}">${a.paneFmt(ind.type, x)}</b>`;
-      }).join('');
+      }).join('') + (d.read ? `<i class="plg-read">${esc(d.read)}</i>` : '');   // Lesart in Worten (CVD-Vergleich, Funding gewichtet)
     }
   }
 
@@ -1392,7 +1478,7 @@ export class UI {
     $('#traderBtn')?.classList.toggle('on', !!a.trader?.open);
     body.onmouseenter = body.onmouseleave = null; this._wlHover = false;
     if (p === 'watch') {
-      head.innerHTML = `<b>Watchlist</b><span class="muted">${ATAS_INFO && a.market.local ? `${esc(ATAS_INFO.symbol)} über ATAS · Coins über Binance` : a.market.label}</span><div class="grow"></div><button class="tb icon" id="wlCols" title="Spalten wählen: Korrelation, Kurs, 24h-%, Volumen, Funding, Abstand zum nächsten Level">${ICON.cols}</button><button class="tb icon" id="wlAdd" title="Symbol hinzufügen">${ICON.plus}</button>`;
+      head.innerHTML = `<b>Watchlist</b><span class="muted" title="Alle Coins der Liste laufen über Binance Perp – außer du hast den Stern eines Coins in der Symbolsuche an einer anderen Börse gesetzt (dann steht die Börse an der Zeile).">${ATAS_INFO && a.market.local ? `${esc(ATAS_INFO.symbol)} über ATAS · Coins über Binance` : MARKETS[MAIN_MARKET].label}</span><div class="grow"></div><button class="tb icon" id="wlCols" title="Spalten wählen: Korrelation, Kurs, 24h-%, Volumen, Funding, Abstand zum nächsten Level">${ICON.cols}</button><button class="tb icon" id="wlAdd" title="Symbol hinzufügen">${ICON.plus}</button>`;
       const top = body.scrollTop;
       body.innerHTML = this.wlHeadHtml() + this.wlListHtml(18, true);
       body.scrollTop = top;
@@ -1548,11 +1634,17 @@ export class UI {
     return true;
   }
 
-  /** Eine Watchlist-Zeile: Stern, Coin, letzter Kurs, Änderung; rm = Knopf „Entfernen“ (nur Watchlist, nicht Sternliste). */
+  /**
+   * Eine Watchlist-Zeile: Stern, Coin, letzter Kurs, Änderung; rm = Knopf „Entfernen“ (nur Watchlist, nicht Sternliste).
+   * Läuft der Coin nicht über Binance Perp (Stern an einer anderen Börse, oder es gibt ihn dort nicht), steht die Börse klein
+   * unter dem Namen (so bleibt der Name in der schmalen Spalte ganz lesbar).
+   */
   wlRowHtml(b, badge, rm, star = false) {
     const st = this.app.state, t = this.wl.get(b), on = stars.has(b), m = star ? this.starMarket(b) : this.wlMarket(b);
     return `<div class="wl-row ${b === st.base ? 'on' : ''}" data-base="${esc(b)}" data-m="${m}">
-          <span class="wl-sym"><button class="wl-star ${on ? 'on' : ''}" data-star="${esc(b)}" title="${on ? 'Stern entfernen' : 'Stern setzen – kommt in „Korrelation (Altcoins)“'}">${on ? ICON.starFill : ICON.star}</button>${coinBadge(b, badge)}<b title="${esc(MARKETS[m].ticker(b))} · ${esc(MARKETS[m].label)}">${esc(b)}</b></span>
+          <span class="wl-sym"><button class="wl-star ${on ? 'on' : ''}" data-star="${esc(b)}" title="${on ? 'Stern entfernen' : 'Stern setzen – kommt in „Korrelation (Altcoins)“'}">${on ? ICON.starFill : ICON.star}</button>${coinBadge(b, badge)}${m !== MAIN_MARKET && !MARKETS[m].local
+            ? `<span class="wl-nm" title="${esc(MARKETS[m].ticker(b))} · ${esc(b)} läuft hier über ${esc(MARKETS[m].label)}${stars.market(b) === m ? ' (dort hängt der Stern)' : ' (bei Binance gibt es ihn nicht als Perpetual)'}"><b>${esc(b)}</b><small class="wl-ex">${esc(MARKETS[m].exchange + (MARKETS[m].type === 'Spot' && Object.values(MARKETS).some(x => x.exchange === MARKETS[m].exchange && x.type !== 'Spot') ? ' Spot' : ''))}</small></span>`
+            : `<b title="${esc(MARKETS[m].ticker(b))} · ${esc(MARKETS[m].label)}">${esc(b)}</b>`}</span>
           ${this.wlCols().map(k => this.wlCellHtml(b, k)).join('')}
           ${rm ? `<button class="wl-x" data-rm="${esc(b)}" title="Entfernen">${ICON.close}</button>` : ''}
         </div>`;
@@ -1561,7 +1653,8 @@ export class UI {
   wlMain() { return [...new Set([...(ATAS_INFO ? [ATAS_INFO.symbol] : []), 'BTC'])]; }
   /**
    * Watchlist in Abteilungen wie in TradingView (ab 1.9.6), jede zum Auf- und Zuklappen:
-   * Bitcoin (Main) ganz oben · „Korrelation (Altcoins)“ = alle Coins mit Stern (Bybit Perp) · „Weitere Coins“ = der Rest.
+   * Bitcoin (Main) ganz oben · „Korrelation (Altcoins)“ = alle Coins mit Stern · „Weitere Coins“ = der Rest.
+   * Alles auf Binance Perp, außer ein Stern hängt an einer anderen Börse (die Zeile zeigt dann die Börse).
    */
   wlListHtml(badge, rm) {
     const st = this.app.state, fold = st.wlFold || {};
@@ -1574,9 +1667,8 @@ export class UI {
     }
     const sec = (k, title, hint, rows, cls = '') => !rows.length ? '' :
       `<div class="wl-sec ${cls} ${fold[k] ? 'folded' : ''}" data-sec="${k}" title="${hint} – klicken zum Auf-/Zuklappen"><i class="wl-chev">${ICON.chev}</i><span>${title}</span><small>${rows.length}</small></div>` + (fold[k] ? '' : rows.join(''));
-    // Hauptmarkt: Börse wie bisher – mit Stern auf Bybit Perp, sonst auf der Börse des offenen Charts (wie die übrige Watchlist)
     return sec('main', main.length > 1 ? 'Main' : 'Bitcoin · Main', 'Dein Hauptmarkt', main.map(b => this.wlRowHtml(b, badge, false, stars.has(b))))
-      + sec('corr', 'Korrelation (Altcoins)', 'Alle Coins mit Stern, auf Bybit Perp', favS.map(b => this.wlRowHtml(b, badge, false, true)), 'star-sec')
+      + sec('corr', 'Korrelation (Altcoins)', 'Alle Coins mit Stern – auf Binance Perp oder an der Börse, an der du den Stern gesetzt hast', favS.map(b => this.wlRowHtml(b, badge, false, true)), 'star-sec')
       + sec('rest', 'Weitere Coins', 'Restliche Watchlist', rest.map(b => this.wlRowHtml(b, badge, rm)));
   }
   /** Korrelation eines Coins mit BTC als kleiner Wert (0,46) – leer bei BTC, ATAS-Symbolen und solange sie nicht geladen ist. */
@@ -1586,20 +1678,21 @@ export class UI {
     // Rang-Korrelation und „gleiche Richtung“ dazu: einzelne Ausreißer-Tage (Crash, Pump) verzerren den normalen Wert
     const more = (Number.isFinite(c.rs) ? ` Rang-Korrelation ${nf(2).format(c.rs)} (einzelne Ausreißer-Tage zählen dort nicht stärker als andere).` : '')
       + (Number.isFinite(c.same) ? ` An ${c.same} % der Tage, an denen BTC sich mehr als 1 % bewegt, läuft der Coin in dieselbe Richtung.` : '');
-    return `<i class="${c.r < 0.5 ? 'lo' : c.r < 0.7 ? 'mid' : 'hi'}" title="Korrelation mit BTC: ${nf(2).format(c.r)} (Tagesrenditen, ${c.n} Tage, Bybit Perp).${more} Unter 0,5 läuft der Coin weitgehend eigenständig.">${nf(2).format(c.r)}</i>`;
+    return `<i class="${c.r < 0.5 ? 'lo' : c.r < 0.7 ? 'mid' : 'hi'}" title="Korrelation mit BTC: ${nf(2).format(c.r)} (Tagesrenditen, ${c.n} Tage, Binance Perp).${more} Unter 0,5 läuft der Coin weitgehend eigenständig.">${nf(2).format(c.r)}</i>`;
   }
   /**
-   * Korrelation der Tagesrenditen jedes Watchlist-Coins mit BTC über 90 Tage (Bybit Perp, abgeschlossene Tageskerzen).
-   * Wird 6 Stunden im Browser gemerkt; neue Coins werden nachgeladen.
+   * Korrelation der Tagesrenditen jedes Watchlist-Coins mit BTC über 90 Tage (abgeschlossene Tageskerzen): BTC von Binance
+   * Perp, der Coin von seinem Markt (Binance Perp – oder die Börse seines Sterns). Wird 6 Stunden im Browser gemerkt; neue
+   * Coins werden nachgeladen. Werte von vor 1.9.20 (Bybit Perp) werden einmal neu gerechnet.
    */
   async loadCorr() {
-    const a = this.app, st = a.state, mk = MARKETS['bybit-perp'];
+    const a = this.app, st = a.state, mk = MARKETS[MAIN_MARKET];
     if (!mk?.ad?.fetchPage || this._corrBusy) return;
     if (!(st.rightOpen && st.rightPanel === 'watch' && !this.mobile) && !this._mWatch) return;   // nur, wenn die Watchlist zu sehen ist
     const KEY = 'tqi-charts:corr', MAXAGE = 6 * 3600e3, N = 90;
     let cache = null;
     try { cache = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { /* egal */ }
-    if (!cache || typeof cache !== 'object' || !(Date.now() - cache.t < MAXAGE)) cache = { t: Date.now(), v: {} };
+    if (!cache || typeof cache !== 'object' || cache.src !== MAIN_MARKET || !(Date.now() - cache.t < MAXAGE)) { cache = { t: Date.now(), src: MAIN_MARKET, v: {} }; this.corr.clear(); }
     for (const [b, x] of Object.entries(cache.v || {})) if (Array.isArray(x)) this.corr.set(b, { r: x[0], n: x[1], rs: x[2], same: x[3] });
     const skip = new Set(['BTC', ...(ATAS_INFO ? [ATAS_INFO.symbol] : [])]);
     const todo = [...new Set([...stars.list(), ...st.watchlist])].filter(b => !skip.has(b) && !(b in cache.v));
@@ -1609,7 +1702,9 @@ export class UI {
     this._corrBusy = true;
     try {
       const rets = async (b) => {
-        const bars = await mk.ad.fetchPage(mk.inst(b), '1D', { limit: N + 12 });
+        const cm = b === 'BTC' ? mk : (MARKETS[coinMarket(b)] || mk);
+        const m1 = cm.ad?.fetchPage && cm.ad.intervals?.['1D'] && !cm.local ? cm : mk;
+        const bars = await m1.ad.fetchPage(m1.inst(b), '1D', { limit: N + 12 });
         const day = Math.floor(Date.now() / 864e5) * 864e5;           // laufende Tageskerze weglassen
         const done = bars.filter(k => k.t < day && k.c > 0);
         const m = new Map();
@@ -1641,7 +1736,7 @@ export class UI {
             const sm = moved >= 10 ? Math.round(same / moved * 100) : null;
             cache.v[b] = [r == null ? null : Math.round(r * 1000) / 1000, ts.length, rs, sm];
             if (r != null) this.corr.set(b, { r, n: ts.length, rs, same: sm });
-          } catch { /* nicht auf Bybit Perp: ohne Wert */ }
+          } catch { /* auf dieser Börse nicht vorhanden: ohne Wert */ }
         }));
         paint();
       }
@@ -1779,23 +1874,12 @@ export class UI {
   }
 
   /**
-   * Markt eines Watchlist-Eintrags. Im lokalen Terminal stehen NQ (ATAS) und Coins in einer Liste: NQ öffnet über ATAS,
-   * Coins über Binance Perp, solange der Chart auf NQ steht; sonst bleibt der Markt des Charts.
+   * Markt eines Eintrags in Watchlist, Sternliste, Alarm-Leiste und Scanner (ab 1.9.20 überall derselbe): immer Binance
+   * Perp – außer der Coin hat einen Stern an einer anderen Börse (Symbolsuche) oder es gibt ihn bei Binance nicht als
+   * Perpetual (dann Bybit Perp). Das ATAS-Symbol (z. B. NQ) öffnet über ATAS. Siehe coinMarket in stars.js.
    */
-  wlMarket(b) {
-    const cur = this.app.state.market;
-    const loc = ATAS_INFO && Object.values(MARKETS).find(m => m.local);
-    if (loc && b === ATAS_INFO.symbol) return loc.id;
-    if (MARKETS[cur]?.local) return MARKETS['binance-perp'] ? 'binance-perp' : cur;
-    return cur;
-  }
-
-  /** Markt der Sternliste: ein Stern je Coin, immer das Bybit-Perpetual (das ATAS-Symbol über ATAS). */
-  starMarket(b) {
-    const loc = ATAS_INFO && Object.values(MARKETS).find(m => m.local);
-    if (loc && b === ATAS_INFO.symbol) return loc.id;
-    return MARKETS['bybit-perp'] ? 'bybit-perp' : this.wlMarket(b);
-  }
+  wlMarket(b) { return coinMarket(b); }
+  starMarket(b) { return coinMarket(b); }
 
   async loadWatchlist() {
     const a = this.app, st = a.state;
@@ -1922,7 +2006,7 @@ export class UI {
   renderMobile() {
     const a = this.app, st = a.state;
     $('#mbar').innerHTML = `
-      <button class="mb-pill" id="mbSym">${coinBadge(st.base, 26)}<b>${esc(a.market.ticker(st.base).replace('.P', ''))}</b><span>${TF_SHORT[st.tf]}</span></button>
+      <button class="mb-pill" id="mbSym">${coinBadge(st.base, 26)}<b>${esc(a.market.ticker(st.base).replace('.P', ''))}</b><span>${a.trevName || TF_SHORT[st.tf]}</span></button>
       <div class="mb-group">
         <button class="mb-btn mb-tpo ${a.tpoOverlayOn ? 'on' : ''}" id="mbTpo" title="TPO / Market Profile">TPO</button>
         <button class="mb-btn ${$('#tools').classList.contains('mopen') ? 'on' : ''}" id="mbDraw" title="Zeichnen">${ICON.pencil}</button>
@@ -1940,13 +2024,16 @@ export class UI {
     const body = el(`<div class="sheet-list">
       <button class="row-btn" data-sym>${ICON.search}<span>Symbol suchen</span><b>${esc(a.market.ticker(st.base))}</b></button>
       <div class="sec-t">Zeiteinheit</div>
-      <div class="tf-grid">${TIMEFRAMES.map(t => `<button class="chip ${t.id === st.tf ? 'on' : ''}" data-tf="${t.id}">${TF_SHORT[t.id]}</button>`).join('')}</div>
+      <div class="tf-grid">${TIMEFRAMES.map(t => `<button class="chip ${!a.isTrev && t.id === st.tf ? 'on' : ''}" data-tf="${t.id}">${TF_SHORT[t.id]}</button>`).join('')}</div>
+      <div class="sec-t">Trend-Reversal-Kerzen (Footprint)</div>
+      <div class="tf-grid">${this.trevChoices().map(([l, on, k]) => `<button class="chip ${on ? 'on' : ''}" data-trevk="${k}">${esc(l)}</button>`).join('')}</div>
       <div class="sec-t">Charttyp</div>
       <div class="tf-grid">${CHART_TYPES.map(([k, l]) => `<button class="chip ${k === st.chartType ? 'on' : ''}" data-type="${k}">${ICON[k]}<span>${l}</span></button>`).join('')}</div>
     </div>`);
     const close = this.modal('Symbol & Zeiteinheit', body);
     $('[data-sym]', body).onclick = () => { close(); this.openSymbolDialog(); };
     $$('[data-tf]', body).forEach(b => b.onclick = () => { close(); a.setTf(b.dataset.tf); });
+    $$('[data-trevk]', body).forEach(b => b.onclick = () => { close(); this.pickTrev(b.dataset.trevk); });
     $$('[data-type]', body).forEach(b => b.onclick = () => { close(); a.setChartType(b.dataset.type); });
   }
   openMoreSheet() {
@@ -2008,14 +2095,14 @@ export class UI {
       close();
       if (k === 'tpl') this.openTemplateSheet();
       // Handy: Layout „4 Zeiteinheiten“ mit dem Coin dieses Charts (ein Chart in voller Größe, oben vier Knöpfe)
-      if (k === 'mtf') { a.saveState?.(); location.href = layoutUrl('mtf', st); }
+      if (k === 'mtf') { a.saveState?.(); location.href = layoutUrl('mtf', st, { one: 0 }); }
       // Handy: Ansicht „Ausführung“ mit dem Coin dieses Charts (oben drei Knöpfe: Delta · Heatmap · Tape)
       if (k === 'ex') { a.saveState?.(); location.href = layoutUrl('ex', st); }
       if (k === 'layers') this.openLayers();
       if (k === 'tree') this.openObjects();
       if (k === 'focus') a.toggleFocus();
       if (k === 'undo') a.undo();
-      if (k === 'replay') a.replay.toggle();
+      if (k === 'replay') { if (a.isTrev) this.toast('Bar Replay gibt es für Zeitkerzen, nicht für Trend-Reversal-Kerzen', 'info', 3500); else a.replay.toggle(); }
       if (k === 'alerts') this.openAlerts();
       if (k === 'trader') a.trader?.toggle(true);
       if (k === 'journal') a.journal?.open();
@@ -2038,7 +2125,9 @@ export class UI {
     $('#pop').appendChild(p);
     if (side === 'right') {
       p.style.top = Math.max(4, Math.min(r.top - 4, window.innerHeight - p.offsetHeight - 8)) + 'px';
-      p.style.left = (r.right + 6) + 'px';
+      // (passt es rechts nicht mehr ins Fenster – Favoriten-Leiste am rechten Rand –, klappt das Menü nach links auf)
+      const left = r.right + 6;
+      p.style.left = (left + p.offsetWidth > window.innerWidth - 4 ? Math.max(4, r.left - p.offsetWidth - 6) : left) + 'px';
     } else {
       p.style.top = (r.bottom + 4) + 'px';
       p.style.left = Math.min(r.left, window.innerWidth - p.offsetWidth - 8) + 'px';
@@ -2048,8 +2137,15 @@ export class UI {
   closePop() { $('#pop').innerHTML = ''; }
   openTfPop(anchor) {
     const a = this.app, st = a.state;
-    const box = el(`<div class="menu">${TIMEFRAMES.map(t => `<div class="mi ${t.id === st.tf ? 'on' : ''}" data-tf="${t.id}"><span>${t.label}</span><button class="star ${st.favTfs.includes(t.id) ? 'on' : ''}" data-fav="${t.id}" title="Favorit">${st.favTfs.includes(t.id) ? ICON.starFill : ICON.star}</button></div>`).join('')}</div>`);
+    const tv = cleanTrev(st.trev);
+    const box = el(`<div class="menu">${TIMEFRAMES.map(t => `<div class="mi ${!a.isTrev && t.id === st.tf ? 'on' : ''}" data-tf="${t.id}"><span>${t.label}</span><button class="star ${st.favTfs.includes(t.id) ? 'on' : ''}" data-fav="${t.id}" title="Favorit">${st.favTfs.includes(t.id) ? ICON.starFill : ICON.star}</button></div>`).join('')}
+      <div class="msep" title="Kerzen ohne feste Dauer, wie ExoCharts „Trend Reversal“ und ATAS „RangeUS“: eine Kerze schließt, wenn der Kurs um die erste Zahl weiterläuft (Trend) oder um die zweite umkehrt. Aus den Trades der Börse, mit Footprint. WEB3 Vince: 120 zu 80 oder 96 zu 64 bei Bitcoin.">Trend-Reversal-Kerzen (Footprint)</div>
+      ${this.trevChoices().map(([l, on, k]) => `<div class="mi ${on ? 'on' : ''}" data-trevk="${k}"><span>${esc(l)}</span></div>`).join('')}
+      ${a.isTrev ? `<div class="mi" data-trevk="mins" title="So viele Minuten zurück werden die Trades geladen (Binance Perp: etwa 1 Minute Ladezeit je Stunde)"><span>Historie: ${tv.mins >= 60 ? tv.mins / 60 + ' Std.' : tv.mins + ' Min.'} …</span></div>` : ''}
+    </div>`);
     box.onclick = (e) => {
+      const tk = e.target.closest('[data-trevk]');
+      if (tk) { this.closePop(); this.pickTrev(tk.dataset.trevk); return; }
       const f = e.target.closest('[data-fav]');
       if (f) {
         e.stopPropagation();
@@ -2062,6 +2158,46 @@ export class UI {
     };
     this.pop(anchor, box);
   }
+  /** Auswahl der Trend-Reversal-Kerzen: [Beschriftung, aktiv?, Schlüssel] – Vorgaben von WEB3 Vince, eigene Werte, aus. */
+  trevChoices() {
+    const a = this.app, tv = cleanTrev(a.state.trev), on = a.isTrev;
+    const preset = (x) => on && tv.trend === x[0] && tv.rev === x[1];
+    const own = on && !TREV_PRESETS.some(preset);
+    return [
+      ...TREV_PRESETS.map(x => [`${x[0]} zu ${x[1]}`, preset(x), x.join('/')]),
+      [own ? `Eigene Größe: ${tv.trend} zu ${tv.rev} …` : 'Eigene Größe …', own, 'own'],
+      ...(on ? [[`Tick-Größe: ${tv.tick > 0 ? String(tv.tick).replace('.', ',') : 'automatisch'} …`, false, 'tick'], ['Aus (zurück zu Zeitkerzen)', false, 'off']] : []),
+    ];
+  }
+  /** Im Menü gewählt: Vorgabe („120/80“), eigene Größe, Tick-Größe, Historie oder aus. */
+  pickTrev(k) {
+    const a = this.app, tv = cleanTrev(a.state.trev);
+    if (k === 'off') { a.setTrev(null); return; }
+    if (k === 'own') {
+      const v = prompt('Trend-Reversal-Kerzen: Trend zu Umkehr in Ticks, z. B. 120/80 oder 96/64.\nOptional dahinter die Tick-Größe im Preis, z. B. 120/80/0,5 (ohne Angabe bleibt sie, wie sie ist).', `${tv.trend}/${tv.rev}`);
+      if (v == null) return;
+      const p = parseTrevInput(v);
+      if (!p) { this.toast('Das habe ich nicht verstanden – bitte so: 120/80', 'error', 3500); return; }
+      a.setTrev({ trend: p.trend, rev: p.rev, ...(p.tick > 0 ? { tick: p.tick } : {}) });
+      return;
+    }
+    if (k === 'tick') {
+      const v = prompt('Tick-Größe im Preis (was ein Tick wert ist). Leer oder 0 = automatisch: bei Bitcoin 1 $, sonst etwa ein Hunderttausendstel des Kurses.\n120 zu 80 mit Tick 1 heißt: 120 $ Trend, 80 $ Umkehr.', tv.tick > 0 ? String(tv.tick).replace('.', ',') : '');
+      if (v == null) return;
+      const x = +String(v).trim().replace(',', '.');
+      if (String(v).trim() !== '' && !(x >= 0 && x <= 1e6)) { this.toast('Bitte eine Zahl eingeben, z. B. 1 oder 0,5', 'error', 3500); return; }
+      a.setTrev({ tick: x > 0 ? x : 0 });
+      return;
+    }
+    if (k === 'mins') {
+      const i = TREV_MINS.indexOf(tv.mins), nx = TREV_MINS[(i + 1) % TREV_MINS.length];
+      a.setTrev({ mins: nx });
+      this.toast(`Trend-Reversal: Historie ${nx >= 60 ? nx / 60 + ' Std.' : nx + ' Min.'} – lädt nach`, 'info', 3000);
+      return;
+    }
+    const p = parseTrevInput(k);
+    if (p) a.setTrev({ trend: p.trend, rev: p.rev });
+  }
   openTypePop(anchor) {
     const a = this.app;
     const box = el(`<div class="menu">${CHART_TYPES.map(([k, l]) => `<div class="mi ${k === a.state.chartType ? 'on' : ''}" data-type="${k}">${ICON[k]}<span>${l}</span></div>`).join('')}</div>`);
@@ -2071,6 +2207,9 @@ export class UI {
   openTemplatePop(anchor) {
     const box = this.templateList(() => this.closePop());
     this.pop(anchor, box);
+    // ab 1.9.19 (fünf Vorlagen): das Menü nutzt die ganze Höhe unter der Leiste, statt nach 70 % des Fensters abzuschneiden
+    const p = box.closest('.pop');
+    if (p) p.style.maxHeight = Math.max(100, window.innerHeight - p.getBoundingClientRect().top - 8) + 'px';   // nie höher als der Platz (kleine Fenster im Workspace)
   }
   openTemplateSheet() { let close; const box = this.templateList(() => close?.()); close = this.modal('Vorlagen', box); }
   templateList(done) {
@@ -2120,19 +2259,30 @@ export class UI {
         return;
       }
       const it = e.target.closest('[data-tpl]');
-      if (it) { done(); this.pickTemplate(it.dataset.tpl); }
+      // (Zeile „1 Chart groß“: ein Klick auf eine der vier Zeiteinheiten öffnet gleich diesen Chart)
+      if (it) { const tb = e.target.closest('[data-tab]'); done(); this.pickTemplate(it.dataset.tpl, tb ? +tb.dataset.tab : null); }
     };
     return box;
   }
   /** Vorlagen fürs Menü: die drei Haupt-Vorlagen (plus die aktive, wenn es eine andere ist) und der Rest. */
   templateSplit() {
     const cur = this.app.state.template;
-    const main = TPL_MAIN.filter(k => TEMPLATES[k]);
+    // Ansichten (TPL_VIEWS, ab 1.9.21): „1 Chart groß“ steht nur dort, wo die „4 Charts“ wirklich vier Charts zeigen –
+    // am Handy sind sie von sich aus ein Chart mit vier Knöpfen; im Workspace gibt es dafür Fenster
+    let phone = false;
+    try { phone = window.top.matchMedia(MTF_PHONE_Q).matches; } catch { /* fremder Rahmen */ }
+    const main = TPL_MAIN.filter(k => TEMPLATES[k] || (TPL_VIEWS[k] && !phone && !APP.ws));
     const shown = [...main, ...(TEMPLATES[cur] && !main.includes(cur) ? [cur] : [])];
     // hidden = gehört zu einem Layout (rechte Zelle der „Ausführung“) und steht in keiner Liste
     return { shown, rest: Object.keys(TEMPLATES).filter(k => !shown.includes(k) && !TEMPLATES[k].hidden) };
   }
-  templateRow(k) { const t = TEMPLATES[k]; return `<div class="mi tpl ${this.app.state.template === k ? 'on' : ''}" data-tpl="${k}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small></div>`; }
+  templateRow(k) {
+    const v = TPL_VIEWS[k], t = v || TEMPLATES[k];
+    // Zelle der Ansicht „1 Chart groß“: dort ist diese Zeile die aktive, nicht „4 Charts“
+    const cur = this.app.state.template, on = v ? !!APP.big && cur === v.of : cur === k && !(APP.big && Object.values(TPL_VIEWS).some(x => x.of === k));
+    const tabs = v && v.tabs ? `<span class="tpl-tabs">${v.tabs.map((x, i) => `<button type="button" data-tab="${i}" class="${on && this.app.state.tf === ['30m', '1h', '4h', '1D'][i] && APP.slot === 21 + i ? 'on' : ''}" title="${esc(x)} in voller Größe öffnen">${esc(x)}</button>`).join('')}</span>` : '';
+    return `<div class="mi tpl ${on ? 'on' : ''}" data-tpl="${k}"><b>${esc(t.name)}</b><small>${esc(t.desc)}</small>${tabs}</div>`;
+  }
   /** Alle übrigen eingebauten Vorlagen (NQ, Orderflow, Footprint …) – ab 1.9.14 nicht mehr im Menü selbst. */
   openMoreTemplates() {
     const body = el(`<div class="setdlg"><div class="menu wide tpl-more">${this.templateSplit().rest.map(k => this.templateRow(k)).join('')}</div></div>`);
@@ -2144,12 +2294,16 @@ export class UI {
    * In einem der vier Charts führt eine andere eingebaute Vorlage zurück zum einzelnen Chart – mit dem Coin, der dort
    * gerade offen ist. Alles andere stellt die Vorlage in diesem Chart um.
    */
-  pickTemplate(key) {
+  pickTemplate(key, tab = null) {
     const a = this.app, st = a.state;
     // Zelle eines Layouts mit fester Vorlage: „4 Charts“ oder (ab 1.9.15) „Ausführung“
     const inLay = APP.embed && !!APP.init?.pin, cellLay = !inLay ? null : APP.ex ? 'ex' : 'mtf';
+    // „1 Chart groß“ (ab 1.9.21) ist dieselbe Ansicht wie „4 Charts“, nur mit einem Chart in voller Größe
+    const view = TPL_VIEWS[key] || null;
     // „4 Charts“ und „Ausführung“ sind Ansichten mit mehreren Feldern: sie öffnen sich mit dem Coin dieses Charts
-    const lay = key === 'mtf' || key === 'ex' ? key : null;
+    const lay = view ? view.of : key === 'mtf' || key === 'ex' ? key : null;
+    // welche Fassung der „4 Charts“: 1 = ein Chart groß (tab = welcher), 0 = alle vier
+    const how = lay === 'mtf' ? { one: view ? 1 : 0, ...(view && Number.isInteger(tab) ? { tab } : {}) } : null;
     // Fenster eines Workspace (ab 1.9.18): „4 Charts“ und „Ausführung“ gibt es dort als Fenster bzw. Vorgabe, Delta-Kerzen
     // und Heatmap behalten ihre Vorlage – nichts führt aus dem Workspace hinaus
     if (APP.ws) {
@@ -2160,9 +2314,17 @@ export class UI {
       return;
     }
     // (auch aus einer Ausführungs-Zelle heraus, die neben den „4 Charts“ steht)
-    if (lay && (lay === cellLay || (lay === 'mtf' && APP.exIn === 'mtf'))) { this.toast('Diese Ansicht ist schon offen', 'info', 1800); return; }
+    // schon offen: dieselbe Ansicht in derselben Fassung (und, bei „1 Chart groß“, kein anderer der vier Charts gewählt)
+    const sameHow = lay !== 'mtf' || (!!APP.big === !!view && !(view && Number.isInteger(tab) && APP.slot !== 21 + tab));
+    if (lay && (lay === cellLay || (lay === 'mtf' && APP.exIn === 'mtf')) && sameHow) { this.toast('Diese Ansicht ist schon offen', 'info', 1800); return; }
     if (lay === 'ex' && a.market.local) { this.toast('Die Ansicht „Ausführung“ gibt es für Coins (Binance, Bybit …), nicht für ' + a.market.ticker(st.base) + ' über ATAS', 'info', 4500); return; }
-    if (lay) { a.saveState?.(); window.top.location.href = new URL(layoutUrl(lay, st), location.href).href; return; }
+    if (lay) {
+      // „1 Chart groß“ kommt als helle Seite (die vier Charts übernehmen das Design des normalen Charts)
+      if (view && view.theme && st.theme !== view.theme) a.setTheme(view.theme);
+      a.saveState?.();
+      window.top.location.href = new URL(layoutUrl(lay, st, how), location.href).href;
+      return;
+    }
     if (cellLay === 'ex' && key === st.template) return;
     if (inLay && key !== st.template && TEMPLATES[key]) { a.saveState?.(); window.top.location.href = new URL(chartUrl({ base: st.base, market: st.market }, key), location.href).href; return; }
     a.applyTemplate(key, { user: true });
@@ -2317,17 +2479,29 @@ export class UI {
       const rows = [];
       // ATAS-Markt nur mit dem Symbol aus ATAS, Krypto-Börsen ohne es
       for (const [b, n] of coins.slice(0, 60)) for (const m of mks) { if (ATAS_INFO && (m.local ? b !== ATAS_INFO.symbol : b === ATAS_INFO.symbol)) continue; rows.push({ b, n, m }); }
-      // ein Stern je Coin: in der Zeile von Bybit Perp (sonst in der ersten Zeile des Coins)
-      const starRow = new Map();
-      for (const r of rows) if (!starRow.has(r.b) || (r.m.id === this.starMarket(r.b) && starRow.get(r.b).m.id !== r.m.id)) starRow.set(r.b, r);
-      $('#symList', body).innerHTML = rows.slice(0, 240).map(r => `<div class="sym-row ${r.b === st.base && r.m.id === st.market ? 'on' : ''}" data-b="${r.b}" data-m="${r.m.id}">
-        ${starRow.get(r.b) === r ? `<button class="sym-star ${fav.includes(r.b) ? 'on' : ''}" data-star="${esc(r.b)}" title="${fav.includes(r.b) ? 'Stern entfernen' : 'Stern setzen – kommt oben in die Sternliste (Bybit Perp)'}">${fav.includes(r.b) ? ICON.starFill : ICON.star}</button>` : '<span class="sym-star" style="visibility:hidden">' + ICON.star + '</span>'}${coinBadge(r.b, 24)}<b>${esc(r.m.ticker(r.b))}</b><span class="nm">${esc(r.n)}</span><span class="grow"></span><span class="mk">${esc(r.m.desc)}</span><span class="ex">${r.m.badge}</span></div>`).join('') || '<div class="muted pad">Nichts gefunden</div>';
+      // Stern an jeder Zeile (ab 1.9.20), also an jeder Börse: ein Stern je Coin – er leuchtet in der Zeile der Börse, auf
+      // der der Coin aus der Sternliste öffnet. Ein Klick in einer anderen Zeile hängt ihn dorthin um.
+      const starMk = new Map(fav.map(b => [b, coinMarket(b)]));
+      $('#symList', body).innerHTML = rows.slice(0, 240).map(r => {
+        const has = starMk.has(r.b), on = has && starMk.get(r.b) === r.m.id;
+        const tip = on ? 'Stern entfernen' : has ? `Stern hierher umhängen – ${r.b} öffnet dann aus der Sternliste auf ${r.m.label}` : `Stern setzen – ${r.b} kommt in die Sternliste und öffnet auf ${r.m.label}`;
+        return `<div class="sym-row ${r.b === st.base && r.m.id === st.market ? 'on' : ''}" data-b="${r.b}" data-m="${r.m.id}">
+        <button class="sym-star ${on ? 'on' : ''}" data-star="${esc(r.b)}" data-sm="${r.m.id}" title="${esc(tip)}">${on ? ICON.starFill : ICON.star}</button>${coinBadge(r.b, 24)}<b>${esc(r.m.ticker(r.b))}</b><span class="nm">${esc(r.n)}</span><span class="grow"></span><span class="mk">${esc(r.m.desc)}</span><span class="ex">${r.m.badge}</span></div>`;
+      }).join('') || '<div class="muted pad">Nichts gefunden</div>';
     };
     q.oninput = render;
     $('#symMk', body).onclick = (e) => { const c = e.target.closest('[data-mk]'); if (!c) return; mk = c.dataset.mk; $$('#symMk .chip', body).forEach(x => x.classList.toggle('on', x === c)); render(); };
     $('#symList', body).onclick = (e) => {
       const sb = e.target.closest('[data-star]');
-      if (sb) { e.stopPropagation(); stars.toggle(sb.dataset.star); render(); this.refreshStars(); return; }
+      if (sb) {
+        e.stopPropagation();
+        const b = sb.dataset.star, m = sb.dataset.sm;
+        // Stern in der Zeile seiner Börse: weg. Sonst setzen bzw. umhängen – die Börse wird nur gemerkt, wenn sie vom
+        // Standard (Binance Perp) abweicht; so folgt ein Stern ohne eigene Börse weiter dem Standard.
+        if (stars.has(b) && coinMarket(b) === m) stars.remove(b);
+        else stars.set(b, !MARKETS[m] || MARKETS[m].local || m === defaultMarket(b) ? null : m);
+        render(); this.refreshStars(); return;
+      }
       const r = e.target.closest('[data-b]');
       if (!r) return;
       close();
@@ -2561,6 +2735,7 @@ export class UI {
       { k: 'sessionOffsetMin', label: 'Nur bei 00:00 UTC: Tagesbeginn verschieben (Minuten)', t: 'int', min: -720, max: 720 },
       { sec: 'Market Profile' },
       { k: 'tpoRow', label: 'TPO-Zeilengröße in Preis (0 = automatisch)', t: 'num', min: 0, max: 100000, step: 0.01 },
+      { k: 'tpoVince', label: 'Automatische Zeilengröße wie WEB3 Vince: Tagesspanne der letzten 14 Tage ÷ 125 (etwa 125 Zeilen je Tag) – aus: mittlere Tagesspanne von 20 Tagen ÷ 100', t: 'bool' },
       { k: 'vaStep', label: 'Value Area: Zeilen pro Schritt', t: 'select', opts: [[2, '2 Zeilen (ATAS / CBOT-Methode)'], [1, '1 Zeile']] },
       { sec: 'Darstellung' },
       { k: 'theme', label: 'Design', t: 'select', opts: [['dark', 'Dunkel'], ['light', 'Hell (wie TradingView-Bild)']] },
@@ -2580,7 +2755,7 @@ export class UI {
       { k: 'al.repeatMin', label: 'Dauerhaft: frühestens wieder nach', t: 'select', opts: repeatChoices() },
     ];
     const sx = st.session || {};
-    const flat = { theme: st.theme, candles: st.candles, tz: st.tz, sessionOffsetMin: st.sessionOffsetMin, tpoRow: st.tpoRow, vaStep: st.vaStep === 1 ? 1 : 2, 'sx.mode': sx.mode || 'utc', 'sx.start': sx.start || '02:00', 'sx.end': sx.end || '22:00', 'sx.tz': sx.tz || 'Europe/Berlin' };
+    const flat = { theme: st.theme, candles: st.candles, tz: st.tz, sessionOffsetMin: st.sessionOffsetMin, tpoRow: st.tpoRow, tpoVince: st.tpoVince === true, vaStep: st.vaStep === 1 ? 1 : 2, 'sx.mode': sx.mode || 'utc', 'sx.start': sx.start || '02:00', 'sx.end': sx.end || '22:00', 'sx.tz': sx.tz || 'Europe/Berlin' };
     for (const [k, v] of Object.entries(st.display)) flat['d.' + k] = v;
     flat['al.repeat'] = bellCfg().repeat ? 'rep' : 'once'; flat['al.repeatMin'] = repeatMin();
     const body = el(`<div class="setdlg"><div class="form">${formHtml(schema, flat)}</div>
@@ -2605,8 +2780,8 @@ export class UI {
       const themeChanged = flat.theme !== st.theme || flat.candles !== st.candles;
       const okHm = (v, d) => /^\d{1,2}:\d{2}$/.test(String(v).trim()) ? String(v).trim().padStart(5, '0') : d;
       const nsx = { mode: flat['sx.mode'], start: okHm(flat['sx.start'], sx.start || '02:00'), end: okHm(flat['sx.end'], sx.end || '22:00'), tz: flat['sx.tz'] };
-      const sessChanged = flat.sessionOffsetMin !== st.sessionOffsetMin || flat.tpoRow !== st.tpoRow || +flat.vaStep !== (st.vaStep === 1 ? 1 : 2) || JSON.stringify(nsx) !== JSON.stringify(st.session || {});
-      Object.assign(st, { theme: flat.theme, candles: flat.candles, tz: flat.tz, sessionOffsetMin: flat.sessionOffsetMin, tpoRow: flat.tpoRow, vaStep: +flat.vaStep === 1 ? 1 : 2, session: nsx, display: mergeDefaults(st.display, disp) });
+      const sessChanged = flat.sessionOffsetMin !== st.sessionOffsetMin || flat.tpoRow !== st.tpoRow || !!flat.tpoVince !== (st.tpoVince === true) || +flat.vaStep !== (st.vaStep === 1 ? 1 : 2) || JSON.stringify(nsx) !== JSON.stringify(st.session || {});
+      Object.assign(st, { theme: flat.theme, candles: flat.candles, tz: flat.tz, sessionOffsetMin: flat.sessionOffsetMin, tpoRow: flat.tpoRow, tpoVince: !!flat.tpoVince, vaStep: +flat.vaStep === 1 ? 1 : 2, session: nsx, display: mergeDefaults(st.display, disp) });
       a._save();
       if (themeChanged) a.applyTheme();
       a.refreshTimeFormat();
@@ -2752,8 +2927,9 @@ function fieldHtml(f, s) {
   if (f.t === 'bool') {
     const extra = (f.color ? swatchHtml(f.color, s[f.color]) : '') + (f.width ? widthHtml(f.width, s[f.width]) : '');
     // lockIf: Haken gesperrt, solange das andere Feld den Wert hat (z. B. die Perioden bei „Automatisch nach Zeiteinheit“)
-    const lk = f.lockIf, off = !!lk && String(s[lk[0]]) === String(lk[1]);
-    return `<div class="f-row f-chk${off ? ' off' : ''}"><label class="chk"><input type="checkbox" data-k="${f.k}" data-t="bool" ${v ? 'checked' : ''}${lk ? ` data-offk="${lk[0]}" data-offv="${lk[1]}"${off ? ' disabled' : ''}` : ''}><i></i><span>${esc(f.label)}</span></label>${extra ? `<span class="f-ctl">${extra}</span>` : ''}</div>`;
+    // onIf (ab 1.9.19): umgekehrt – der Haken gilt nur, solange das andere Feld den Wert hat (z. B. „Docht zählt“ nur bei der Swing-Regel)
+    const lk = f.lockIf || f.onIf, neg = !f.lockIf && !!f.onIf, off = !!lk && (String(s[lk[0]]) === String(lk[1])) === !neg;
+    return `<div class="f-row f-chk${off ? ' off' : ''}"><label class="chk"><input type="checkbox" data-k="${f.k}" data-t="bool" ${v ? 'checked' : ''}${lk ? ` data-offk="${lk[0]}" data-offv="${lk[1]}"${neg ? ' data-offn="1"' : ''}${off ? ' disabled' : ''}` : ''}><i></i><span>${esc(f.label)}</span></label>${extra ? `<span class="f-ctl">${extra}</span>` : ''}</div>`;
   }
   let input;
   switch (f.t) {

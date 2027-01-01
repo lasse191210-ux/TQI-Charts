@@ -27,7 +27,7 @@ export function hostFlow(root, init = {}) {
   const save = () => storage.set(KEY, cfg);
   const tz = localTz();
   const S = {
-    market: MARKETS[init.market] && !MARKETS[init.market].local ? init.market : (MARKETS[main.market] && !MARKETS[main.market].local ? main.market : 'bybit-perp'),
+    market: MARKETS[init.market] && !MARKETS[init.market].local ? init.market : (MARKETS[main.market] && !MARKETS[main.market].local ? main.market : 'binance-perp'),
     base: init.base || (MARKETS[main.market]?.local ? 'BTC' : main.base) || 'BTC',
     rows: [],           // Tape, neueste zuletzt: { t, p, q, usd, buy, n }
     book: null, last: null, status: 'off',

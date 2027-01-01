@@ -163,12 +163,48 @@ def agg_trades(q):
         out.append({'a': i, 'p': f'{lo + (hi - lo) * r:.2f}', 'q': f'{v1[m] / K_TR / f:.4f}', 'f': i, 'l': i, 'T': int(t1[m] + j * (MIN // K_TR)), 'm': not buy})
     return out
 
+# Alle USDT-Perpetuals, die es in der Nachbildung bei Binance gibt (ab 1.9.20 fragt die Seite die ganze Liste ab):
+# die Coins der Symbolsuche und die vorbelegte Sternliste. Tests können die Liste ändern (e2e.PERPS[:] = [...]).
+def _coins():
+    src = open(os.path.join(ROOT, 'js', 'config.js'), encoding='utf-8').read()
+    blk = src[src.index('export const COINS = ['):]
+    blk = blk[:blk.index('];')]
+    out = re.findall(r"\['([A-Z0-9]+)',", blk)
+    for b in ['ZEC', 'HYPE', 'NEAR', 'ENA', 'TRX', 'PAXG', 'ALGO']:
+        if b not in out: out.append(b)
+    return out
+K1000 = {'PEPE', 'BONK', 'FLOKI'}
+PERPS = [('1000' + b if b in K1000 else b) + 'USDT' for b in _coins()]
+def chg_of(sym): return (sum(ord(c) * (i + 7) for i, c in enumerate(sym)) % 900 - 450) / 100
+def vol_of(sym): return 5e6 + (sum(ord(c) * (i + 3) for i, c in enumerate(sym)) % 400) * 2.5e6
+def ticker_all():
+    out = [{'symbol': s, 'lastPrice': f'{LAST*factor_for(s):.6f}', 'priceChangePercent': f'{chg_of(s):.2f}', 'quoteVolume': f'{vol_of(s):.2f}', 'openTime': NOW - DAY, 'closeTime': NOW + 30_000} for s in PERPS]
+    # was die Seite wegfiltern muss: Quartals-Kontrakt, anderer Gegenwert, seit Wochen ohne Handel (ausgelistet)
+    out += [{'symbol': 'BTCUSDT_270326', 'lastPrice': '61000', 'priceChangePercent': '1', 'quoteVolume': '1e9', 'closeTime': NOW},
+            {'symbol': 'BTCUSDC', 'lastPrice': '60000', 'priceChangePercent': '1', 'quoteVolume': '1e9', 'closeTime': NOW},
+            {'symbol': 'DEADUSDT', 'lastPrice': '1', 'priceChangePercent': '90', 'quoteVolume': '9e9', 'closeTime': NOW - 30 * DAY}]
+    return out
+def fund_of(sym): return ((sum(ord(c) * (i + 11) for i, c in enumerate(sym)) % 400) - 150) / 1e6
+def premium_all():
+    return [{'symbol': s, 'markPrice': f'{LAST*factor_for(s):.6f}', 'indexPrice': f'{LAST*factor_for(s):.6f}', 'lastFundingRate': f'{fund_of(s):.8f}', 'nextFundingTime': NOW + 3 * HOUR, 'time': NOW} for s in PERPS]
+def exchange_info():
+    syms = [{'symbol': s, 'pair': s, 'contractType': 'PERPETUAL', 'status': 'TRADING', 'baseAsset': s[:-4], 'quoteAsset': 'USDT', 'marginAsset': 'USDT', 'underlyingType': 'COIN', 'underlyingSubType': []} for s in PERPS]
+    syms += [{'symbol': 'XAUUSDT', 'pair': 'XAUUSDT', 'contractType': 'TRADIFI_PERPETUAL', 'status': 'TRADING', 'baseAsset': 'XAU', 'quoteAsset': 'USDT', 'underlyingType': 'COMMODITY', 'underlyingSubType': []},
+             {'symbol': 'TSLAUSDT', 'pair': 'TSLAUSDT', 'contractType': 'TRADIFI_PERPETUAL', 'status': 'TRADING', 'baseAsset': 'TSLA', 'quoteAsset': 'USDT', 'underlyingType': 'EQUITY', 'underlyingSubType': []},
+             {'symbol': 'BTCUSDT_270326', 'pair': 'BTCUSDT', 'contractType': 'CURRENT_QUARTER', 'status': 'TRADING', 'baseAsset': 'BTC', 'quoteAsset': 'USDT', 'underlyingType': 'COIN', 'underlyingSubType': []},
+             {'symbol': 'OLDUSDT', 'pair': 'OLDUSDT', 'contractType': 'PERPETUAL', 'status': 'SETTLING', 'baseAsset': 'OLD', 'quoteAsset': 'USDT', 'underlyingType': 'COIN', 'underlyingSubType': []}]
+    return {'timezone': 'UTC', 'serverTime': NOW, 'symbols': syms}
+
 def api(url):
     u = urlparse(url)
     q = parse_qs(u.query)
     p = u.path
     if p.endswith('/klines'): return klines(q)
     if p.endswith('/aggTrades'): return agg_trades(q)
+    if p.endswith('/exchangeInfo'): return exchange_info()
+    if p.endswith('/fundingInfo'): return [{'symbol': 'SOLUSDT', 'adjustedFundingRateCap': '0.02', 'adjustedFundingRateFloor': '-0.02', 'fundingIntervalHours': 4, 'disclaimer': False}]
+    if p.endswith('/ticker/24hr') and 'symbol' not in q: return ticker_all()
+    if p.endswith('/premiumIndex') and 'symbol' not in q: return premium_all()
     if p.endswith('/ticker/24hr'):
         f = factor_for(q.get('symbol', ['BTCUSDT'])[0])
         return {'symbol': q.get('symbol', ['BTCUSDT'])[0], 'lastPrice': f'{LAST*f:.4f}', 'priceChangePercent': f'{(hash(q.get("symbol",[""])[0]) % 900 - 450) / 100:.2f}', 'quoteVolume': '123456789'}
@@ -190,13 +226,18 @@ FAKE_WS = """
     constructor(url) {
       this.url = url; this.readyState = 0; this.onopen = null; this.onmessage = null; this.onclose = null; this.onerror = null;
       window.__ws = (window.__ws || []).concat([url]);
-      setTimeout(() => { this.readyState = 1; this.onopen && this.onopen({}); this._start(); }, 150);
+      // (wie im Browser: eine Verbindung, die vor dem Öffnen geschlossen wurde, öffnet nicht mehr)
+      setTimeout(() => { if (this._dead) return; this.readyState = 1; this.onopen && this.onopen({}); this._start(); }, 150);
     }
     _emit(obj) { if (this.readyState === 1 && this.onmessage) this.onmessage({ data: JSON.stringify(obj) }); }
     _start() {
       const u = this.url;
       const combined = u.includes('/stream?');
-      if (u.includes('aggTrade')) {
+      // Kurs-Strom der Alarm-Prüfung (ab 1.9.20: Trades mehrerer Coins + Lebenszeichen „Mark Price“ von BTC): hier kommt
+      // nur das Lebenszeichen – Kurse schicken die Tests gezielt selbst (wie zuvor beim Bybit-Ticker)
+      const alarm = u.includes('@markPrice');
+      if (alarm) this._t = setInterval(() => this._emit({ stream: 'btcusdt@markPrice', data: { e: 'markPriceUpdate', E: Date.now(), s: 'BTCUSDT', p: px.toFixed(1) } }), 3000);
+      if (u.includes('aggTrade') && !alarm) {
         this._t = setInterval(() => {
           const n = 1 + Math.floor(Math.random() * 4);
           for (let i = 0; i < n; i++) {
@@ -261,7 +302,7 @@ FAKE_WS = """
       }
       if (m.id) reply({});
     }
-    close() { this.readyState = 3; clearInterval(this._t); clearInterval(this._d); this.onclose && this.onclose({}); }
+    close() { this._dead = true; this.readyState = 3; clearInterval(this._t); clearInterval(this._d); this.onclose && this.onclose({}); }
   }
   FakeWS.OPEN = 1;
   window.WebSocket = FakeWS;

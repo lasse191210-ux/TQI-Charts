@@ -1,8 +1,10 @@
 # Tests für Version 1.9.5:
 #  - Bänder 1/2/3 in Zeitbasierten, Previous und Rolling VWAPs (Rolling VWAP: Umzug dev/devM → d1/d2/d3)
-#  - Alarm-Wächter: Alarm-Linie eines ANDEREN Symbols (ETH, Chart zeigt BTC) löst über den Bybit-Ticker aus,
+#  - Alarm-Wächter: Alarm-Linie eines ANDEREN Symbols (ETH, Chart zeigt BTC) löst über den Kurs-Strom aus
+#    (ab 1.9.20 der Trade-Strom von Binance Perp, davor der Bybit-Ticker),
 #    Wecker klingelt bis „Stopp“, Alarm wird als ausgelöst gespeichert, Nachricht an ntfy (Priorität 5)
-#  - Stern nur einmal je Coin (Bybit Perp), Sternliste öffnet Bybit Perp
+#  - Stern nur einmal je Coin; ab 1.9.20 an jeder Zeile der Symbolsuche setzbar, die Sternliste öffnet Binance Perp
+#    (1.9.5 bis 1.9.19: Stern nur an der Bybit-Zeile, Sternliste auf Bybit Perp)
 #  - 4er-Layout: jede Zelle eigenes Symbol („Symbol koppeln“ einmal aus), Einstellungen gelten in allen Zellen,
 #    Alarm aus einer Zelle klingelt im Hauptfenster
 # Aufruf: python3 test/v195.py  → Screenshots in test/out/v195_*.png
@@ -25,7 +27,10 @@ WS_TAP = """
   }
   W.OPEN = 1;
   window.WebSocket = W;
-  window.__tick = (sym, price) => { let n = 0; for (const s of window.__sockets) if (String(s.url).includes('stream.bybit.com/v5/public/linear') && s.readyState === 1) { s._emit({ topic: 'tickers.' + sym, type: 'delta', data: { symbol: sym, lastPrice: String(price) } }); n++; } return n; };
+  // Kurs-Strom der Alarm-Prüfung: gemeinsamer Trade-Strom von Binance Perp (erkennbar am Lebenszeichen „markPrice“)
+  const alarm = (s, sym) => { const u = String(s.url); return s.readyState === 1 && u.includes('fstream.binance.com/market/stream') && u.includes('@markPrice') && (!sym || u.includes(sym.toLowerCase() + '@aggTrade')); };
+  window.__alarmStreams = (sym) => window.__sockets.filter(s => alarm(s, sym)).map(s => String(s.url));
+  window.__tick = (sym, price) => { let n = 0; for (const s of window.__sockets) if (alarm(s, sym)) { s._emit({ stream: sym.toLowerCase() + '@aggTrade', data: { e: 'aggTrade', E: Date.now(), s: sym, a: 1, p: String(price), q: '1', f: 1, l: 1, T: Date.now(), m: false } }); n++; } return n; };
 })();
 """
 PRESET = """
@@ -74,10 +79,11 @@ def main():
         R['band_linien'] = sorted(t for t in lines if 'σ' in t)[:14]
         p.screenshot(path=os.path.join(OUT, 'v195_01_baender.png'))
         # ---------- 2) Alarm eines anderen Symbols (Chart: BTC, Alarm: ETH 3.000 steigt über)
-        R['waechter'] = p.evaluate("({ lead: tqi.alertWatch.lead, items: [...tqi.alertWatch.items.keys()], socks: window.__sockets.filter(s => s.url.includes('stream.bybit.com')).length })")
+        p.wait_for_function("window.__alarmStreams('ETHUSDT').length === 1", timeout=10000)
+        R['waechter'] = p.evaluate("({ lead: tqi.alertWatch.lead, items: [...tqi.alertWatch.items.keys()], quelle: tqi.alertWatch.src.get('ETH'), bybit: window.__sent.length })")
         if not R['waechter']['lead'] or 'ETH' not in R['waechter']['items']: bad.append('Wächter überwacht ETH nicht: ' + str(R['waechter']))
-        p.wait_for_function("window.__sent.some(x => x.includes('tickers.ETHUSDT'))", timeout=10000)
-        R['abo'] = p.evaluate("window.__sent.filter(x => x.includes('subscribe'))")
+        if R['waechter']['quelle'] != 'binance-perp' or R['waechter']['bybit']: bad.append('Kurse für ETH kommen nicht von Binance Perp: ' + str(R['waechter']))
+        R['abo'] = p.evaluate("window.__alarmStreams()")
         n = p.evaluate("[__tick('ETHUSDT', 2990.5), __tick('ETHUSDT', 2995)]")
         p.wait_for_timeout(300)
         if p.evaluate("!!document.querySelector('.tqi-bell')"): bad.append('Wecker klingelt schon unter dem Level')
@@ -104,14 +110,15 @@ def main():
         p.evaluate("tqi.ui.closeTopModal()")
         # ---------- 3) Sterne
         p.evaluate("tqi.ui.openSymbolDialog(false, 'HYPE')"); p.wait_for_timeout(500)
-        R['sterne_suche'] = p.evaluate("[...document.querySelectorAll('#symList [data-star=\"HYPE\"]')].map(b => b.closest('.sym-row').dataset.m)")
-        R['zeilen_hype'] = p.evaluate("document.querySelectorAll('#symList .sym-row[data-b=\"HYPE\"]').length")
-        if R['sterne_suche'] != ['bybit-perp'] or R['zeilen_hype'] < 3: bad.append(f"Stern je Coin: {R['sterne_suche']} bei {R['zeilen_hype']} Zeilen")
+        # ab 1.9.20: ein Stern-Knopf an jeder Zeile; er leuchtet in der Zeile der Börse, auf der der Coin öffnet (Binance Perp)
+        R['sterne_suche'] = p.evaluate("[...document.querySelectorAll('#symList [data-star=\"HYPE\"].on')].map(b => b.closest('.sym-row').dataset.m)")
+        R['zeilen_hype'] = p.evaluate("[document.querySelectorAll('#symList .sym-row[data-b=\"HYPE\"]').length, document.querySelectorAll('#symList button[data-star=\"HYPE\"]').length]")
+        if R['sterne_suche'] != ['binance-perp'] or R['zeilen_hype'][0] < 3 or R['zeilen_hype'][0] != R['zeilen_hype'][1]: bad.append(f"Stern je Coin: leuchtet in {R['sterne_suche']}, {R['zeilen_hype'][1]} Sterne bei {R['zeilen_hype'][0]} Zeilen")
         p.screenshot(path=os.path.join(OUT, 'v195_04_symbolsuche.png'))
         p.evaluate("tqi.ui.closeTopModal()"); p.wait_for_timeout(300)
         # seit 1.9.6: Bitcoin steht als eigene Abteilung ganz oben, darunter die Coins mit Stern
         R['sternliste'] = p.evaluate("[...document.querySelectorAll('.wl-row')].slice(0, 3).map(r => r.dataset.base + '@' + r.dataset.m)")
-        if R['sternliste'][0].split('@')[0] != 'BTC' or R['sternliste'][1:] != ['HYPE@bybit-perp', 'ENA@bybit-perp']: bad.append('Sternliste öffnet nicht Bybit Perp: ' + str(R['sternliste']))
+        if R['sternliste'][0].split('@')[0] != 'BTC' or R['sternliste'][1:] != ['HYPE@binance-perp', 'ENA@binance-perp']: bad.append('Sternliste öffnet nicht Binance Perp: ' + str(R['sternliste']))
         # ---------- 4) Einstellungen überall: Previous VWAP schwarz → auch bei ETH und als Standard
         p.evaluate("(() => { const q = tqi.state.indicators.find(i => i.type === 'pvwap'); tqi.updateIndicator(q.uid, {...q.s, color: '#000000'}); })()")
         p.wait_for_timeout(900)
@@ -146,7 +153,7 @@ def main():
         if sum(R['waechter_zellen']) != 1: bad.append('Nicht genau ein Wächter: ' + str(R['waechter_zellen']))
         for f in fr: f.wait_for_function("window.__sent.length === 0 || true", timeout=2000)
         lead = fr[R['waechter_zellen'].index(True)] if True in R['waechter_zellen'] else fr[0]
-        lead.wait_for_function("window.__sent.some(x => x.includes('tickers.ADAUSDT'))", timeout=10000)
+        lead.wait_for_function("window.__alarmStreams('ADAUSDT').length === 1", timeout=10000)
         lead.evaluate("[__tick('ADAUSDT', 1.52), __tick('ADAUSDT', 1.49)]")
         h.wait_for_function("!!document.querySelector('.tqi-bell')", timeout=5000)
         R['wecker_layout'] = h.evaluate("document.querySelector('.tqi-bell').innerText.split('\\n').filter(Boolean).slice(0, 2)")

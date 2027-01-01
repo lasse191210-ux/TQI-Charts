@@ -22,7 +22,9 @@ URL = ORIGIN + '/index.html'
 MIN, HOUR = 60_000, 3_600_000
 V = {'tplV': 2, 'colorsV': 2, 'btV': 3, 'paintV': 1, 'hvbV': 1, 'vwapV': 1, 'levelsV': 1, 'tvwapV': 2, 'rvwapV': 1, 'bandsV': 1, 'shareV': 1, 'favLowCorr': 2, 'favLowCorrAtas': 1}
 MAIN = {**V, 'template': 'bild', 'theme': 'light', 'tf': '15m', 'rightOpen': False, 'market': 'binance-perp', 'base': 'BTC', 'symMem': False, 'watchlist': ['BTC', 'ETH'], 'tabsOn': False, 'indicators': []}
-NAMES = ['Standard (hell)', '4 Charts (30m · 1h · 4h · 1D)', 'TPO-Ansicht (wie MMT)', 'Ausführung (Delta-Kerzen · Heatmap · Tape)']
+NAMES = ['Standard (hell)', '4 Charts (30m · 1h · 4h · 1D)', 'TPO-Ansicht (wie MMT)', 'Ausführung (Delta-Kerzen · Heatmap · Tape)', 'Level-Übersicht (MSB · SFP · VWAPs)']   # ab 1.9.19 als fünfte die „Level-Übersicht“
+# ab 1.9.21 steht am PC als dritte Zeile die Ansicht „1 Chart groß“ (am Handy nicht: dort sind die „4 Charts“ schon ein Chart)
+NAMES_PC = NAMES[:2] + ['1 Chart groß (30m · 1h · 4h · 1D)'] + NAMES[2:]
 MENU = "[...document.querySelectorAll('%s .mi.tpl')].map(x => x.querySelector('b').textContent + (x.classList.contains('on') ? '*' : ''))"
 STATE = """(() => { const bt = tqi.bt, r = tqi.chart.timeScale().getVisibleLogicalRange(), fp = tqi.overlay.scene.footprints[0];
   return { tpl: tqi.state.template, tf: tqi.state.tf, sp: tqi.chart.timeScale().options().barSpacing, right: [tqi.state.rightOpen, tqi.state.rightPanel], theme: tqi.state.theme,
@@ -123,12 +125,12 @@ def main():
         p = page_of(c, 'pc'); ready(p)
         ver = p.evaluate("import('./js/config.js').then(m => [m.APP.version, m.TPL_MAIN, !!m.TEMPLATES.fpatas, m.TEMPLATES.fpatas && [m.TEMPLATES.fpatas.theme || null, m.TEMPLATES.fpatas.look || null]])")
         R['version'] = ver
-        need(tuple(int(x) for x in ver[0].split('.')) >= (1, 9, 15) and ver[1] == ['bild', 'mtf', 'tpo', 'ex'] and ver[2] and ver[3] == [None, None], 'Version oder Vorlage falsch: ' + str(ver))
+        need(tuple(int(x) for x in ver[0].split('.')) >= (1, 9, 15) and ver[1] == ['bild', 'mtf', 'mtf1', 'tpo', 'ex', 'lvl'] and ver[2] and ver[3] == [None, None], 'Version oder Vorlage falsch: ' + str(ver))
         R['locks'] = p.evaluate("!!navigator.locks && !!tqi.bt.o.locks && !!tqi.bt.o.db")
         need(R['locks'], 'Sperren zwischen Fenstern oder Speicher fehlen im Test-Browser')
         p.click('#tplBtn'); p.wait_for_timeout(350)
         R['menue'] = p.evaluate(MENU % '.pop')
-        need(R['menue'] == [NAMES[0] + '*'] + NAMES[1:], 'Menü „Vorlagen“ zeigt nicht die vier Haupt-Vorlagen: ' + str(R['menue']))
+        need(R['menue'] == [NAMES_PC[0] + '*'] + NAMES_PC[1:], 'Menü „Vorlagen“ zeigt nicht die vier Haupt-Vorlagen: ' + str(R['menue']))
         p.screenshot(path=os.path.join(OUT, 'v1915_01_menue.png'))
         candles0 = p.evaluate("tqi.state.candles")
         # „Footprint + Tape (wie ATAS)“ liegt unter „Weitere Vorlagen …“; die Zelle „Ausführung · Heatmap“ steht in keiner Liste

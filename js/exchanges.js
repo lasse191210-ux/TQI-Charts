@@ -375,6 +375,12 @@ const binancePerp = {
     const j = await getJson(`https://fapi.binance.com/fapi/v1/premiumIndex?symbol=${symbol}`, { retries: 0 });
     return { mark: +j.markPrice, index: +j.indexPrice, rate: +j.lastFundingRate, next: +j.nextFundingTime };
   },
+  /** Open Interest jetzt in US-Dollar (ab 1.9.21: Gewicht dieser Börse beim Funding über mehrere Börsen). mark = Kurs. */
+  async fetchOiNow(symbol, mark) {
+    const j = await getJson(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${symbol}`, { retries: 0 });
+    const q = +j.openInterest;
+    return { usd: q > 0 && mark > 0 ? q * mark : NaN };
+  },
 };
 function dedupePoints(arr) {
   arr.sort((a, b) => a.t - b.t);
@@ -480,6 +486,12 @@ const bybitPerp = {
     const x = j.result?.list?.[0] || {};
     return { mark: +x.markPrice, index: +x.indexPrice, rate: +x.fundingRate, next: +x.nextFundingTime };
   },
+  async fetchOiNow(symbol, mark) {
+    const j = await getJson(`https://api.bybit.com/v5/market/tickers?category=linear&symbol=${symbol}`, { retries: 0 });
+    const x = j.result?.list?.[0] || {};
+    const usd = +x.openInterestValue, q = +x.openInterest, px = +x.markPrice || mark;
+    return { usd: usd > 0 ? usd : q > 0 && px > 0 ? q * px : NaN };
+  },
 };
 
 // ---------------------------------------------------------------- OKX (v5)
@@ -582,6 +594,12 @@ const okxPerp = {
     const j = await getJson(`https://www.okx.com/api/v5/public/funding-rate?instId=${instId}`, { retries: 0 });
     const x = j.data?.[0] || {};
     return { rate: +x.fundingRate, next: +x.nextFundingTime || +x.fundingTime };
+  },
+  async fetchOiNow(instId, mark) {
+    const j = await getJson(`https://www.okx.com/api/v5/public/open-interest?instType=SWAP&instId=${instId}`, { retries: 0 });
+    const x = j.data?.[0] || {};
+    const usd = +x.oiUsd, q = +x.oiCcy;
+    return { usd: usd > 0 ? usd : q > 0 && mark > 0 ? q * mark : NaN };
   },
 };
 
@@ -786,10 +804,85 @@ if (ATAS_LOCAL) {
   };
 }
 
+// ---------------------------------------------------------------- Haupt-Markt: Binance Perp (ab 1.9.20)
+// Sternliste, Watchlist, Scanner und Alarm-Prüfung laufen zuerst über Binance Perp. Dafür muss die Seite wissen, welche
+// Coins es dort als USDT-Perpetual gibt: eine Abfrage aller 24-Stunden-Ticker, 12 Stunden im Browser gemerkt.
+export const MAIN_MARKET = 'binance-perp';
+/** Für Coins, die es bei Binance nicht als Perpetual gibt (dort lief bis 1.9.19 die ganze Sternliste). */
+export const FALLBACK_MARKET = 'bybit-perp';
+const BN_KEY = 'tqi-charts:bn-perps';
+const BN_AGE = 12 * HOUR;
+const bn = { t: 0, savedT: 0, set: null, busy: null, failT: 0, subs: new Set() };
+function bnRead() {
+  try {
+    const c = JSON.parse(localStorage.getItem(BN_KEY) || 'null');
+    if (!c || !(+c.t > 0) || !Array.isArray(c.s) || c.s.length < 20) return false;
+    const set = new Set(c.s.map(String));
+    const same = bn.set && bn.set.size === set.size && [...set].every(x => bn.set.has(x));
+    bn.t = bn.savedT = +c.t; bn.set = set;
+    return !same;
+  } catch { return false; }   // kein Speicher (Tests ohne Browser)
+}
+bnRead();
+// ein anderes Fenster (Zelle, Wächter) hat die Liste geladen: übernehmen statt selbst noch einmal zu fragen
+if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === BN_KEY && bnRead()) bnTell(); });
+function bnTell() { for (const cb of [...bn.subs]) { try { cb(); } catch (e) { console.error(e); } } }
+function bnSet(syms, t = Date.now()) {
+  const set = new Set(syms);
+  const changed = !bn.set || bn.set.size !== set.size || syms.some(x => !bn.set.has(x));
+  bn.t = t; bn.set = set;
+  // im Browser festhalten, wenn sich die Liste geändert hat – sonst höchstens einmal je Stunde (der Scanner fragt alle 30 s)
+  if (changed || t - bn.savedT > HOUR) { bn.savedT = t; try { localStorage.setItem(BN_KEY, JSON.stringify({ t, s: syms })); } catch { /* Speicher voll */ } }
+  if (changed) bnTell();
+}
+/**
+ * Alle USDT-Perpetuals von Binance mit Kurs, 24-Stunden-Änderung (%) und Umsatz ($). Quartals-Kontrakte (BTCUSDT_…),
+ * andere Währungen (USDC) und Symbole ohne Handel seit Tagen (ausgelistet) fallen weg. Merkt nebenbei die Symbol-Liste.
+ */
+export async function binancePerpTickers({ retries = 1 } = {}) {
+  const j = await getJson('https://fapi.binance.com/fapi/v1/ticker/24hr', { retries });
+  if (!Array.isArray(j)) throw new Error('Ungültige Antwort');
+  const now = Date.now(), out = [];
+  for (const x of j) {
+    const sym = String(x?.symbol || '');
+    if (!/^[A-Z0-9]{2,24}USDT$/.test(sym)) continue;
+    const last = +x.lastPrice;
+    if (!(last > 0)) continue;
+    if (+x.closeTime > 0 && now - +x.closeTime > 5 * DAY) continue;
+    out.push({ sym, last, chg: +x.priceChangePercent, to: +x.quoteVolume || 0 });
+  }
+  if (out.length >= 20) bnSet(out.map(x => x.sym), now);
+  return out;
+}
+/** Gibt es dieses Instrument (z. B. BTCUSDT) als Perpetual bei Binance? true / false – null, solange die Liste noch nie geladen wurde. */
+export function onBinancePerp(inst) { return bn.set ? bn.set.has(inst) : null; }
+/**
+ * Symbol-Liste von Binance Perp laden, wenn sie fehlt oder älter als maxAge ist. Klappt es nicht, bleibt die alte Liste
+ * (frühestens nach einer Minute wird es wieder versucht). Ergebnis: true = eine Liste ist da.
+ */
+export function loadBinancePerps({ maxAge = BN_AGE } = {}) {
+  const now = Date.now();
+  if (bn.set && now - bn.t < maxAge) return Promise.resolve(true);
+  if (bn.busy) return bn.busy;
+  if (now - bn.failT < MIN) return Promise.resolve(!!bn.set);
+  bn.busy = binancePerpTickers().then(() => !!bn.set, () => { bn.failT = Date.now(); return !!bn.set; }).finally(() => { bn.busy = null; });
+  return bn.busy;
+}
+/** Bescheid bekommen, wenn die Symbol-Liste zum ersten Mal da ist oder sich ändert. Ergebnis: Funktion zum Abmelden. */
+export function onPerpList(cb) { bn.subs.add(cb); return () => bn.subs.delete(cb); }
+/**
+ * Standard-Markt eines Coins: Binance Perp. Nur wenn es ihn dort sicher nicht gibt (Liste geladen, Coin fehlt), Bybit Perp –
+ * so bleiben Coins nutzbar, die es bei Binance nicht als Perpetual gibt.
+ */
+export function defaultMarket(base) {
+  const m = MARKETS[MAIN_MARKET];
+  return bn.set && !bn.set.has(m.inst(base)) && MARKETS[FALLBACK_MARKET] ? FALLBACK_MARKET : MAIN_MARKET;
+}
+
 /** Kerzen laden (aufsteigend). */
 export function fetchBars(marketId, base, tf, opts) {
   const m = MARKETS[marketId];
   return fetchBarsGeneric(m.ad, m.inst(base), tf, opts);
 }
 
-export const _test = { aggregate, dedupeSort, parseBinanceKlines, fetchBarsGeneric, okxPerp, coinbaseSpot, bybitPerp, binancePerp, bitstampSpot };
+export const _test = { aggregate, dedupeSort, parseBinanceKlines, fetchBarsGeneric, okxPerp, coinbaseSpot, bybitPerp, binancePerp, bitstampSpot, bn, bnSet };

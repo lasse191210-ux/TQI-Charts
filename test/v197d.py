@@ -11,11 +11,17 @@
 # Aufruf: python3 test/v197d.py  → Screenshot in test/out/v197d_*.png
 import json, os, re, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import e2e
 from e2e import serve, OUT, route_handler
 from v16 import FAKE_WS, LAST
 import v193b
 from v197c import ntfy, PRESET, PHONE, STORE, POLLS, phone, URL
 from playwright.sync_api import sync_playwright
+
+# Ab 1.9.20 kommen die Kurse zuerst von Binance Perp; über Bybit laufen nur noch Coins, die es bei Binance nicht als
+# Perpetual gibt. Damit dieser Test weiter den Bybit-Strom prüft (Gruppen, abgelehnte Anmeldungen), kennt die
+# nachgestellte Binance hier keinen der Test-Coins – so laufen alle wie bis 1.9.19 über Bybit.
+e2e.PERPS[:] = ['XX%02dUSDT' % i for i in range(25)]
 
 COINS = ['ADA', 'ALGO', 'BNB', 'DOGE', 'ENA', 'ETH', 'FOO', 'HYPE', 'NEAR', 'SEI', 'SOL', 'TON', 'XRP', 'ZEC']   # sortiert: Gruppe 1 = ADA…SEI, Gruppe 2 = SOL…ZEC
 UNKNOWN = ['FOO', 'TON']
@@ -162,7 +168,7 @@ def main():
         logs = vps.evaluate("tqiWatch.state.log.map(l => l.x)")
         R['protokoll'] = [l[:46] for l in logs]
         need([r[0] for r in rows if r[1] == 'kein Kurs'] == ['FOO', 'TON'], 'Wächter: Markierung „kein Kurs“ geht nach dem Neu-Verbinden verloren')
-        need(sum(1 for l in logs if l.startswith('TON: Bybit liefert keinen Kurs')) == 1 and sum(1 for l in logs if l.startswith('FOO: Bybit')) == 1, 'Wächter: „kein Kurs“ steht nicht genau einmal im Protokoll')
+        need(sum(1 for l in logs if l.startswith('TON: Bybit Perp liefert keinen Kurs')) == 1 and sum(1 for l in logs if l.startswith('FOO: Bybit Perp')) == 1, 'Wächter: „kein Kurs“ steht nicht genau einmal im Protokoll')
         need(vps.evaluate("tqiWatch.run.prev.size") == 11, 'Wächter: nach dem Auslösen nicht 11 Coins mit Kurs: ' + str(vps.evaluate("tqiWatch.run.prev.size")))
         ctx.close()
         browser.close()

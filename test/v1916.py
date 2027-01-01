@@ -277,7 +277,11 @@ def main():
         F = ready(n, FOUR, 'BTC'); n.wait_for_timeout(1200)
         h, cfg = n.evaluate(HOSTX), n.evaluate(MCFG)
         R['schmal'] = [h['slots'], h['ex'], cfg.get('mtfEx'), h['bar'], h['cols']]
-        need(h['slots'] == FOUR and h['ex'] is False and cfg.get('mtfEx') is False and h['bar'] == 'mh-bar' and abs(h['cols'][0] - h['cols'][1]) <= 1, 'Bei 1600 px ist die Spalte von allein an, oder die Leiste ist gekürzt: ' + str(R['schmal']))
+        # ab 1.9.21 steht der Knopf „1 Chart groß“ mit in der Leiste (braucht ungekürzt 1657 px): bei 1600 px darf deshalb die erste Stufe greifen
+        # (nur „Options auf 2. Bildschirm“ als Symbol), mehr nicht
+        lab = n.evaluate("['#mhEx', '#mhBig', '#mhLay', '#mhOne'].map(s => getComputedStyle(document.querySelector(s + ' span')).display !== 'none')")
+        R['schmal'].append(lab)
+        need(h['slots'] == FOUR and h['ex'] is False and cfg.get('mtfEx') is False and h['bar'] in ('mh-bar', 'mh-bar t1') and all(lab) and abs(h['cols'][0] - h['cols'][1]) <= 1, 'Bei 1600 px ist die Spalte von allein an, oder die Leiste ist mehr als eine Stufe gekürzt: ' + str(R['schmal']))
         with n.expect_navigation(): n.click('#mhEx')
         F = ready(n, ALL6, 'BTC'); n.wait_for_timeout(1500)
         h = n.evaluate(HOSTX)

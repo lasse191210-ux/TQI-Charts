@@ -159,7 +159,8 @@ def main():
 
         # =================================================================== B) MSB
         p.evaluate("tqi.state.indicators.slice().forEach(x => tqi.removeIndicator(x.uid))"); p.wait_for_timeout(400)
-        mu = p.evaluate("tqi.addIndicator('msb').uid"); p.wait_for_timeout(1200)
+        # ab 1.9.19 ist die Vorgabe der Einstieg „SFP + MSB“; die Regel von hier (Swing-Hoch / -Tief auf den Chart-Kerzen) ist eine Einstellung
+        mu = p.evaluate("tqi.addIndicator('msb', { mode: 'swing', tf: 'chart' }).uid"); p.wait_for_timeout(1200)
         ms = p.evaluate("""(u) => { const a = tqi, d = a.data.get(u); const sc = a.overlay.scene; const n = a.bars.length;
           return { list: d.list.map(x => [x.i, x.type, x.kind, x.price, x.swingI]), bars: a.bars.map(b => ({ h: b.h, l: b.l, c: b.c })), n,
                    lines: sc.levels.filter(l => l.uid === u).length, marks: sc.marks.filter(m => m.text === 'MSB').length, bos: sc.marks.filter(m => m.text === 'BOS').length, title: document.querySelector('#legend').textContent.includes('MSB 5'),

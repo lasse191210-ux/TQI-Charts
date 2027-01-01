@@ -1,5 +1,6 @@
 import { App } from './app.js';
 import { APP, exCell, WS_SLOT0, WS_SLOT1 } from './config.js';
+import { storesToMainNow, storesToMain } from './mainmarket.js';
 
 // Installation als App (Chrome/Edge auf PC und Android): Ereignis merken, Knopf zeigen
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); window.__installEvt = e; window.tqi?.ui?.renderInstall?.(); });
@@ -11,9 +12,23 @@ window.addEventListener('appinstalled', () => { window.__installEvt = null; wind
 // ?multi=ws = Workspace (ab 1.9.18): frei angeordnete Fenster, jedes mit eigenem Speicher ab 40 (ws=1 in der Adresse).
 const q = new URLSearchParams(location.search);
 const multi = q.get('multi');
+// Einmalige Umstellung auf Binance Perp (1.9.20, siehe mainmarket.js): im eigenen Fenster gleich beim Start – bevor ein
+// Chart oder die Layout-Seite ihren Stand liest. Fehlt die Symbol-Liste von Binance noch (-1), wird sie geladen; die
+// Layout-Seiten laden danach einmal neu (sie haben ihren Stand schon gelesen), der normale Chart wechselt selbst.
+const mkNow = window.top === window ? storesToMainNow() : 0;
+const mkLater = (reload) => {
+  if (mkNow >= 0) return;
+  storesToMain().then((n) => {
+    let once = false;
+    try { once = !sessionStorage.getItem('tqi-mk-reload'); if (n > 0 && reload && once) sessionStorage.setItem('tqi-mk-reload', '1'); } catch { once = false; }
+    if (n > 0 && reload && once) location.reload();
+  }).catch(() => {});
+};
 if (multi === 'ws' && window.top === window) {
+  mkLater(true);
   import('./workspace.js').then(m => m.hostWorkspace());
 } else if (multi && window.top === window) {
+  mkLater(true);
   import('./multi.js').then(m => m.hostMulti(multi));
 } else if (q.get('view') === 'dom') {
   // eigenes DOM-Fenster: Vorlage „ATAS“ (Smart DOM) oder „DeepDOM“ (Heatmap + Leiter)
@@ -43,6 +58,8 @@ if (multi === 'ws' && window.top === window) {
   APP.ex = exCell(slot) || (APP.ws && (q.get('ex') === 'fp' || q.get('ex') === 'heat') ? q.get('ex') : null);
   // Zelle der „Ausführung“ als Spalte in den „4 Charts“ (ab 1.9.16, ?in=mtf): sie zeigt die Einzeichnungen dieser Ansicht
   APP.exIn = APP.ex && APP.embed && q.get('in') === 'mtf' ? 'mtf' : null;
+  // Zelle der Ansicht „1 Chart groß“ (ab 1.9.21): dieselben Zellen wie die „4 Charts“, das Menü „Vorlagen“ zeigt die Ansicht an
+  APP.big = APP.embed && q.get('one') === '1';
   // Workspace, der die Einzeichnungen der „4 Charts“ zeigt (sonst die des normalen Charts)
   APP.wsDraw = APP.ws && q.get('in') === 'mtf' ? 'mtf' : null;
   if (slot > 1) APP.key = APP.key + ':s' + slot;
@@ -54,6 +71,7 @@ if (multi === 'ws' && window.top === window) {
     beat(); setInterval(beat, 4000);
     window.addEventListener('pagehide', () => { try { localStorage.removeItem(alive); } catch { /* egal */ } });
   }
+  mkLater(false);
   const app = new App(document.getElementById('app'));
   window.tqi = app;
   app.init().then(() => { if (APP.embed) import('./multi.js').then(m => m.linkSlot(app, slot)); }).catch((e) => {

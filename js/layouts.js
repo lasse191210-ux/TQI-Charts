@@ -10,7 +10,7 @@ import { storage } from './util.js';
 export const LAYOUTS_KEY = 'tqi-charts:layouts';
 export const APPLY_KEY = 'tqi-charts:layout-apply';
 const MULTI_KEY = 'tqi-charts:multi';
-const FIELDS = ['base', 'market', 'tf', 'chartType', 'template', 'theme', 'candles', 'chartCol', 'lineCol', 'rightOpen', 'rightPanel', 'sp'];
+const FIELDS = ['base', 'market', 'tf', 'chartType', 'template', 'theme', 'candles', 'chartCol', 'lineCol', 'rightOpen', 'rightPanel', 'sp', 'trev'];   // trev (ab 1.9.21): Trend-Reversal-Kerzen
 /**
  * Speicher-Nummern der Zellen je Anordnung ('' = ein Chart). multi = Schalter der Layout-Seite: stehen in den „4 Charts“
  * die beiden Zellen der Ausführung daneben (mtfEx, ab 1.9.16), gehören sie dazu.
@@ -108,6 +108,8 @@ export function loadLayout(L) {
     storage.set(MULTI_KEY, {
       ...old, ...sw, v5: 1,
       ...(one ? { [one[0]]: c && c.base ? { base: c.base, market: c.market || '' } : undefined } : {}),
+      // (gespeichert wird es dort, wo alle vier zu sehen sind – „1 Chart groß“ ist danach wieder nur einen Klick entfernt)
+      ...(L.lay === 'mtf' ? { mtfBig: false } : {}),
       // Größen der Felder: die des Layouts; ein Layout ohne Angabe (vor 1.9.15 gespeichert) lässt sie, wie sie sind
       ...(sz && typeof sz === 'object' ? { sz: { ...(old.sz && typeof old.sz === 'object' ? old.sz : {}), [L.lay]: sz } } : {}),
     });

@@ -40,7 +40,9 @@ STORES = "Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith(
 IDS = "tqi.drawings.items.map(x => x.id).sort()"
 MENU = "[...document.querySelectorAll('%s .mi.tpl')].map(x => x.querySelector('b').textContent + (x.classList.contains('on') ? '*' : ''))"
 # ab 1.9.15 steht als vierte die Ansicht „Ausführung“ dabei
-NAMES = ['Standard (hell)', '4 Charts (30m · 1h · 4h · 1D)', 'TPO-Ansicht (wie MMT)', 'Ausführung (Delta-Kerzen · Heatmap · Tape)']
+NAMES = ['Standard (hell)', '4 Charts (30m · 1h · 4h · 1D)', 'TPO-Ansicht (wie MMT)', 'Ausführung (Delta-Kerzen · Heatmap · Tape)', 'Level-Übersicht (MSB · SFP · VWAPs)']   # ab 1.9.19 als fünfte die „Level-Übersicht“
+# ab 1.9.21 steht am PC als dritte Zeile die Ansicht „1 Chart groß“ (am Handy nicht: dort sind die „4 Charts“ schon ein Chart)
+NAMES_PC = NAMES[:2] + ['1 Chart groß (30m · 1h · 4h · 1D)'] + NAMES[2:]
 ALERTS = "import('./js/alertwatch.js').then(m => Object.fromEntries([...m.allAlerts()].map(([b, l]) => [b, l.map(o => [o.id, o.keys.map(k => k.slice(16)).sort()]).sort()])))"
 
 
@@ -86,7 +88,7 @@ def main():
         p = page(ctx, 'vorlagen'); chart(p); p.wait_for_timeout(1000)
         ver = p.evaluate("import('./js/config.js').then(m => [m.APP.version, m.TPL_DRAW, m.TPL_MAIN, Object.keys(m.TEMPLATES).length])")
         R['version'] = ver
-        need(tuple(int(x) for x in ver[0].split('.')) >= (1, 9, 14) and ver[1] == {'mtf': 25, 'tpo': 26} and ver[2] == ['bild', 'mtf', 'tpo', 'ex'], 'Version oder Einstellungen der Vorlagen falsch: ' + str(ver))
+        need(tuple(int(x) for x in ver[0].split('.')) >= (1, 9, 14) and ver[1] == {'mtf': 25, 'tpo': 26} and ver[2] == ['bild', 'mtf', 'mtf1', 'tpo', 'ex', 'lvl'], 'Version oder Einstellungen der Vorlagen falsch: ' + str(ver))
         nrest = ver[3] - len(NAMES) - 1   # „Ausführung · Heatmap“ (Zelle des Layouts) steht in keiner Liste
         n = p.evaluate("(() => { const c = tqi.bars[tqi.bars.length - 1].c; return [tqi.drawings.addAt('hline', c * 1.01).id, tqi.drawings.addAt('hline', c * 0.985).id, tqi.drawings.addAt('alert', c * 3).id]; })()"); p.wait_for_timeout(400)
         N = sorted(n)
@@ -94,7 +96,7 @@ def main():
         # ---- B) Menü: nur die drei, der Rest unter „Weitere Vorlagen …“
         menu(p)
         R['menue'] = [p.evaluate(MENU % '.pop'), p.evaluate("document.querySelector('.pop [data-act=\"more\"]')?.innerText.trim()")]
-        need(R['menue'] == [[NAMES[0] + '*'] + NAMES[1:], f'Weitere Vorlagen ({nrest}) …'], 'Menü „Vorlagen“ zeigt nicht genau die Haupt-Vorlagen: ' + str(R['menue']))
+        need(R['menue'] == [[NAMES_PC[0] + '*'] + NAMES_PC[1:], f'Weitere Vorlagen ({nrest}) …'], 'Menü „Vorlagen“ zeigt nicht genau die Haupt-Vorlagen: ' + str(R['menue']))
         p.screenshot(path=os.path.join(OUT, 'v1914_02_menue.png'))
         # ---- „TPO-Ansicht (wie MMT)“: leer, eigener Speicher
         p.click('.pop .mi.tpl[data-tpl="tpo"]')
@@ -137,7 +139,7 @@ def main():
         p.click('#modal .mi.tpl[data-tpl="clean"]'); p.wait_for_function("tqi.state.template === 'clean'", timeout=20000); p.wait_for_timeout(1200)
         menu(p)
         R['weitere'] = [len(more), 'Übersichtlich (hell)' in more, not any(x.rstrip('*') in NAMES for x in more), p.evaluate(MENU % '.pop'), p.evaluate("document.querySelector('.pop [data-act=\"more\"]')?.innerText.trim()"), p.evaluate(IDS) == N, p.evaluate("tqi.drawings._key")]
-        need(R['weitere'] == [nrest, True, True, NAMES + ['Übersichtlich (hell)*'], f'Weitere Vorlagen ({nrest - 1}) …', True, D + 'BTC'], '„Weitere Vorlagen“ falsch: ' + str(R['weitere']) + ' ' + str(more))
+        need(R['weitere'] == [nrest, True, True, NAMES_PC + ['Übersichtlich (hell)*'], f'Weitere Vorlagen ({nrest - 1}) …', True, D + 'BTC'], '„Weitere Vorlagen“ falsch: ' + str(R['weitere']) + ' ' + str(more))
         # ---- „Standard (hell)“ stellt das helle Design ein (hier vorher dunkel)
         p.keyboard.press('Escape'); p.wait_for_timeout(200)
         p.evaluate("tqi.setTheme('dark')"); p.wait_for_timeout(500)
@@ -218,7 +220,7 @@ def main():
         f = cells(p)[2]
         f.click('#tplBtn'); p.wait_for_timeout(350)
         R['menue_zelle'] = f.evaluate(MENU % '.pop')
-        need(R['menue_zelle'] == [NAMES[0], NAMES[1] + '*'] + NAMES[2:], 'Menü „Vorlagen“ in einem der vier Charts falsch: ' + str(R['menue_zelle']))
+        need(R['menue_zelle'] == [NAMES_PC[0], NAMES_PC[1] + '*'] + NAMES_PC[2:], 'Menü „Vorlagen“ in einem der vier Charts falsch: ' + str(R['menue_zelle']))
         with p.expect_navigation(): f.click('.pop .mi.tpl[data-tpl="tpo"]')
         p.wait_for_function("window.tqi && tqi.state.template === 'tpo' && tqi.state.chartType === 'tpo' && tqi.state.base === 'SOL' && tqi.bars.length > 50 && tqi.drawings._key === 'tqi-charts:draw:s26:SOL' && location.search === ''", timeout=40000); p.wait_for_timeout(800)
         R['zurueck_tpo'] = p.evaluate("[location.pathname.endsWith('/'), location.search, tqi.state.base, tqi.state.market, tqi.state.template, tqi.state.chartType, window.top === window]")

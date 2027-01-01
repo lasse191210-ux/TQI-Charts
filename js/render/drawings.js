@@ -3,6 +3,8 @@
 // getrennt je Fenster bzw. Zelle (Haupt-Chart = Slot 1); im Mehrfach-Layout auf Wunsch gekoppelt („Zeichnungen koppeln“).
 // Ab 1.9.14 haben die Vorlagen „4 Charts“ und „TPO-Ansicht (wie MMT)“ eigene Einzeichnungen (TPL_DRAW in config.js).
 // Die Ansicht „Ausführung“ (ab 1.9.15) zeigt in beiden Zellen die Einzeichnungen des normalen Charts.
+// Ab 1.9.19 erscheinen die Einzeichnungen der MMT-Ansicht (TPO-Vorlage) zusätzlich in allen anderen Ansichten – nur zum Ansehen
+// (this.ext); umgekehrt kommt nichts in die MMT-Ansicht.
 import { storage, floorIndex, tfMs, fmtPct, fmtDateTime, rgba, uid, nf, fmtCompact, lowerBound, niceStep, cssColor, splitColor, joinColor } from '../util.js';
 import { rangeProfile, autoRows } from '../calc/vprofile.js';
 import { valueArea } from '../calc/profile.js';
@@ -51,6 +53,7 @@ export class Drawings {
   constructor(app) {
     this.app = app;
     this.items = [];
+    this.ext = [];               // Einzeichnungen der MMT-Ansicht (nur zum Ansehen), siehe loadExt()
     this.tool = 'cursor';
     this.sel = null;
     this.pending = null;
@@ -69,6 +72,8 @@ export class Drawings {
     this._bind();
     // andere Zelle / anderes Fenster hat Zeichnungen dieses Coins geändert → übernehmen
     window.addEventListener('storage', (e) => {
+      // in der MMT-Ansicht wurde gezeichnet (anderes Fenster / andere Zelle) → hier mit anzeigen
+      if (e.key && e.key === this._extKey) { this.loadExt(); this._axisViews = this._buildAxis(); this.requestUpdate?.(); return; }
       if (e.key !== (this._key || this.key) || this.drag || this.pending) return;
       try {
         const sel = this.sel?.id;
@@ -90,6 +95,16 @@ export class Drawings {
     // Workspace so gewählt, die der „4 Charts“. Nur ein TPO-Fenster behält die eigenen der TPO-Ansicht.
     if (APP.ws) return this.app.state.template === 'tpo' ? TPL_DRAW.tpo : APP.wsDraw === 'mtf' ? TPL_DRAW.mtf : 0;
     return (APP.slot >= 21 && APP.slot <= 24) || APP.exIn === 'mtf' ? TPL_DRAW.mtf : (TPL_DRAW[this.app.state.template] || 0);
+  }
+  /**
+   * Speicher der MMT-Ansicht (TPO-Vorlage) dieses Coins – null, wenn diese Ansicht selbst die MMT-Ansicht ist (ab 1.9.19).
+   * Was dort gezeichnet ist, erscheint in jeder anderen Ansicht mit (Einzel-Chart, 4 Charts, Ausführung, Workspace).
+   */
+  get extKey() { return this.store === TPL_DRAW.tpo ? null : 'tqi-charts:draw:s' + TPL_DRAW.tpo + ':' + this.app.state.base; }
+  /** Einzeichnungen der MMT-Ansicht laden. Sie werden hier nur gezeichnet: nicht anklickbar, nicht gespeichert, geändert wird in der MMT-Ansicht. */
+  loadExt() {
+    const k = this.extKey; this._extKey = k;
+    this.ext = k ? (storage.get(k, []) || []).filter(x => x && x.type && Array.isArray(x.pts)) : [];
   }
   /** Gemeinsamer Speicher der Vorlage (Haupt-Chart und gekoppelte Zellen). */
   get sharedKey() { const n = this.store; return 'tqi-charts:draw:' + (n ? 's' + n + ':' : '') + this.app.state.base; }
@@ -113,6 +128,7 @@ export class Drawings {
     if (list == null && key !== this.sharedKey) { list = storage.get(this.sharedKey, []); if (list.length) storage.set(key, list); }
     // gemerkt, aus welchem Speicher die Liste stammt: gespeichert wird immer dorthin zurück (nie in den einer anderen Vorlage)
     this._key = key; this._base = this.app.state.base;
+    this.loadExt();
     this.items = (list || []).filter(x => x && x.type && Array.isArray(x.pts)); this.sel = null; this.pending = null; this._changed(false); this.app.recordHistory?.();
   }
   /**
@@ -492,7 +508,7 @@ export class Drawings {
     return true;
   }
   /** Hängt ein scharfer Alarm an dieser Zeichnung? */
-  _alarmOn(it) { return this.items.some(x => x.type === 'alert' && (!x.fired || x.rep === true) && x.link && x.link.k === 'draw' && x.link.id === it.id); }
+  _alarmOn(it) { const on = (x) => x.type === 'alert' && (!x.fired || x.rep === true) && x.link && x.link.k === 'draw' && x.link.id === it.id; return this.items.some(on) || this.ext.some(on); }
   _geom(it) {
     const a = it.pts[0], b = it.pts[1];
     return { x1: this.tToX(a.t), y1: this.pToY(a.p), x2: this.tToX(b.t), y2: this.pToY(b.p) };
@@ -600,7 +616,7 @@ export class Drawings {
     const add = (p, bg) => out.push({ coordinate: () => this.pToY(p) ?? -100, text: () => this.app.fmt(p), textColor: () => (lightCol(bg) ? '#131722' : '#fff'), backColor: () => bg, visible: () => true, tickVisible: () => true });
     for (const ln of this.app.trader?.lines() || []) add(this._trDrag?.id === ln.id ? this._trDrag.p : ln.p, ln.color);
     if (this.app.state.drawHide || this.app.focus) return out;
-    for (const it of this.items) {
+    for (const it of [...this.ext, ...this.items]) {
       if (!this.shown(it)) continue;
       if (it.type === 'avwap') { const r = this._avwap(it); if (r && r.v.length) add(r.v[r.v.length - 1], it.color); continue; }
       if (it.type === 'hline' || it.type === 'hray') { if (it.axis !== false) add(it.pts[0].p, splitColor(it.color).hex); }
@@ -642,7 +658,9 @@ export class Drawings {
   _draw(target) {
     if (!this.series) return;
     const trLines = this.app.trader?.lines() || [];
-    const list = this.app.state.drawHide || this.app.focus ? [] : (this.pending ? [...this.items.filter(x => this.shown(x)), this.pending] : this.items.filter(x => this.shown(x)));
+    // zuerst die Einzeichnungen der MMT-Ansicht (liegen unter den eigenen), dann die eigenen, zuletzt die gerade gezeichnete
+    const own = this.ext.length ? [...this.ext, ...this.items] : this.items;
+    const list = this.app.state.drawHide || this.app.focus ? [] : (this.pending ? [...own.filter(x => this.shown(x)), this.pending] : own.filter(x => this.shown(x)));
     if (!list.length && !trLines.length) return;
     const th = this.app.theme;
     target.useBitmapCoordinateSpace(({ context: ctx, bitmapSize, horizontalPixelRatio: hr, verticalPixelRatio: vr }) => {

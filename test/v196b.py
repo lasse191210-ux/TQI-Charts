@@ -1,6 +1,7 @@
 # Tests für Version 1.9.6, Teil 2: Watchlist-Abteilungen mit Korrelation, Alarm-Leiste, Handy einrichten (QR-Code), Coin-Tabs
 #  - Watchlist: Bitcoin (Main) · Korrelation (Altcoins) = Sterne · Weitere Coins; zuklappen; Pfeiltasten wechseln den Coin
-#  - Spalte „Korr.“: Korrelation der Tagesrenditen mit BTC über 90 abgeschlossene Tage (Bybit Perp), gegen numpy geprüft
+#  - Spalte „Korr.“: Korrelation der Tagesrenditen mit BTC über 90 abgeschlossene Tage, gegen numpy geprüft
+#    (ab 1.9.20 mit den Tageskerzen von Binance Perp, davor Bybit Perp – die Nachbildung liefert dieselben Kerzen im Binance-Format)
 #  - Alarm-Leiste rechts: Alarme aller Coins je Coin, Zahl am Glocken-Knopf, löschen, wieder aktivieren, neuer Alarm, Coin öffnen
 #  - Handy einrichten: QR-Code enthält das ntfy-Thema (mit OpenCV gelesen), „Test senden“ schickt an ntfy, Discord-Prüfung
 #  - Coin-Tabs: neuer Coin = neuer Tab, anklicken wechselt, × und Mittelklick schließen, abschaltbar
@@ -16,7 +17,7 @@ from playwright.sync_api import sync_playwright
 
 URL = 'http://tqi.test:8765/index.html'
 V = {'tplV': 2, 'colorsV': 2, 'btV': 3, 'paintV': 1, 'hvbV': 1, 'vwapV': 1, 'levelsV': 1, 'tvwapV': 2, 'rvwapV': 1, 'bandsV': 1, 'shareV': 1, 'favLowCorr': 2, 'favLowCorrAtas': 1}
-MAIN = {**V, 'template': 'bild', 'theme': 'light', 'tf': '1h', 'rightOpen': True, 'rightPanel': 'watch', 'market': 'bybit-perp', 'base': 'BTC', 'symMem': False,
+MAIN = {**V, 'template': 'bild', 'theme': 'light', 'tf': '1h', 'rightOpen': True, 'rightPanel': 'watch', 'market': 'binance-perp', 'base': 'BTC', 'symMem': False,
         'watchlist': ['BTC', 'ETH', 'SOL', 'XRP', 'DOGE', 'ADA'], 'indicators': [{'uid': 'v1', 'type': 'vwap', 'visible': True, 's': {}}]}
 STARS = ['ZEC', 'HYPE', 'TRX', 'ENA']
 PRESET = """
@@ -62,6 +63,22 @@ def expected_more(base):
     return rs, int(np.floor(np.mean(np.sign(rb[mv]) == np.sign(rx[mv])) * 100 + 0.5))
 
 
+def binance_route(route):
+    """Binance Perp (ab 1.9.20 die Quelle für Watchlist, Sternliste und Korrelation): Tageskerzen mit festgelegten Renditen, Kurse je Coin."""
+    url = route.request.url
+    q = parse_qs(urlparse(url).query)
+    hdr = {'Access-Control-Allow-Origin': '*'}
+    sym = q.get('symbol', [''])[0]; base = sym.replace('USDT', '')
+    if '/fapi/v1/klines' in url and q.get('interval', [''])[0] == '1d' and q.get('limit', [''])[0] == '102' and base in RET:
+        T, C = daily(base)
+        rows = [[T[i], f'{C[i-1] if i else C[i]:.6f}', f'{max(C[i], C[i-1] if i else C[i]) * 1.01:.6f}', f'{min(C[i], C[i-1] if i else C[i]) * 0.99:.6f}', f'{C[i]:.6f}', '1000', T[i] + DAY - 1, '100000', 10, '500', '50000', '0'] for i in range(N)]
+        return route.fulfill(status=200, content_type='application/json', headers=hdr, body=json.dumps(rows))
+    if '/fapi/v1/ticker/24hr' in url and sym and base != 'BTC':
+        px = {'HYPE': 40.0, 'ENA': 0.6, 'ZEC': 500.0, 'TRX': 0.28}.get(base, 10.0)
+        return route.fulfill(status=200, content_type='application/json', headers=hdr, body=json.dumps({'symbol': sym, 'lastPrice': str(px), 'priceChangePercent': '1.23', 'quoteVolume': '1000000'}))
+    return route_handler(route)
+
+
 def bybit_route(route):
     url = route.request.url
     q = parse_qs(urlparse(url).query)
@@ -87,7 +104,7 @@ def main():
         ctx = browser.new_context(viewport={'width': 1500, 'height': 900}, locale='de-DE', timezone_id='Europe/Berlin')
         ctx.add_init_script(FAKE_WS.replace('%LAST%', str(LAST)))
         ctx.add_init_script(PRESET)
-        ctx.route(re.compile(r'https://(fapi|api|data-api)\.binance(\.vision|\.com).*'), route_handler)
+        ctx.route(re.compile(r'https://(fapi|api|data-api)\.binance(\.vision|\.com).*'), binance_route)
         ctx.route(re.compile(r'https://(www\.okx)\.com.*'), route_handler)
         ctx.route(re.compile(r'https://www\.bitstamp\.net/.*'), route_handler)
         ctx.route(re.compile(r'https://(api\.bybit|api\.exchange\.coinbase)\.com.*'), bybit_route)
@@ -136,7 +153,7 @@ def main():
         p.hover('#rbody .wl-row[data-base="BTC"]'); p.keyboard.press('ArrowDown'); ready('ZEC')
         R['pfeil_runter'] = p.evaluate("[tqi.state.base, tqi.state.market]")
         p.keyboard.press('ArrowDown'); ready('HYPE'); p.keyboard.press('ArrowUp'); ready('ZEC'); p.keyboard.press('ArrowUp'); ready('BTC')
-        need(R['pfeil_runter'] == ['ZEC', 'bybit-perp'], 'Pfeil runter öffnet nicht ZEC auf Bybit Perp: ' + str(R['pfeil_runter']))
+        need(R['pfeil_runter'] == ['ZEC', 'binance-perp'], 'Pfeil runter öffnet nicht ZEC auf Binance Perp: ' + str(R['pfeil_runter']))
         p.mouse.move(600, 400); p.keyboard.press('ArrowDown'); p.wait_for_timeout(500)
         need(p.evaluate('tqi.state.base') == 'BTC', 'Pfeiltaste wechselt den Coin, obwohl die Maus über dem Chart steht')
         # ---------- 2) Coin-Tabs
@@ -153,7 +170,7 @@ def main():
         p.click('#stabAdd'); p.wait_for_timeout(400)
         need(p.evaluate("!!document.querySelector('#symList')"), '„+“ öffnet die Symbolsuche nicht')
         p.keyboard.press('Escape'); p.wait_for_timeout(200)
-        p.evaluate("tqi.setSymbol('BTC', 'bybit-perp')"); ready('BTC')
+        p.evaluate("tqi.setSymbol('BTC', 'binance-perp')"); ready('BTC')
         h0 = p.evaluate("document.getElementById('chartwrap').getBoundingClientRect().top")
         p.evaluate("tqi.state.tabsOn = false; tqi.ui.renderTopbar()"); p.wait_for_timeout(300)
         h1 = p.evaluate("document.getElementById('chartwrap').getBoundingClientRect().top")
@@ -176,7 +193,13 @@ def main():
         need(own == [[up + 0.5, 'up']] and R['neu'][2] == ['BTC', 'ENA', 'HYPE'], 'Neuer Alarm falsch: ' + str(R['neu']))
         p.wait_for_timeout(3200)   # Kurse der Coins mit Alarm kommen → Abstand zum Kurs
         R['abstand'] = p.evaluate("[...document.querySelectorAll('#apList .ap-row .ap-st')].map(x => x.textContent.trim())")
-        need(R['abstand'][0].startswith('noch +2,0') and R['abstand'][2].startswith('noch +3,75') and R['abstand'][3].startswith('noch −9,50'), 'Abstand zum Kurs falsch: ' + str(R['abstand']))
+        # BTC: der Chart läuft ab 1.9.20 auf Binance Perp, dort bewegt sich der nachgestellte Live-Kurs – deshalb gegen den
+        # Kurs von jetzt rechnen (die Anzeige darf dem Kurs ein paar Hundertstel hinterherhinken) statt fest „+2,0 %“
+        now_px = p.evaluate("tqi.bars.at(-1).c")
+        m0 = re.match(r'^noch \+(\d+),(\d+) %$', R['abstand'][0])
+        d0 = float(m0.group(1) + '.' + m0.group(2)) if m0 else None
+        need(d0 is not None and abs(d0 - ((up + 0.5) / now_px - 1) * 100) < 0.15 and 1.0 < d0 < 3.0, f'Abstand zum Kurs (BTC) falsch: {R["abstand"][0]} bei Kurs {now_px} und Alarm {up + 0.5}')
+        need(R['abstand'][2].startswith('noch +3,75') and R['abstand'][3].startswith('noch −9,50'), 'Abstand zum Kurs falsch: ' + str(R['abstand']))
         p.screenshot(path=os.path.join(OUT, 'v196b_02_alarme.png'))
         # ausgelösten ENA-Alarm wieder aktivieren, HYPE h2 löschen
         p.click('#apList .ap-row[data-id="e1"] [data-arm]'); p.wait_for_timeout(500)
@@ -186,7 +209,7 @@ def main():
         # Klick auf den Coin öffnet ihn; seine Alarme stehen dann oben (aus dem Chart) und nicht doppelt
         p.click('#apList .ap-sec[data-go="HYPE"]'); ready('HYPE'); p.wait_for_timeout(800)
         R['nach_wechsel'] = [p.evaluate("tqi.state.market"), p.evaluate(GR), p.evaluate(AR)]
-        need(R['nach_wechsel'][0] == 'bybit-perp' and R['nach_wechsel'][1][0] == 'HYPE' and sorted(R['nach_wechsel'][2]) == sorted(['HYPE h1', 'BTC ' + R['nach_aendern'][0][0].split(' ')[1], 'ENA e1']), 'Nach Coin-Wechsel: ' + str(R['nach_wechsel']))
+        need(R['nach_wechsel'][0] == 'binance-perp' and R['nach_wechsel'][1][0] == 'HYPE' and sorted(R['nach_wechsel'][2]) == sorted(['HYPE h1', 'BTC ' + R['nach_aendern'][0][0].split(' ')[1], 'ENA e1']), 'Nach Coin-Wechsel: ' + str(R['nach_wechsel']))
         # ---------- 4) Handy einrichten
         need(p.evaluate("document.getElementById('apPush').textContent") == 'Handy einrichten', 'Knopf „Handy einrichten“ fehlt')
         p.click('#apPush'); p.wait_for_timeout(600)

@@ -131,6 +131,14 @@ export function drawFootprint(ctx, fp, g) {
       sumB += c[0]; sumA += c[1];
       maxD = Math.max(maxD, Math.abs(c[1] - c[0]));
     }
+    // Trend-Reversal-Kerzen (ab 1.9.21) schließen an ihrer Schwelle, auch wenn dort kein Trade lag (der Trade jenseits der
+    // Schwelle gehört schon zur nächsten Kerze). Die Zellen reichen deshalb bis zum Hoch und Tief der Kerze (leere Stufen),
+    // sonst schaute oben oder unten die Kerze darunter hervor. Stufe eines Kurses wie bei den Trades: round(Kurs / rb).
+    if (fp.full && Number.isFinite(b.h) && Number.isFinite(b.l)) {
+      const kh = Math.floor(Math.round(b.h / rb) / mult), kl = Math.floor(Math.round(b.l / rb) / mult);
+      if (kh > kMax && kh - kMax <= 500) kMax = kh;
+      if (kl < kMin && kMin - kl <= 500) kMin = kl;
+    }
     // ganze Kontrakte (NQ, ES …) ohne Nachkommastellen, Krypto-Mengen mit
     let ints = true; for (const c of agg.values()) if (c[0] % 1 || c[1] % 1) { ints = false; break; }
     const dec = ints || maxV >= 100 ? 0 : maxV >= 10 ? 1 : 2;

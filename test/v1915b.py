@@ -161,10 +161,10 @@ def main():
         p = page(ctx, 'chart'); chart(p, 'ETH'); p.wait_for_timeout(800)
         ver = p.evaluate("import('./js/config.js').then(m => [m.APP.version, m.TPL_MAIN, m.EX_SLOTS, !!m.TEMPLATES.exheat.hidden, m.TEMPLATES.ex.name])")
         R['version'] = ver
-        need(tuple(int(x) for x in ver[0].split('.')) >= (1, 9, 15) and ver[1:] == [['bild', 'mtf', 'tpo', 'ex'], {'fp': 27, 'heat': 28}, True, NAME_EX], 'Version oder Einstellungen falsch: ' + str(ver))
+        need(tuple(int(x) for x in ver[0].split('.')) >= (1, 9, 15) and ver[1:] == [['bild', 'mtf', 'mtf1', 'tpo', 'ex', 'lvl'], {'fp': 27, 'heat': 28}, True, NAME_EX], 'Version oder Einstellungen falsch: ' + str(ver))
         menu(p)
         R['menue'] = p.evaluate("[...document.querySelectorAll('.pop .mi.tpl')].map(x => x.dataset.tpl)")
-        need(R['menue'] == ['bild', 'mtf', 'tpo', 'ex'], 'Menü „Vorlagen“ zeigt nicht die vier Haupt-Vorlagen: ' + str(R['menue']))
+        need(R['menue'] == ['bild', 'mtf', 'mtf1', 'tpo', 'ex', 'lvl'], 'Menü „Vorlagen“ zeigt nicht die vier Haupt-Vorlagen: ' + str(R['menue']))
         with p.expect_navigation(): p.click('.pop .mi.tpl[data-tpl="ex"]')
         A, B = cells(p, 'ETH'); p.wait_for_timeout(2500)
         a, b, hst = A.evaluate(CELL), B.evaluate(CELL), p.evaluate(HOST)

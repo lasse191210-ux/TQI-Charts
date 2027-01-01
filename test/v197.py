@@ -4,7 +4,11 @@
 #  - Watchlist: Spalten Volumen, Funding, Nächstes Level ein-/ausschalten; Breite der Leiste; Sortieren per Klick
 #  - Level-Scanner: Level stimmen mit dem Indikator „Previous VWAPs“ und den Naked POCs im Chart überein (gleicher Coin),
 #    Abstand zum Kurs, „Am Level“, Schalter pW/pM/pQ/pY/nPOC, Alarm aus dem Scanner, Stand wird gemerkt (keine neuen Abfragen)
-#  - Mover-Scanner: alle Bybit-Perps, Gewinner/Verlierer 24 h und 1 h, Volumen-Spikes, Funding-Extreme, Filter Arten / Umsatz
+#  - Mover-Scanner: alle Binance-Perps (bis 1.9.19: Bybit), Gewinner/Verlierer 24 h und 1 h, Volumen-Spikes, Funding-Extreme,
+#    Filter Arten / Umsatz
+# Ab 1.9.20 läuft alles über Binance Perp: die Nachbildung liefert dieselben Zahlen wie zuvor die von Bybit, jetzt im
+# Format von Binance (alle Ticker, Funding, Symbol-Arten, Tageskerzen für den üblichen Umsatz, 1-Minuten-Kerzen für die
+# letzte Stunde).
 # Aufruf: python3 test/v197.py  → Screenshots in test/out/v197_*.png
 import json, os, re, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -15,13 +19,13 @@ from playwright.sync_api import sync_playwright
 
 URL = 'http://tqi.test:8765/index.html'
 V = {'tplV': 2, 'colorsV': 2, 'btV': 3, 'paintV': 1, 'hvbV': 1, 'vwapV': 1, 'levelsV': 1, 'tvwapV': 2, 'rvwapV': 1, 'bandsV': 1, 'shareV': 1, 'favLowCorr': 2, 'favLowCorrAtas': 1}
-MAIN = {**V, 'template': 'bild', 'theme': 'light', 'tf': '15m', 'rightOpen': True, 'rightPanel': 'watch', 'market': 'bybit-perp', 'base': 'BTC', 'symMem': False,
+MAIN = {**V, 'template': 'bild', 'theme': 'light', 'tf': '15m', 'rightOpen': True, 'rightPanel': 'watch', 'market': 'binance-perp', 'base': 'BTC', 'symMem': False,
         'watchlist': ['BTC', 'ETH', 'SOL', 'XRP'], 'tabsOn': False,
         'indicators': [{'uid': 'p1', 'type': 'pvwap', 'visible': True, 's': {}}, {'uid': 'n1', 'type': 'naked', 'visible': True, 's': {}}]}
 STARS = ['HYPE', 'ZEC']
 PRESET = "if (!localStorage.getItem('tqi-test:init')) { localStorage.setItem('tqi-test:init', '1'); localStorage.setItem('tqi-charts:v1', %s); localStorage.setItem('tqi-charts:stars', %s); }" % (json.dumps(json.dumps(MAIN)), json.dumps(json.dumps(STARS)))
 
-# ---------------------------------------------------------------- Bybit: alle Ticker + Instrumente (Mover-Scanner)
+# ---------------------------------------------------------------- alle Ticker + Instrumente (Mover-Scanner)
 TICK = {  # Symbol: (letzter, vor 24 h, vor 1 h, Umsatz Mio. $, Funding je Abrechnung, Abstand h, Art)
     'BTCUSDT': (84000, 83000, 83900, 4500, 0.0001, 8, ''), 'ETHUSDT': (3900, 3950, 3890, 1800, 0.00005, 8, ''),
     'SOLUSDT': (205, 190, 204, 380, 0.0002, 8, ''), 'XRPUSDT': (3.1, 3.3, 3.12, 170, -0.0001, 8, ''),
@@ -31,6 +35,47 @@ TICK = {  # Symbol: (letzter, vor 24 h, vor 1 h, Umsatz Mio. $, Funding je Abrec
     'NVDAUSDT': (180, 170, 179, 163, 0.0001, 8, 'stock'), 'SOXLUSDT': (40, 50, 41, 740, 0.0001, 8, 'ETF'), 'XAUUSDT': (4000, 3990, 4001, 169, 0.0001, 4, 'commodity'),
     'BTCPERP': (84000, 83000, 83900, 100, 0.0001, 8, ''),
 }
+# Binance: was die Seite wegfiltern muss (anderer Gegenwert, Quartals-Kontrakt) und Füll-Symbole mit winzigem Umsatz
+# (erst ab 20 Symbolen gilt die Antwort als Liste aller Perps)
+JUNK = {'BTCUSDC': (84000, 83000, 83900, 100, 0.0001, 8, ''), 'BTCUSDT_270326': (84500, 83500, 84400, 100, 0, 8, '')}
+PADS = {'PAD%02dUSDT' % i: (1.0, 1.0, 1.0, 0.001, 0.0, 8, '') for i in range(10)}
+BN = {**{k: v for k, v in TICK.items() if k != 'BTCPERP'}, **PADS}
+KIND = {'stock': 'EQUITY', 'ETF': 'ETF', 'commodity': 'COMMODITY'}
+
+def binance(route):
+    """Binance für den Scanner: alle Ticker, Funding, Symbol-Arten, Kerzen für üblichen Umsatz und letzte Stunde. Alles andere: e2e."""
+    url = route.request.url
+    H = {'access-control-allow-origin': '*'}
+    ok = lambda data: route.fulfill(status=200, content_type='application/json', headers=H, body=json.dumps(data))
+    one = re.search(r'[?&]symbol=([A-Z0-9_]+)', url)
+    sym = one.group(1) if one else None
+    now = int(time.time() * 1000)
+    tk = lambda s, v: {'symbol': s, 'lastPrice': str(v[0]), 'priceChangePercent': f'{(v[0] / v[1] - 1) * 100:.3f}', 'quoteVolume': str(v[3] * 1e6), 'closeTime': now}
+    pm = lambda s, v: {'symbol': s, 'markPrice': str(v[0]), 'indexPrice': str(v[0]), 'lastFundingRate': str(v[4]), 'nextFundingTime': now + 3600000, 'time': now}
+    if '/fapi/v1/ticker/24hr' in url:
+        if sym is None: return ok([tk(s, v) for s, v in {**BN, **JUNK}.items()])
+        if sym in BN: return ok(tk(sym, BN[sym]))
+    if '/fapi/v1/premiumIndex' in url:
+        if sym is None: return ok([pm(s, v) for s, v in BN.items()])
+        if sym in BN: return ok(pm(sym, BN[sym]))
+    if '/fapi/v1/fundingInfo' in url:
+        return ok([{'symbol': s, 'adjustedFundingRateCap': '0.02', 'adjustedFundingRateFloor': '-0.02', 'fundingIntervalHours': v[5], 'disclaimer': False} for s, v in BN.items() if v[5] != 8])
+    if '/fapi/v1/exchangeInfo' in url:
+        syms = [{'symbol': s, 'pair': s, 'contractType': 'TRADIFI_PERPETUAL' if v[6] in KIND else 'PERPETUAL', 'status': 'TRADING', 'baseAsset': s[:-4], 'quoteAsset': 'USDT', 'underlyingType': KIND.get(v[6], 'COIN'), 'underlyingSubType': []} for s, v in BN.items()]
+        syms += [{'symbol': 'BTCUSDC', 'contractType': 'PERPETUAL', 'status': 'TRADING', 'baseAsset': 'BTC', 'quoteAsset': 'USDC', 'underlyingType': 'COIN'},
+                 {'symbol': 'BTCUSDT_270326', 'contractType': 'CURRENT_QUARTER', 'status': 'TRADING', 'baseAsset': 'BTC', 'quoteAsset': 'USDT', 'underlyingType': 'COIN'}]
+        return ok({'symbols': syms})
+    if '/fapi/v1/klines' in url and sym in TICK:
+        px = TICK[sym][0]
+        if 'interval=1d' in url and 'limit=16' in url:
+            # Tageskerzen für den üblichen Umsatz: Volumen so, dass Umsatz = VOLBASE (oder = heutiger Umsatz)
+            base = VOLBASE.get(sym, TICK[sym][3] * 1e6); t0 = now // 86400000 * 86400000
+            return ok([[t0 - k * 86400000, str(px), str(px), str(px), str(px), str(base / px), t0 - k * 86400000 + 86399999, str(base), 10, '0', '0', '0'] for k in range(15, -1, -1)])
+        if 'interval=1m' in url and 'limit=62' in url:
+            # 1-Minuten-Kerzen der letzten Stunde: Eröffnung = Kurs vor einer Stunde
+            p1 = TICK[sym][2]; t0 = now // 60000 * 60000
+            return ok([[t0 - k * 60000, str(p1), str(max(p1, px)), str(min(p1, px)), str(p1), '1', t0 - k * 60000 + 59999, str(p1), 10, '0', '0', '0'] for k in range(61, -1, -1)])
+    return route_handler(route)
 VOLBASE = {'HYPEUSDT': 40e6, 'SOLUSDT': 370e6, 'NEWUSDT': 2e6}   # üblicher Tagesumsatz; alle anderen = Umsatz 24 h (kein Spike)
 
 def bybit(route):
@@ -71,13 +116,13 @@ def main():
         ctx = browser.new_context(viewport={'width': 1600, 'height': 900}, locale='de-DE', timezone_id='Europe/Berlin')
         ctx.add_init_script(FAKE_WS.replace('%LAST%', str(LAST)))
         ctx.add_init_script(PRESET)
-        ctx.route(re.compile(r'https://(fapi|api|data-api)\.binance(\.vision|\.com).*'), route_handler)
+        ctx.route(re.compile(r'https://(fapi|api|data-api)\.binance(\.vision|\.com).*'), binance)
         ctx.route(re.compile(r'https://(www\.okx)\.com.*'), route_handler)
         ctx.route(re.compile(r'https://www\.bitstamp\.net/.*'), route_handler)
         ctx.route(re.compile(r'https://(api\.bybit|api\.exchange\.coinbase)\.com.*'), bybit)
         ctx.route(re.compile(r'https://ntfy\.sh/.*'), ntfy)
         nreq = {'kline': 0}
-        ctx.on('request', lambda rq: nreq.__setitem__('kline', nreq['kline'] + 1) if '/v5/market/kline' in rq.url else None)
+        ctx.on('request', lambda rq: nreq.__setitem__('kline', nreq['kline'] + 1) if '/v5/market/kline' in rq.url or '/fapi/v1/klines' in rq.url else None)
         p = ctx.new_page()
         p.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None)
         p.on('pageerror', lambda e: errors.append(f'[pageerror] {e}'))
@@ -124,7 +169,7 @@ def main():
         need(R['scan_breite'] == '348px', 'Scanner-Leiste nicht 348 px: ' + R['scan_breite'])
         chart = p.evaluate("""() => { const sc = tqi.overlay.scene; const lv = sc.levels.filter(l => l.src === 'pvwap' && l.label).map(l => [l.label, l.p]);
             const np = sc.levels.filter(l => l.src === 'naked' && l.label && l.label.startsWith('nPOC') && l.to == null).map(l => [l.label, l.p]); return { lv, np }; }""")
-        scan = p.evaluate("tqi.scan.levels('bybit-perp', 'BTC', { w: true, m: true, q: true, y: true, npoc: true }).map(x => [x.n, x.p, x.g])")
+        scan = p.evaluate("tqi.scan.levels('binance-perp', 'BTC', { w: true, m: true, q: true, y: true, npoc: true }).map(x => [x.n, x.p, x.g])")
         R['chart_pvwap'] = chart['lv']; R['scan_btc'] = [x for x in scan if x[2] != 'npoc']
         cm = dict(chart['lv']); sm = {x[0]: x[1] for x in scan if x[2] != 'npoc'}
         need(len(cm) >= 9 and set(cm) == set(sm), f'Scanner und Chart haben nicht dieselben Previous-VWAP-Level: Chart {sorted(cm)}, Scanner {sorted(sm)}')
@@ -137,7 +182,7 @@ def main():
         need(len(cn) <= 30 and len(sn) == len(cn) or len(cn) > 30, f'Anzahl Naked POCs: Chart {len(cn)}, Scanner {len(sn)}')
         # Abstand und „Am Level“
         px = p.evaluate("tqi.bars[tqi.bars.length - 1].c")
-        near = p.evaluate("tqi.scan.near('bybit-perp', 'BTC', %s)" % px)
+        near = p.evaluate("tqi.scan.near('binance-perp', 'BTC', %s)" % px)
         R['naechstes'] = near[0]
         need(abs(near[0]['d'] - (near[0]['p'] / px - 1) * 100) < 1e-9 and all(abs(near[i]['d']) <= abs(near[i + 1]['d']) for i in range(len(near) - 1)), 'Abstand / Reihenfolge der Level falsch')
         row = p.evaluate("(() => { const r = document.querySelector('#rbody .sc-row[data-base=\"BTC\"]:not(.hit)'); return r ? [r.dataset.n, +r.dataset.p, r.querySelector('.sc-d').textContent] : null; })()")
@@ -151,8 +196,10 @@ def main():
         p.evaluate("tqi.scan.setCfg({ near: %d }); tqi.ui.renderRight()" % NEAR); p.wait_for_timeout(400)
         hits2 = p.evaluate("[...document.querySelectorAll('#rbody .sc-row.hit')].map(r => [r.dataset.base, r.dataset.n, r.querySelector('.sc-d').textContent])")
         R['am_level'] = [hits0, hits2[:6]]
-        exp_hits = p.evaluate("(() => { let n = 0; for (const c of [['bybit-perp','BTC'],['bybit-perp','HYPE'],['bybit-perp','ZEC'],['bybit-perp','ETH'],['bybit-perp','SOL'],['bybit-perp','XRP']]) { const px = c[1] === tqi.state.base ? tqi.bars.at(-1).c : tqi.ui.wl.get(c[1])?.last; const l = tqi.scan.near(c[0], c[1], px) || []; n += l.filter(x => Math.abs(x.d) <= %d).length; } return n; })()" % NEAR)
-        need(len(hits2) == exp_hits and exp_hits > hits0 and hits2[0][0] == 'BTC', f'„Am Level“ mit Nähe {NEAR} %: {len(hits2)} Zeilen, erwartet {exp_hits} (vorher {hits0})')
+        exp_hits = p.evaluate("(() => { let n = 0; for (const c of [['binance-perp','BTC'],['binance-perp','HYPE'],['binance-perp','ZEC'],['binance-perp','ETH'],['binance-perp','SOL'],['binance-perp','XRP']]) { const px = c[1] === tqi.state.base ? tqi.bars.at(-1).c : tqi.ui.wl.get(c[1])?.last; const l = tqi.scan.near(c[0], c[1], px) || []; n += l.filter(x => Math.abs(x.d) <= %d).length; } return n; })()" % NEAR)
+        # (mit den Binance-Testdaten stehen auch andere Coins nah an einem Level: BTC muss dabei sein, die nächsten zuerst)
+        dist = [abs(float(h[2].replace('−', '-').replace('+', '').replace(' %', '').replace(',', '.'))) for h in hits2]
+        need(len(hits2) == exp_hits and exp_hits > hits0 and any(h[0] == 'BTC' for h in hits2) and dist == sorted(dist), f'„Am Level“ mit Nähe {NEAR} %: {len(hits2)} Zeilen, erwartet {exp_hits} (vorher {hits0}), Abstände {dist}')
         p.screenshot(path=os.path.join(OUT, 'v197_03_scanner_level.png'))
         # Schalter: nur nPOC
         for k in ('w', 'm', 'q', 'y'):
@@ -173,19 +220,23 @@ def main():
         # gemerkt: nach dem Neuladen keine neuen Kerzen-Abfragen für die Level
         cache = p.evaluate("Object.keys(JSON.parse(localStorage.getItem('tqi-charts:scan-lv') || '{\"e\":{}}').e).sort()")
         R['gemerkt'] = cache
-        need(set(cache) >= {'bybit-perp|BTC', 'bybit-perp|HYPE', 'bybit-perp|ZEC', 'bybit-perp|ETH'}, 'Level werden nicht gemerkt: ' + str(cache))
+        need(set(cache) >= {'binance-perp|BTC', 'binance-perp|HYPE', 'binance-perp|ZEC', 'binance-perp|ETH'}, 'Level werden nicht gemerkt: ' + str(cache))
 
         # ---------- 3) Mover-Scanner
         p.click('#rhead [data-tab="mover"]')
         p.wait_for_function("document.querySelectorAll('#rbody .sc-row.mv').length >= 6", timeout=30000)
-        p.wait_for_function("!tqi.scan.volBusy && tqi.scan.volBase.size >= 8", timeout=30000); p.wait_for_timeout(600)
+        p.wait_for_function("!tqi.scan.volBusy && tqi.scan.volBase.size >= 8 && !tqi.scan.hourBusy && tqi.scan.movers.some(x => Number.isFinite(x.chg1h))", timeout=40000); p.wait_for_timeout(600)
         p.evaluate("tqi.scan.setCfg({ minVol: 10 }); tqi.ui.renderRight()"); p.wait_for_timeout(400)
         SEC = """Object.fromEntries([...document.querySelectorAll('#rbody .sc-sec')].map(h => { const rows = []; let e = h.nextElementSibling; while (e && !e.classList.contains('sc-sec') && !e.classList.contains('ap-foot')) { if (e.classList.contains('sc-row')) rows.push([e.dataset.base, e.querySelector('.sc-d').textContent.trim()]); e = e.nextElementSibling; } return [h.querySelector('span').textContent, rows]; }))"""
         mv = p.evaluate(SEC)
         R['mover'] = mv
         d24 = mv['Stärkste Bewegung · 24 Stunden']
         need([x[0] for x in d24[:3]] == ['NEW', 'PEPE', 'HYPE'] and d24[0][1] == '+66,7 %' and [x[0] for x in d24 if x[1].startswith('−')][:2] == ['ZEC', 'XRP'], 'Mover 24 h falsch: ' + str(d24))
-        need('TINY' not in [x[0] for x in d24] and 'NVDA' not in [x[0] for x in d24] and 'BTCPERP' not in json.dumps(mv), 'Filter (Mindestumsatz, nur Krypto, nur USDT-Perps) greift nicht: ' + str(d24))
+        need('TINY' not in [x[0] for x in d24] and 'NVDA' not in [x[0] for x in d24] and not any(x[0].startswith('PAD') for x in d24), 'Filter (Mindestumsatz, nur Krypto) greift nicht: ' + str(d24))
+        syms = p.evaluate("tqi.scan.movers.map(x => x.sym)")
+        need(len(syms) == len(BN) and 'BTCUSDC' not in syms and 'BTCUSDT_270326' not in syms, 'nicht genau die USDT-Perpetuals von Binance: ' + str(sorted(set(syms) ^ set(BN))))
+        kinds = p.evaluate("Object.fromEntries(tqi.scan.movers.filter(x => ['NVDAUSDT', 'SOXLUSDT', 'XAUUSDT', 'HYPEUSDT', 'ETHUSDT'].includes(x.sym)).map(x => [x.sym, [x.type, x.fundH]]))")
+        need(kinds == {'NVDAUSDT': ['stock', 8], 'SOXLUSDT': ['ETF', 8], 'XAUUSDT': ['commodity', 4], 'HYPEUSDT': ['', 4], 'ETHUSDT': ['', 8]}, 'Art / Funding-Abstand der Symbole: ' + str(kinds))
         h1 = mv['Letzte Stunde']
         need(h1[0] == ['NEW', '+25,0 %'] and h1[1][0] == 'HYPE', 'Mover 1 h falsch: ' + str(h1))
         sp = mv['Volumen-Spikes']
@@ -197,9 +248,9 @@ def main():
         d24s = p.evaluate(SEC)['Stärkste Bewegung · 24 Stunden']
         need('SOXL' in [x[0] for x in d24s] and 'XAU' not in [x[0] for x in d24s], 'Schalter „Aktien“ zeigt SOXL nicht (oder XAU doch): ' + str(d24s))
         p.click('#rbody [data-chip="stock"]'); p.wait_for_timeout(200)
-        # Klick öffnet den Coin auf Bybit Perp
+        # Klick öffnet den Coin auf Binance Perp (bis 1.9.19: Bybit Perp)
         p.click('#rbody .sc-row.mv[data-base="HYPE"]'); p.wait_for_function("tqi.state.base === 'HYPE' && tqi.bars.length > 50", timeout=20000)
-        need(p.evaluate("tqi.state.market") == 'bybit-perp', 'Klick im Mover-Scanner öffnet nicht Bybit Perp')
+        need(p.evaluate("tqi.state.market") == 'binance-perp', 'Klick im Mover-Scanner öffnet nicht Binance Perp')
 
         # ---------- 4) Alarm-Verlauf + Handy-Nachricht
         p.evaluate("localStorage.setItem('tqi-charts:push', JSON.stringify({ ntfy: 'tqi-testthema1234' })); tqi.state.levelAlerts = { ...(tqi.state.levelAlerts || {}), push: true }; tqi._save()")

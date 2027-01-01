@@ -1,6 +1,6 @@
 // Grundeinstellungen, Coins, Vorlagen und Farbthemen.
 import { ATAS_INFO } from './exchanges.js';
-export const APP = { name: 'TQI Charts', version: '1.9.18', key: 'tqi-charts:v1' };
+export const APP = { name: 'TQI Charts', version: '1.9.21', key: 'tqi-charts:v1' };
 /** Liquide Coins, die wenig mit BTC laufen (Binance-Perps, Korrelation der Tagesrenditen mit BTC über 90 Tage, Stand 18.12.2026):
  *  ZEC 0,22 · PAXG 0,26 (Gold) · TRX 0,37 · NEAR 0,41 · ENA 0,45 · HYPE 0,46 · ALGO −0,16 (1 Jahr 0,34) – zum Vergleich ETH 0,88, SOL 0,84.
  *  Werden je Stufe einmal in die Watchlist übernommen (später gelöschte Coins kommen nicht wieder). */
@@ -29,8 +29,22 @@ export const COIN_NAME = Object.fromEntries(COINS);
  * Versionen auf anderen Geräten die Alarme darin.
  */
 export const TPL_DRAW = { mtf: 25, tpo: 26 };
-/** Vorlagen, die im Menü „Vorlagen“ stehen (ab 1.9.14); alle anderen liegen unter „Weitere Vorlagen …“. */
-export const TPL_MAIN = ['bild', 'mtf', 'tpo', 'ex'];
+/** Vorlagen, die im Menü „Vorlagen“ stehen (ab 1.9.14); alle anderen liegen unter „Weitere Vorlagen …“. Ab 1.9.19 auch „lvl“, ab 1.9.21 die Ansicht „mtf1“. */
+export const TPL_MAIN = ['bild', 'mtf', 'mtf1', 'tpo', 'ex', 'lvl'];
+/**
+ * Ansichten im Menü „Vorlagen“, die keine eigene Vorlage sind (ab 1.9.21). „mtf1“ = „1 Chart groß“: dieselben vier Charts
+ * wie die Vorlage „4 Charts“ (gleiche Indikatoren, gleiche Einzeichnungen, je Chart eigener Zoom), aber immer nur einer in
+ * voller Größe – oben vier Knöpfe zum Umschalten. of = die Ansicht, zu der sie gehört; tabs = Beschriftung der vier Knöpfe
+ * in der Menü-Zeile (öffnen gleich den passenden Chart).
+ */
+export const TPL_VIEWS = {
+  mtf1: {
+    of: 'mtf', theme: 'light', tabs: ['30 Min.', '1 Std.', '4 Std.', '1 Tag'],
+    name: '1 Chart groß (30m · 1h · 4h · 1D)',
+    // (kurz gehalten: das Menü soll auch am MacBook mit 800 px Höhe ohne Scrollen bis „Workspace“ reichen)
+    desc: 'Ein großer Chart statt vier – oben umschalten. Helles Design.',
+  },
+};
 /**
  * Ansicht „Ausführung“ (ab 1.9.15): zwei Zellen mit eigenem Speicher – 27 = Delta-Kerzen 30 Min. (Vorlage „ex“),
  * 28 = Heatmap mit Orderbuch-Spalte und Tape (Vorlage „exheat“). Die Nummern liegen über allen bisherigen Speichern
@@ -103,6 +117,20 @@ export const TEMPLATES = {
     name: 'Nur Key Levels',
     desc: 'Kerzen mit Key Levels (nPOC, Tails, Singles, VAH/VAL/POC Vortag, Woche, Quartal, Jahr, 52W-Tief) und SFP',
     list: [{ type: 'tpo', visible: false }, { type: 'keylevels' }, { type: 'sfp' }],
+  },
+  lvl: {
+    // ab 1.9.19 – nur die vier Level-Indikatoren, aufgeräumt. Der zeitbasierte VWAP zeigt je Zeiteinheit eine Periode
+    // (wie in den „4 Charts“) und keinen Kasten der Vorperiode: die Vorperioden kommen einmal, aus den Previous VWAPs.
+    // Kein eigenes Aussehen (look): Kerzen, Farben und Gitter bleiben die des normalen Charts.
+    name: 'Level-Übersicht (MSB · SFP · VWAPs)', theme: 'light',
+    desc: 'Aufgeräumt, nur vier Indikatoren: zeitbasierter VWAP mit VAH / VAL (je Zeiteinheit eine Periode), Previous VWAPs pW / pM / pQ / pY als Linien, SFP und MSB. Helles Design.',
+    list: [
+      { type: 'tvwap', s: { auto: true, box: false } },
+      // Vorperioden nur als Linien: vier getönte Kästen übereinander färben sonst den halben Chart ein
+      { type: 'pvwap', s: { boxAlpha: 0 } },
+      { type: 'sfp' },
+      { type: 'msb' },
+    ],
   },
   mtf: {
     name: '4 Charts (30m · 1h · 4h · 1D)',
@@ -268,6 +296,8 @@ export const DEFAULT_STATE = {
   symMem: false, perSym: {}, shareV: 0, sharedT: {}, kindTpl: {}, symModeT: 0,
   // Coins mit wenig BTC-Korrelation auch im lokalen Terminal (ATAS) einmal in die Watchlist (ab 1.9)
   favLowCorrAtas: 0,
+  // 1.9.20: einmalige Umstellung Bybit Perp → Binance Perp erledigt (siehe mainmarket.js)
+  mainMkV: 0,
   watchlist: ['BTC', 'ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'HYPE', 'SUI', 'LINK', 'AVAX', 'ADA', 'LTC', 'ZEC', 'NEAR', 'ENA', 'TRX', 'PAXG', 'ALGO'],
   favTfs: ['1m', '5m', '15m', '1h', '4h', '1D'],
   rightPanel: 'watch', rightOpen: true,
@@ -279,7 +309,9 @@ export const DEFAULT_STATE = {
   wlCols: { rho: true, px: true, chg: true, vol: false, fund: false, lvl: false }, wlSort: null,
   scan: { tab: 'level', near: 0.3, w: true, m: true, q: true, y: true, npoc: true, crypto: true, stock: false, other: false, minVol: 10 },
   display: { labelSize: 10, labelOffset: 3, labelNoOverlap: true, labelBg: false, labelMerge: true, levelRange: 0 },
-  tpoRow: 0, log: false, pct: false, autoScale: true,
+  tpoRow: 0, tpoVince: false, log: false, pct: false, autoScale: true,
+  // Trend-Reversal-Kerzen (ab 1.9.21): Größen in Ticks, Tick-Größe (0 = automatisch), Minuten Historie, Zeiteinheit von vorher
+  trev: { on: false, trend: 120, rev: 80, tick: 0, mins: 120, back: '' },
   magnet: false, drawLock: false, drawHide: false,
   tapeMin: 0, domStep: 0, legendOpen: true,
   myDefaults: {}, recentColors: [], countdown: true, symLabel: true,

@@ -144,6 +144,16 @@ body.ex-cell .lg-ohlc { flex-wrap: wrap; row-gap: 0; max-width: 100%; }
 .ztable td:last-child { text-align: right; font-weight: 700; min-width: 38px; }
 .ztable .zp { color: var(--up); } .ztable .zn { color: var(--dn); }
 .ztable .zp2 { color: #fff; background: var(--up); border-radius: 3px; } .ztable .zn2 { color: #fff; background: var(--dn); border-radius: 3px; }
+/* Kasten „Wer treibt die Bewegung?“ (ab 1.9.21): rechts unter der Z-Tabelle */
+.drvbox { font-size: 11.5px; }
+.drvbox .drv-h { font-weight: 600; color: var(--text2); margin-bottom: 2px; padding: 0 6px; }
+.drvbox thead td { color: var(--muted); font-weight: 500; font-size: 10.5px; padding-top: 0; }
+.drvbox td { white-space: nowrap; }
+.drvbox td:last-child { text-align: left; min-width: 0; font-weight: 600; }
+.drvbox .drv-t.strong.zp { color: #fff; background: var(--up); border-radius: 3px; } .drvbox .drv-t.strong.zn { color: #fff; background: var(--dn); border-radius: 3px; }
+.drvbox .drv-n { color: var(--muted); padding: 2px 6px 0; max-width: 260px; white-space: normal; }
+/* Lesart in Worten hinter den Werten eines Feldes (CVD-Vergleich, Funding gewichtet) */
+.plg-read { margin-left: 8px; color: var(--text2); font-style: normal; }
 
 /* ausgewählte Zeichnung */
 .selbar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 9; display: none; align-items: center; gap: 4px; padding: 4px 6px; background: var(--glass); border: 1px solid var(--border); border-radius: 8px; box-shadow: var(--shadow); }
@@ -212,6 +222,10 @@ body.ex-cell .lg-ohlc { flex-wrap: wrap; row-gap: 0; max-width: 100%; }
 .wl-row.on { background: var(--active); }
 .wl-sym { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wl-sym b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Zeile, die nicht über Binance Perp läuft (Stern an einer anderen Börse): die Börse klein unter dem Namen */
+.wl-nm { display: flex; flex-direction: column; justify-content: center; min-width: 0; line-height: 1.12; }
+.wl-nm b { line-height: 1.12; }
+.wl-ex { font-size: 8.5px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wl-px, .wl-ch { text-align: right; }
 .wl-px { border-radius: 3px; padding: 1px 2px; }
 .wl-px.flash-up { animation: fup .7s; } .wl-px.flash-dn { animation: fdn .7s; }
@@ -615,6 +629,23 @@ body.focus-mode #legend:hover { opacity: 1; }
 .tg-more svg { width: 12px; height: 12px; }
 .tg:hover .tg-more { opacity: 1; }
 .tg-more:hover { background: var(--hover); color: var(--text); }
+/* Favoriten der Zeichenwerkzeuge (ab 1.9.21): kleine Leiste im Chart, links oder rechts, mit den Werkzeugen mit Stern */
+.favbar { position: absolute; top: 50%; transform: translateY(-50%); z-index: 8; /* über der Zeichenfläche (7): die Leiste bleibt bedienbar, solange ein Werkzeug aktiv ist */ display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; background: color-mix(in srgb, var(--panel) 92%, transparent); backdrop-filter: blur(4px); box-shadow: 0 2px 10px rgba(0, 0, 0, .08); max-height: calc(100% - 120px); overflow-y: auto; scrollbar-width: none; }
+.favbar[hidden] { display: none; }
+.tool.fav-on { color: #f0b90b; }
+.favbar.fav-l { left: 8px; }
+.favbar.fav-r { right: 78px; }
+.favbar .tool { width: 34px; height: 34px; }
+.favbar .tool svg { width: 24px; height: 24px; }
+.favbar .fav-h { width: 34px; height: 18px; display: flex; align-items: center; justify-content: center; color: #f0b90b; border-radius: 5px; }
+.favbar .fav-h:hover { background: var(--hover); }
+.favbar .fav-h svg { width: 14px; height: 14px; }
+.menu.toolgrp .mi .star { margin-left: auto; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; border-radius: 5px; }
+.menu.toolgrp .mi .star:hover { background: var(--hover); }
+.menu.toolgrp .mi .star svg { width: 18px; height: 18px; }
+.menu.toolgrp .mi small + .star { margin-left: 8px; }
+.menu.toolgrp .fav-side { display: flex; align-items: center; gap: 8px; padding: 6px 12px 4px; color: var(--muted); font-size: 12px; }
+@media (max-width: 760px) { .favbar { display: none !important; } }
 .menu.toolgrp { min-width: 230px; padding: 4px 0; }
 .menu.toolgrp .mi svg { width: 24px; height: 24px; }
 .menu.toolgrp .mi small { margin-left: 10px; }
@@ -694,7 +725,7 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-bar .chk em { font-style: normal; }
 .mh-kop { display: none; color: var(--muted); white-space: nowrap; margin-left: 4px; }
 .mh-bar.t1 #mhOpt span { display: none; }
-.mh-bar.t2 #mhLay span, .mh-bar.t2 #mhOne span, .mh-bar.t2 #mhEx span { display: none; }
+.mh-bar.t2 #mhLay span, .mh-bar.t2 #mhOne span, .mh-bar.t2 #mhEx span, .mh-bar.t2 #mhBig span { display: none; }
 .mh-bar.t3 .chk em { display: none; }
 .mh-bar.t3 .mh-kop { display: inline; }
 .mh-bar.t3 .chk { margin: 0 3px; }
@@ -730,6 +761,12 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-cs { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0 12px; overflow: hidden; }
 .mh-cs.fix { flex: none; border-left: 1px solid var(--border); }
 .mh-cs[hidden] { display: none; }
+/* Umschalter der Kerzen in der Titelzeile der Delta-Kerzen (ab 1.9.21): Zeitkerzen · TR 120/80 · TR 96/64 · Vince-Profil */
+.mh-kz { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px 0 0; }
+.mh-kz .fv-seg button { height: 20px; padding: 0 7px; font-size: 11.5px; }
+.mh-vince { height: 22px; padding: 0 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 11.5px; color: var(--text2); }
+.mh-vince:hover { background: var(--hover); }
+.mh-vince.on { background: var(--accentw); color: var(--accent2); border-color: transparent; }
 .mh-cs b { font-weight: 600; flex: none; }
 .mh-cs small { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .mh-frame { position: relative; flex: 1 1 0; min-height: 0; overflow: hidden; }
@@ -755,6 +792,17 @@ body.multi-host { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-
 .mh-grid.one .mh-cell.xs { display: block; position: absolute; inset: 0; height: auto; visibility: hidden; }
 .mh-grid.one .mh-cell.xs.on { visibility: visible; }
 .mh-bar.one.sw .tb.mh-tab { min-width: 46px; padding: 0 9px; }
+/* „1 Chart groß“ am PC (ab 1.9.21): Leiste wie über den vier Charts, die vier Zeiteinheiten als Reiter */
+.mh-bar.one.big { gap: 6px; padding: 0 10px; height: 42px; }
+.mh-bar.one.big .brand { margin-right: 4px; }
+.mh-bar.one.big .tb.mh-tab { min-width: 76px; padding: 0 14px; height: 30px; border-radius: 15px; font-size: 13px; background: rgba(120, 123, 134, .1); }
+.mh-bar.one.big .tb.mh-tab.on { background: var(--accentw); color: var(--accent2); }
+@media (max-width: 1180px) { .mh-bar.one.big .tb.ws span, .mh-bar.one.big #mhOne span { display: none; } }
+/* Menü „Vorlagen“: Zeile „1 Chart groß“ mit den vier Zeiteinheiten zum direkten Öffnen */
+.mi.tpl .tpl-tabs { display: flex; gap: 6px; margin-top: 6px; }
+.mi.tpl .tpl-tabs button { height: 24px; padding: 0 10px; border-radius: 12px; border: 1px solid var(--border); background: transparent; color: var(--text2); font: inherit; font-size: 12px; cursor: pointer; }
+.mi.tpl .tpl-tabs button:hover { background: var(--hover); color: var(--text); }
+.mi.tpl .tpl-tabs button.on { background: var(--accentw); color: var(--accent2); border-color: transparent; }
 .mh-bar .tb.mh-swap { flex: none; width: 40px; height: 34px; padding: 0; justify-content: center; border-radius: 17px; background: rgba(120, 123, 134, .16); color: var(--text2); }
 .mh-bar .tb.mh-swap.on { background: var(--accentw); color: var(--accent2); }
 .mh-alarm { flex: none; display: flex; align-items: center; justify-content: center; gap: 6px; width: 100%; min-height: 26px; padding: 3px 10px; background: rgba(240, 169, 59, .16); color: #f0a93b; font-weight: 600; font-size: 12px; border-bottom: 1px solid var(--border); }
@@ -1014,15 +1062,22 @@ body.flow-host .app { display: block; height: 100vh; height: 100dvh; }
 .sc-chips { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; min-width: 0; }
 .sc-chips .chip { height: 24px; padding: 0 9px; font-size: 11.5px; border-radius: 12px; }
 .sc-top .mini { flex: none; }
+/* Reiter „Finden“ (ab 1.9.21): vier Schalter in einer Zeile, die Mindestgröße darunter */
+.sc-top.find { flex-wrap: wrap; row-gap: 6px; }
+.sc-top.find .sc-chips { flex: 1 1 100%; flex-wrap: nowrap; }
+.sc-top.find .mini { margin-left: auto; }
 .sc-sec { padding: 10px 12px 4px; color: var(--text2); cursor: default; }
 .sc-sec small { margin-left: 6px; color: var(--muted); font-weight: 500; }
 .sc-row { display: grid; grid-template-columns: minmax(70px, 1fr) minmax(0, 1.1fr) minmax(62px, auto) 62px 24px; gap: 6px; align-items: center; height: 32px; padding: 0 6px 0 12px; cursor: pointer; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .sc-row.mv { grid-template-columns: minmax(84px, 1.1fr) minmax(0, 1fr) minmax(62px, auto) 66px; padding-right: 12px; }
+.sc-gap { display: inline-block; width: 8px; }
 .sc-row:hover { background: var(--hover); }
 .sc-row.on { background: var(--active); }
 .sc-row.hit .sc-lv { color: var(--text); font-weight: 600; }
 .sc-sym { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .sc-sym b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-acc { font-style: normal; font-size: 12px; line-height: 1; margin-left: -2px; flex: none; }
+.sc-acc.up { color: var(--up); } .sc-acc.dn { color: var(--dn); }
 .sc-lv, .sc-x { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--text2); }
 .sc-lv.poc { color: #e91e63; }
 .sc-x { text-align: right; font-size: 11px; }

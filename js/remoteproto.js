@@ -98,12 +98,15 @@ export function unseen(msgs, ids) {
  *  und ab 1.9.11 bei Alarmen an einer Linie ein siebtes Feld: die schräge Linie [t1, p1, t2, p2, log] zum Nachrechnen oder
  *  1 = der Preis ist der letzte Stand einer Indikator-Linie (bewegt sich). Ältere Versionen lesen nur die ersten sechs.
  *  Ab 1.9.16 bei dauerhaften Alarmen zwei weitere Felder: die Pause in Minuten und – wenn er gerade ruht – wann er zuletzt
- *  ausgelöst hat (das siebte Feld ist dann 0, wenn es sonst fehlte). Ältere Versionen lesen sie nicht. */
+ *  ausgelöst hat (das siebte Feld ist dann 0, wenn es sonst fehlte). Ältere Versionen lesen sie nicht.
+ *  Ab 1.9.20 als zehntes Feld die Börse (Markt-Kennung), wenn der Stern des Coins an einer bestimmten Börse hängt – die
+ *  anderen Geräte und der Wächter prüfen den Alarm dann mit den Kursen von dort (Felder davor sind dann 0, wenn sie fehlten). */
 export function listMessages(items, seq, t = Date.now(), dev = null) {
   const rows = items.map(o => {
     const r = [String(o.id).slice(0, 24), String(o.base).slice(0, 16), +o.p, o.cond === 'up' ? 'u' : o.cond === 'down' ? 'd' : 'c', String(o.note || '').slice(0, 40), +o.rearm || 0];
     if (Array.isArray(o.ln) && o.ln.length >= 4) r.push(o.ln.slice(0, 5).map(Number)); else if (o.dyn) r.push(1);
     if (+o.rep > 0) { if (r.length < 7) r.push(0); r.push(+o.rep); if (+o.fired > 0) r.push(+o.fired); }
+    if (typeof o.m === 'string' && MARKET_RE.test(o.m)) { while (r.length < 9) r.push(0); r.push(o.m); }
     return r;
   });
   const parts = [[]];
@@ -116,6 +119,8 @@ export function listMessages(items, seq, t = Date.now(), dev = null) {
   return parts.map((a, i) => ({ k: 'list', t, seq, i, n: parts.length, a, ...(dev ? { dv: String(dev.id), dn: String(dev.name || '').slice(0, 20) } : {}) }));
 }
 export const condOf = (c) => (c === 'u' ? 'up' : c === 'd' ? 'down' : 'cross');
+/** Markt-Kennung in einer Alarm-Liste (z. B. okx-perp). */
+const MARKET_RE = /^[a-z0-9-]{3,24}$/;
 /**
  * Teile einer Liste sammeln. parts: Map (bleibt beim Aufrufer), d: Nachricht, time: Zeit der Nachricht.
  * Ergebnis, sobald alle Teile da sind: { dv, name, t, items } – sonst null. Listen ohne Gerät (Version 1.9.7/1.9.8) zählen als „pc“.
@@ -134,6 +139,7 @@ export function takeList(parts, d, time) {
     if (Array.isArray(r[6]) && r[6].length >= 4 && r[6].slice(0, 4).every(v => Number.isFinite(+v))) { x.ln = r[6].slice(0, 5).map(Number); x.dyn = 1; }
     else if (r[6] === 1) x.dyn = 1;
     if (+r[7] > 0) { x.rep = Math.min(240, +r[7]); if (+r[8] > 0) x.fired = +r[8]; }
+    if (typeof r[9] === 'string' && MARKET_RE.test(r[9])) x.m = r[9];
     items.push(x);
   }
   // fertige und ältere Teile dieses Geräts wegräumen

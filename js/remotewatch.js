@@ -13,6 +13,7 @@ import { allAlerts, markFired } from './alertwatch.js';
 import { lineAt } from './linealarm.js';
 import { logAlarm } from './alarmlog.js';
 import { ATAS_INFO, LiveSocket } from './exchanges.js';
+import { stars } from './stars.js';
 import { fmtPrice, fmtTime, claimOnce, alarmClaimKey } from './util.js';
 import { repeatMin, repeatPauseMs } from './alarmbell.js';
 import { restUntil, armStamp, repTol } from './alarmrepeat.js';
@@ -127,8 +128,11 @@ export class RemoteWatch {
     const ids = new Set();
     for (const [base, list] of allAlerts({ resting: true })) {
       if (ATAS_INFO && base === ATAS_INFO.symbol) continue;
+      // hängt der Stern des Coins an einer bestimmten Börse, prüfen auch die anderen mit den Kursen von dort (ab 1.9.20)
+      const sm = stars.has(base) ? stars.market(base) : null;
       for (const o of list) {
         const x = { id: o.id, base, p: o.p, cond: o.cond, note: o.note, rearm: o.rearm || 0 };
+        if (sm) x.m = sm;
         // dauerhaft: die Pause mitgeben – und ruht er gerade, auch seit wann (die anderen prüfen ihn danach wieder)
         if (o.rep) { x.rep = rep; if (o.fired) x.fired = o.fired; }
         if (o.dyn || o.ln) {
@@ -163,7 +167,7 @@ export class RemoteWatch {
         const last = Math.max(+seen[o.id] || 0, +o.fired || 0);
         if (restUntil(o, last) > now) continue;
         const l = out.get(o.base) || [];
-        if (!l.some(x => x.id === o.id)) l.push({ id: o.id, base: o.base, p: o.p, cond: o.cond, note: o.note, rearm: armStamp(o, last), fired: 0, keys: [], foreign: f.name || 'Gerät', ln: o.ln || null, dyn: !!o.dyn, hold: 0 });
+        if (!l.some(x => x.id === o.id)) l.push({ id: o.id, base: o.base, p: o.p, cond: o.cond, note: o.note, rearm: armStamp(o, last), fired: 0, keys: [], foreign: f.name || 'Gerät', ln: o.ln || null, dyn: !!o.dyn, hold: 0, m: o.m || null });
         out.set(o.base, l);
       }
     }

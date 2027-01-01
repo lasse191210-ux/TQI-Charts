@@ -35,7 +35,7 @@ def main():
 
         def ctx_with(st, **kw):
             c = ctx_for(browser, st, **kw)
-            c.route(re.compile(r'https://(api\.bybit|api\.exchange\.coinbase)\.com.*'), bybit_route)  # 1.9.5: Sternliste auf Bybit Perp
+            c.route(re.compile(r'https://(api\.bybit|api\.exchange\.coinbase)\.com.*'), bybit_route)  # 1.9.5 bis 1.9.19: Sternliste auf Bybit Perp; ab 1.9.20 Binance Perp – Bybit nur noch für Coins, die es dort nicht gibt
             c.on('page', lambda pg: (pg.on('console', lambda m: errors.append(m.text) if m.type == 'error' and 'Failed to load resource' not in m.text else None),
                                      pg.on('pageerror', lambda e: None if 'sessionStorage' in str(e) else errors.append(f'[pageerror] {e}'))))
             return c
@@ -114,11 +114,11 @@ def main():
         'toggle': R['stars1'] == [b for b in LOW if b != 'ZEC'] + ['BTC'] and R['rows1'] == ['BTC*'] + [b + '*' for b in LOW if b != 'ZEC'] + ['ETH', 'SOL'],
         'star_click_no_switch': R['base_after_star'] == 'BTC',
         'reload': R['rows_reload'] == R['rows1'],
-        'open_from_star': R['open_hype'] == 'bybit-perp HYPE',
+        'open_from_star': R['open_hype'] == 'binance-perp HYPE',   # ab 1.9.20 öffnet die Sternliste Binance Perp (1.9.5 bis 1.9.19: Bybit Perp)
         'dialog_first': R['dlg_first'][:7] == [b for b in LOW if b != 'ZEC'] + ['BTC'] and R['dlg_on'] is True,
         'dialog_toggle': R['dlg_sol'][-1] == 'SOL' and R['dlg_open'] is True and 'SOL*' in R['rows_after_dlg'],
         'dialog_term': all(b in R['dlg_term'][:2] for b in ['PAXG', 'ALGO']) or R['dlg_term'][0] in LOW,
-        'local': R['local_rows'][:2] == ['NQ@atas-cme', 'BTC@binance-perp'] and all(x.endswith('@bybit-perp*') for x in R['local_rows'][2:]) and len(R['local_rows']) == len(LOW) + 2,
+        'local': R['local_rows'][:2] == ['NQ@atas-cme', 'BTC@binance-perp'] and all(x.endswith('@binance-perp*') for x in R['local_rows'][2:]) and len(R['local_rows']) == len(LOW) + 2,
         'mobile': R['m_secs'] == SEC and R['m_rows'][:len(LOW) + 1] == ['BTC'] + [b + '*' for b in LOW],
         'mobile_toggle': 'ETH*' in R['m_eth'] and R['m_base'] == 'BTC',
         'no_errors': not errors,

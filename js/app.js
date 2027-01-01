@@ -1,7 +1,8 @@
 // TQI Charts – Hauptsteuerung: Chart, Daten, Indikatoren, Live-Updates.
 import { createChart, CandlestickSeries, BarSeries, LineSeries, AreaSeries, HistogramSeries, CrosshairMode, LineStyle, PriceScaleMode } from './vendor/lightweight-charts.esm.js';
-import { APP, TEMPLATES, DEFAULT_STATE, THEMES, CANDLE_STYLES, LOW_CORR_STEPS } from './config.js';
-import { MARKETS, fetchBars, watchAtas, ATAS_INFO } from './exchanges.js';
+import { APP, TEMPLATES, TPL_VIEWS, DEFAULT_STATE, THEMES, CANDLE_STYLES, LOW_CORR_STEPS } from './config.js';
+import { MARKETS, fetchBars, watchAtas, ATAS_INFO, MAIN_MARKET, FALLBACK_MARKET, loadBinancePerps, onPerpList } from './exchanges.js';
+import { moveState, listReady } from './mainmarket.js';
 import { DataHub } from './datafeed.js';
 import { TYPES, BT_AUTO } from './indicators.js';
 import { OverlayPrimitive, Scene } from './render/overlay.js';
@@ -26,6 +27,8 @@ import { RemoteWatch } from './remotewatch.js';
 import { Journal } from './journal.js';
 import { Sync } from './sync.js';
 import { buildDayProfiles, autoRowSize, firstTouch } from './calc/profile.js';
+import { trevKey, cleanTrev, trevLabel, TREV_TF } from './trev.js';
+import { fundingHours } from './calc/flow.js';
 import { heikinAshi } from './calc/std.js';
 import * as U from './util.js';
 import { UI } from './ui.js';
@@ -132,7 +135,7 @@ export class App {
     this.view = [];             // angezeigte Kerzen (z. B. Heikin Ashi)
     this.data = new Map();      // uid → Ergebnis der Rechnung
     this.panes = new Map();     // uid → { series: {key: api}, ind }
-    this.ext = { oi: null, funding: null };
+    this.ext = { oi: null, funding: null, drv: null, fundx: null };
     this.liqList = [];
     this.tape = [];
     this.fine = new Map();      // HVB 1m-Daten je Eimer
@@ -195,7 +198,7 @@ export class App {
     });
     // Alarme ohne PC: Alarm-Liste an den Wächter auf dem VPS schicken, seine Meldungen übernehmen
     this.remoteWatch = new RemoteWatch(this);
-    // Scanner: Level der Watchlist-Coins (wie im Chart gerechnet) und Mover über alle Bybit-Perps
+    // Scanner: Level der Watchlist-Coins (wie im Chart gerechnet) und Mover über alle Binance-Perps
     this.scan = new Scanner(this);
     this.scan.on('change', () => this.ui?.onScanChange?.());
     // Indikator-Einstellungen gelten überall: Änderungen aus anderen Fenstern / Zellen übernehmen
@@ -398,11 +401,16 @@ export class App {
     });
     this.hub.on('resync', (store) => { if (store === this.chartStore) this.fullRender(); else this._recompute(); });
     this._takeUrlCoin();
+    // Symbol-Liste von Binance Perp (welche Coins gibt es dort?): nebenher laden; kommt sie neu oder ändert sie sich,
+    // Watchlist und Sternliste neu zeichnen (ein Coin, den es dort nicht gibt, läuft dann über Bybit Perp)
+    onPerpList(() => { this.ui.refreshStars(); this.ui.loadWatchlist(); });
+    loadBinancePerps();
     // die Vorlage aus der Adresse, sobald die ersten Kerzen stehen (ab da ginge es auch von Hand über das Menü)
     this._onFirstBars = () => this._takeUrlTemplate();
     this.ui.renderAll();
     await this.loadSymbol();
     this.applyPendingLayout();
+    this._mainMarketOnce();
     this.sync.start();
     if (this.trader.open) this.trader.start();
     // Vorlage per Link (#tpl=TQI1....) übernehmen – beim Öffnen und wenn der Link in der offenen Seite eingefügt wird
@@ -419,6 +427,29 @@ export class App {
     setInterval(() => this.refreshExt(false), 60000);
     setInterval(() => { this.ui.tickClock(); this.ui.checkPaneLayout(); }, 1000);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') this.onWake(); });
+  }
+
+  /**
+   * Einmalig (1.9.20): alles läuft über Binance Perp. Steht dieser Chart noch auf Bybit Perp (dorthin führten bis 1.9.19
+   * die Sternliste, die Alarm-Leiste und der Scanner), wechselt er auf Binance Perp, wenn es den Coin dort gibt – ebenso
+   * seine Tabs. Meist ist das beim Start der Seite schon im Speicher geschehen (mainmarket.js); hier der Fall, dass die
+   * Symbol-Liste von Binance beim Start noch fehlte. Danach bleibt, was der Nutzer selbst wählt.
+   */
+  async _mainMarketOnce() {
+    const st = this.state;
+    if (st.mainMkV >= 1 || !MARKETS[MAIN_MARKET] || !MARKETS[FALLBACK_MARKET] || this.market?.local) return;
+    if (!listReady() && !(await loadBinancePerps())) return;   // Binance nicht erreichbar: beim nächsten Start noch einmal
+    if (st.mainMkV >= 1) return;
+    const was = st.market, base = st.base;
+    // nur der Merker ist neu (nichts stand auf Bybit Perp): kein eigenes Speichern – er wird mit dem nächsten Speichern
+    // festgehalten. Eine frische Zelle soll nichts ablegen, bevor sich bei ihr etwas ändert.
+    if (moveState(st) !== 2) return;
+    if (st.market !== was && base === st.base) {
+      // noch einmal über den normalen Weg (lädt den Chart neu, sagt es bei „Symbol koppeln“ den anderen Zellen)
+      st.market = was;
+      if (this.replay?.on) { st.mainMkV = 0; return; }
+      this.setSymbol(base, MAIN_MARKET);
+    } else { this._save(); this.ui.renderTabs?.(); }
   }
 
   /**
@@ -455,7 +486,7 @@ export class App {
    */
   layoutCell() {
     const st = this.state;
-    const c = { base: st.base, market: st.market, tf: st.tf, chartType: st.chartType, template: st.template };
+    const c = { base: st.base, market: st.market, tf: st.tf, chartType: st.chartType, template: st.template, trev: cleanTrev(st.trev) };
     // „4 Charts“ übernehmen ihr Design vom normalen Chart: dort nichts festhalten
     if (this._lookSig == null) Object.assign(c, U.deepClone({ theme: st.theme, candles: st.candles, chartCol: st.chartCol || {}, lineCol: st.lineCol || '' }));
     if (!APP.embed) { c.rightOpen = !!st.rightOpen; c.rightPanel = st.rightPanel; }
@@ -493,7 +524,9 @@ export class App {
       const mk = c.market && MARKETS[c.market] ? c.market : st.market;
       if (c.base && (c.base !== st.base || mk !== st.market)) this.setSymbol(c.base, mk);
       if (c.chartType === 'tpo' && !this.isTpo) this.setChartType('tpo');
-      else if (c.tf && c.tf !== this.state.tf && U.TIMEFRAMES.some(x => x.id === c.tf)) this.setTf(c.tf);
+      // Trend-Reversal-Kerzen (ab 1.9.21) gehören zum Layout; ein Layout ohne sie stellt zurück auf seine Zeiteinheit
+      else if (c.trev && c.trev.on === true) this.setTrev(c.trev);
+      else if (c.tf && (c.tf !== this.state.tf || this.state.trev?.on) && U.TIMEFRAMES.some(x => x.id === c.tf)) this.setTf(c.tf);
       // Zoom: nach dem Laden der Kerzen (applySpacing), sonst gleich
       if (c.sp > 0 && c.chartType !== 'tpo') {
         this._layoutSp = Math.max(0.5, Math.min(400, +c.sp));
@@ -511,6 +544,15 @@ export class App {
 
   get market() { return MARKETS[this.state.market]; }
   get tf() { return this.state.tf; }
+  /**
+   * Trend-Reversal-Kerzen (ab 1.9.21): eingeschaltet und hier möglich (Börse mit eigenen Trades, kein TPO-Chart). Für alles
+   * andere gilt der Chart dann als 1-Minuten-Chart (state.tf) – nur die Kerzen selbst kommen aus dem Trend-Reversal-Speicher.
+   */
+  get isTrev() { return !!this.state.trev?.on && !this.isTpo && !this.market.local; }
+  /** Name des Kerzen-Speichers dieses Charts: die Zeiteinheit oder die Trend-Reversal-Größen. */
+  get barTf() { return this.isTrev ? trevKey(this.state.trev) : this.state.tf; }
+  /** Zeiteinheit in Worten für Leiste und Legende: „TR 120/80“ bzw. null (normale Zeiteinheit). */
+  get trevName() { return this.isTrev ? trevLabel(cleanTrev(this.state.trev)) : null; }
   get theme() {
     const base = THEMES[this.state.theme] || THEMES.dark;
     const style = this.state.candles === 'auto' ? (base.dark ? 'tv' : 'sw') : this.state.candles;
@@ -837,7 +879,7 @@ export class App {
     this.replay?.reset();
     this.hub.stopLive();
     this.hub.prune(mk, base);
-    this.ext = { oi: null, funding: null };
+    this.ext = { oi: null, funding: null, drv: null, fundx: null };
     this.liqList = []; this.tape = []; this.fine.clear(); this.fineQueue = [];
     this.data.clear();
     this._barCols = null; this._barColSig = null; this._loadedAt = Date.now();
@@ -849,13 +891,23 @@ export class App {
     this.trader?.onSymbol();
     for (const uid of [...this.panes.keys()]) this.removePane(uid);
     if (this.chartStoreOff) this.chartStoreOff();
-    const st = this.hub.store(mk, base, tf);
+    const btf = this.barTf;
+    const st = this.hub.store(mk, base, btf);
     this.chartStore = st;
     try {
       await st.loadLatest(INITIAL_BARS[tf] || 1500);
+      if (seq === this.loadSeq) this.hub.dropTrev(st);   // andere Trend-Reversal-Speicher (andere Größen) schließen
     } catch (e) {
       if (seq !== this.loadSeq) return;
       this.ui.setLoading(false);
+      // Trend-Reversal-Kerzen ließen sich nicht aufbauen (keine Trades von der Börse): zurück zu Zeitkerzen
+      if (st.isTrev) {
+        this.hub.dropTrev();
+        const tv = cleanTrev(this.state.trev);
+        Object.assign(this.state, { trev: { ...tv, on: false }, tf: tv.back || tf }); this._save(); this.ui.renderAll();
+        this.ui.toast(`Trend-Reversal-Kerzen für ${this.market.ticker(base)}: ${e.message || e} – zurück zu Zeitkerzen`, 'error', 7000);
+        return this.loadSymbol();
+      }
       const good = this.lastGood;
       // ATAS zu (TQI Hub hält die Seite): Hinweis im Chart, NQ kommt von selbst (Seite lädt neu, sobald ATAS läuft)
       if (this.market.local && ATAS_INFO?.offline) {
@@ -877,7 +929,11 @@ export class App {
     this.lastGood = { market: mk, base, tf };
     if (seq !== this.loadSeq) return;
     this.ui.chartNote?.(null);
-    this.chartStoreOff = st.on('change', () => { if (st === this.chartStore) this.fullRender(); });
+    const offChange = st.on('change', () => { if (st === this.chartStore) this.fullRender(); });
+    // Trend-Reversal: die Kerzen schreiben sich aus dem eigenen Trade-Stream fort; „info“ = Stand der Historie (Legende)
+    const offLive = st.isTrev ? st.on('live', () => { if (st === this.chartStore) this._live(); }) : null;
+    const offInfo = st.isTrev ? st.on('info', () => { if (st === this.chartStore) this._recompute(); }) : null;
+    this.chartStoreOff = () => { offChange(); offLive?.(); offInfo?.(); };
     this.bars = st.bars;
     this.priceDec = U.priceDecimals(this.bars[this.bars.length - 1]?.c || 1);
     this.makeMainSeries();
@@ -887,7 +943,7 @@ export class App {
     this.syncBigTrades();
     this.ui.setLoading(false);
     this.drawings.load();
-    this.hub.startLive(mk, base, tf);
+    this.hub.startLive(mk, base, btf);
     this.ui.renderAll();
     // einmal nach dem ersten Laden (z. B. Vorlage aus der Adresse); lädt das selbst neu, übernimmt der neue Lauf
     if (this._onFirstBars) { const f = this._onFirstBars; this._onFirstBars = null; f(); if (seq !== this.loadSeq) return; }
@@ -1001,6 +1057,8 @@ export class App {
       market: this.market, marketId: mk, base, theme: this.theme, display: this.display,
       sess, vaStep: this.vaStep,
       store,
+      /** Einstellungen des ersten Indikators einer Art auf diesem Chart (sichtbare zuerst), z. B. für den MSB die des SFP. */
+      indOf: (type) => { const l = this.state.indicators.filter(x => x.type === type); return (l.find(x => x.visible) || l[0])?.s || null; },
       /** Kerzen einer anderen Börse (gleicher Coin), z. B. für den Rolling VWAP „wie TradingView“. */
       feedOk: (m) => !this._feedFailed?.has(`${m}|${base}`),
       storeOf: (m, t) => { if (!m || m === mk) return store(t); return clip(app.hub.stores.get(`${m}|${base}|${t}`), t); },
@@ -1032,6 +1090,8 @@ export class App {
       tapeSec: () => this.tapeSeconds(),
       /** Footprint-Daten (Bid/Ask je Preisstufe) aus den Trades: bar(t0, t1), from = ab hier vollständig. */
       fp: () => {
+        // Trend-Reversal-Kerzen (ab 1.9.21): jede Kerze trägt ihre Zellen selbst (aus denselben Trades gebaut)
+        if (this.chartStore?.isTrev) return this.bars.length ? this.chartStore.fpApi(cut) : null;
         // ATAS: Footprint direkt aus den ATAS-Kerzen (volle Historie, wie im ATAS-Footprint)
         if (this.market.local && this.atas.local && !ATAS_INFO?.offline) {
           const tm = U.tfMs(this.state.tf) / 60000;
@@ -1131,7 +1191,7 @@ export class App {
   rowSize() {
     if (this.state.tpoRow > 0) return this.state.tpoRow;
     const d = this.hub.stores.get(`${this.state.market}|${this.state.base}|1D`);
-    return d && d.bars.length ? autoRowSize(d.bars) : U.niceStep((this.bars[this.bars.length - 1]?.c || 100) * 0.0005);
+    return d && d.bars.length ? autoRowSize(d.bars, this.state.tpoVince === true) : U.niceStep((this.bars[this.bars.length - 1]?.c || 100) * 0.0005);
   }
   /** High Volume Bars: Alarm einmal je neuer Kerze (Ton, Hinweis, Systembenachrichtigung wie bei Preis-Alarmen). */
   hvbAlert(h, tf) {
@@ -1226,6 +1286,7 @@ export class App {
     this.overlay.setScene(scene);
     this.ui.updateLegend();
     this.ui.updateZTable();
+    this.ui.updateDriverBox();
     this.ui.updateHeader();
     if (this._paneLayoutDirty) { this._paneLayoutDirty = false; this.ui.placePaneLegends(); }
   }
@@ -1315,7 +1376,7 @@ export class App {
   }
   paneFmt(type, v) {
     if (!Number.isFinite(v)) return '';
-    if (type === 'funding') return U.nf(4).format(v) + ' %';
+    if (type === 'funding' || type === 'fundx') return U.nf(4).format(v) + ' %';
     if (type === 'rsi') return U.nf(2).format(v);
     if (type === 'macd' || type === 'atr') return U.fmtPrice(v, Math.min(6, this.priceDec + 1));
     return U.fmtCompact(v, 2);
@@ -1386,6 +1447,8 @@ export class App {
     // nach Handy-Sperre: Lücke schließen
     if (!this.chartStore) return;
     const last = this.chartStore.last;
+    // (Trend-Reversal-Kerzen haben keine feste Dauer: eine alte letzte Kerze heißt dort nicht, dass etwas fehlt)
+    if (this.chartStore.isTrev) { this.fullRender(); return; }
     if (last && Date.now() - last.t > 3 * U.tfMs(this.tf === '1M' ? '1W' : this.tf)) this.loadSymbol();
     else this.chartStore.resyncTail(5).then(() => this.fullRender()).catch(() => {});
   }
@@ -1410,6 +1473,37 @@ export class App {
         const live = await m.ad.fetchPremium(inst).catch(() => null);
         if (seq === this.loadSeq && this.ext.funding) { this.ext.funding.live = live; this._recompute(); }
       } catch (e) { console.warn('Funding', e); }
+    }
+    // „Wer treibt die Bewegung?“ (ab 1.9.21): Open Interest der letzten 26 Stunden in 5-Minuten-Schritten
+    if (need('driver') && m.oi && m.ad.fetchOI && (force || !this.ext.drv || Date.now() - this.ext.drv.at > 110000)) {
+      try {
+        const r = await m.ad.fetchOI(inst, '5m', { startTime: Date.now() - 26 * 3600e3 });
+        if (seq === this.loadSeq) { this.ext.drv = { ...r, at: Date.now() }; this._recompute(); }
+      } catch (e) { console.warn('OI 5m', e); }
+    }
+    // Funding über mehrere Börsen (ab 1.9.21): Verlauf alle 30 Minuten, Schätzwert und Open Interest jede Minute
+    if (need('fundx')) {
+      const base = this.state.base, old = this.ext.fundx;
+      const full = force || !old || Date.now() - old.at > 30 * 60000;
+      const list = [];
+      for (const id of ['binance-perp', 'bybit-perp', 'okx-perp']) {
+        const M = MARKETS[id], prev = old && old.list.find(e => e.id === id);
+        if (!M || !M.ad.fetchFunding) continue;
+        const sym = M.inst(base), e = { id, points: prev ? prev.points : [], hours: prev ? prev.hours : 8, live: NaN, next: NaN, oiUsd: prev ? prev.oiUsd : NaN };
+        try {
+          if (full) { e.points = await M.ad.fetchFunding(sym, { startTime: Math.max(from || 0, Date.now() - 120 * U.DAY) }); e.hours = fundingHours(e.points); }
+          if (!e.points.length) continue;
+          const live = await M.ad.fetchPremium(sym).catch(() => null);
+          if (live && Number.isFinite(live.rate)) { e.live = live.rate; e.next = live.next; }
+          const mark = (live && live.mark > 0 ? live.mark : 0) || this.bars[this.bars.length - 1]?.c || 0;
+          const oi = M.ad.fetchOiNow ? await M.ad.fetchOiNow(sym, mark).catch(() => null) : null;
+          if (oi && oi.usd > 0) e.oiUsd = oi.usd;
+          list.push(e);
+        } catch (err) { if (prev && prev.points.length) list.push(prev); else console.warn('Funding', id, err); }
+        if (seq !== this.loadSeq) return;
+      }
+      this.ext.fundx = { list, at: full ? Date.now() : old.at };
+      this._recompute();
     }
   }
 
@@ -1955,6 +2049,8 @@ export class App {
   }
 
   templateName(key = this.state.template) {
+    // Zelle der Ansicht „1 Chart groß“ (ab 1.9.21): sie nutzt die Vorlage „4 Charts“, heißt in der Leiste aber wie die Ansicht
+    if (APP.big && key === this.state.template) { const v = Object.values(TPL_VIEWS).find(x => x.of === key); if (v) return v.name; }
     return (this.state.userTpls || []).find(t => t.id === key)?.name || TEMPLATES[key]?.name || 'Eigene Einstellungen';
   }
   // ---------------------------------------------------------------- Rückgängig / Wiederholen (Strg+Z / Strg+Y)
@@ -2066,12 +2162,30 @@ export class App {
     this._symRemote = false;
   }
   setTf(tf) {
-    if (tf === this.state.tf) return;
+    // (eine Zeiteinheit gewählt: Trend-Reversal-Kerzen sind damit aus – auch bei „1m“, als das der Chart so lange galt)
+    const trev = this.state.trev?.on ? cleanTrev(this.state.trev) : null;
+    if (tf === this.state.tf && !trev) return;
     const patch = { tf };
+    if (trev) patch.trev = { ...trev, on: false };
     if (this.isTpo) {
       if (TPO_BLOCKS.includes(tf)) patch.tpo = { ...this.state.tpo, block: tf };
       else { patch.chartType = 'candles'; this.ui.toast('TPO gibt es mit 5, 15, 30 oder 60 Min. pro Buchstabe – zurück zu Kerzen', 'info', 3000); }
     }
+    this.setState(patch, { reload: true });
+  }
+  /**
+   * Trend-Reversal-Kerzen ein- oder umstellen (ab 1.9.21): par = { trend, rev, tick?, mins? } in Ticks; null = aus, zurück
+   * zur Zeiteinheit von vorher. Der Chart gilt dabei als 1-Minuten-Chart (Indikatoren, Zoom), die Kerzen kommen aus den Trades.
+   */
+  setTrev(par) {
+    const st = this.state, cur = cleanTrev(st.trev);
+    if (!par) { if (cur.on) this.setState({ trev: { ...cur, on: false }, tf: cur.back || st.tf }, { reload: true }); return; }
+    if (this.market.local) { this.ui.toast('Trend-Reversal-Kerzen gibt es für Coins (Börsen mit eigenen Trades), nicht für ' + this.market.ticker(st.base) + ' über ATAS', 'info', 4500); return; }
+    if (this.replay?.on) this.replay.toggle();
+    const next = cleanTrev({ ...cur, ...par, on: true, back: cur.on ? cur.back : st.tf });
+    const patch = { trev: next, tf: TREV_TF };
+    if (st.chartType === 'tpo') patch.chartType = st.lastType && st.lastType !== 'tpo' ? st.lastType : 'candles';
+    if (cur.on && trevKey(cur) === trevKey(next) && st.tf === TREV_TF && !patch.chartType) return;
     this.setState(patch, { reload: true });
   }
   setChartType(t) {
@@ -2096,7 +2210,9 @@ export class App {
     this.syncCoinHeat();
     const ind = this.state.indicators.find(x => x.type === 'bigtrades' && x.visible);
     // Footprint (und Absorption ohne Kaufvolumen in den Kerzen) brauchen alle Trades
-    const fpOn = this.fpAutoOn() || this.state.indicators.some(x => x.visible && (x.type === 'footprint' || TAPE_TYPES.includes(x.type) || (x.type === 'absorption' && !Number.isFinite(this.bars[this.bars.length - 1]?.bv))));
+    // (Trend-Reversal-Kerzen tragen ihre Footprint-Zellen selbst: dafür muss die Trade-Historie nicht noch einmal laden)
+    const trev = !!this.chartStore?.isTrev;
+    const fpOn = (!trev && this.fpAutoOn()) || this.state.indicators.some(x => x.visible && ((x.type === 'footprint' && !trev) || TAPE_TYPES.includes(x.type) || (x.type === 'absorption' && !Number.isFinite(this.bars[this.bars.length - 1]?.bv))));
     const key = `${this.state.market}|${this.state.base}`;
     if ((ind || fpOn) && this.bars.length) {
       // merken ab einem Viertel der kleinsten Auto-Schwelle (Schwach) bzw. der halben festen Mindestgröße
@@ -2138,6 +2254,7 @@ export class App {
       else if (x.type === 'bigtrades' || TAPE_TYPES.includes(x.type)) other = Math.max(other, +x.s.hours || (TAPE_TYPES.includes(x.type) ? 2 : 0));
     }
     if (this.fpAutoOn()) fp = Math.max(fp, +this._fpAutoSettings().hours || 2);
+    if (this.chartStore?.isTrev) fp = 0;
     return { other, fp };
   }
   /** Wird der Footprint gerade gezeichnet (Indikator sichtbar bzw. automatisch beim Hineinzoomen, und weit genug hineingezoomt)? */

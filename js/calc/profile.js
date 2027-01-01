@@ -31,7 +31,18 @@ export function valueArea(vals, pct = 68, step = 2) {
 }
 
 /** Zeilengröße automatisch: Median-Tagesspanne / 100, auf 1-2-2,5-5 gerundet. */
-export function autoRowSize(dailyBars) {
+export function autoRowSize(dailyBars, vince = false) {
+  // Wie WEB3 Vince (ab 1.9.21, Schalter in den Einstellungen): Durchschnitt der Tagesspanne der letzten 14 fertigen Tage,
+  // geteilt durch 125 – so hat ein Tagesprofil etwa 125 Zeilen. Auf zwei geltende Stellen gerundet (keine „glatte“ Zahl:
+  // seine Tick Size ist auch keine, z. B. 65).
+  if (vince) {
+    const r14 = dailyBars.slice(-15, -1).map(b => b.h - b.l).filter(x => x > 0);
+    if (r14.length) {
+      const x = r14.reduce((a, b) => a + b, 0) / r14.length / 125;
+      const e = Math.pow(10, Math.floor(Math.log10(x)) - 1);
+      return Math.max(e, Math.round(x / e) * e);
+    }
+  }
   const rs = dailyBars.slice(-21, -1).map(b => b.h - b.l).filter(x => x > 0).sort((a, b) => a - b);
   if (!rs.length) {
     const p = dailyBars.length ? dailyBars[dailyBars.length - 1].c : 100;

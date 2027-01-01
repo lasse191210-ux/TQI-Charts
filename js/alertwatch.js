@@ -1,9 +1,12 @@
 // Alarm-Wächter: prüft die Alarm-Linien ALLER Symbole, nicht nur die des offenen Charts – du musst das Symbol nicht offen haben.
 // Genau ein Fenster bzw. eine Zelle je Browser ist Wächter (Herzschlag im Speicher, übernimmt automatisch, wenn es zugeht).
-// Kurse: ein gemeinsamer Bybit-Ticker-Stream (USDT-Perpetuals) für alle Coins mit Alarm, das ATAS-Symbol (z. B. NQ) über ATAS.
+// Kurse (ab 1.9.20): je Coin von dem Markt, auf dem er auch im Chart läuft – Binance Perp (Trade-Strom), bei einem Stern an
+// einer anderen Börse von dort; Coins, die es bei Binance nicht gibt, wie bisher über Bybit Perp. Das ATAS-Symbol (z. B. NQ)
+// über ATAS. Siehe tickerstream.js.
 // Ausgelöste Alarme werden in den Zeichnungen markiert, damit sie in keinem Fenster noch einmal klingeln.
-import { MARKETS, ATAS_INFO } from './exchanges.js';
-import { tickerStream, TICKER_MARKET } from './tickerstream.js';
+import { MARKETS, ATAS_INFO, onPerpList, loadBinancePerps } from './exchanges.js';
+import { tickerStream, alarmMarket, TICKER_MARKET } from './tickerstream.js';
+import { stars } from './stars.js';
 import { claimOnce, alarmClaimKey, uid } from './util.js';
 import { lineAt, crossMoving } from './linealarm.js';
 import { repeatPauseMs } from './alarmbell.js';
@@ -69,8 +72,11 @@ export class AlertWatch {
     this.prev = new Map();
     this.mem = new Map();   // Alarme an Linien: Seite und letzter Stand je Alarm
     this.sock = null; this.sockKey = '';
+    this.src = new Map();   // Coin → Markt, von dem sein Kurs gerade kommt
     this.local = null; this.localKey = '';
     this._t = 0;
+    // Symbol-Liste von Binance Perp: sobald sie da ist (oder sich ändert), die Kurs-Verbindungen neu verteilen
+    onPerpList(() => this._soon());
     this._beat();
     setInterval(() => this._beat(), 5000);
     window.addEventListener('storage', (e) => {
@@ -84,6 +90,7 @@ export class AlertWatch {
   _beat() {
     const l = read(LEAD), now = Date.now();
     if (!l || l.id === this.me || now - (+l.t || 0) > STALE) write(LEAD, { id: this.me, t: now });
+    if (this.lead) loadBinancePerps();   // fragt nur, wenn die Liste fehlt oder älter als 12 Stunden ist
     this._readLead();
     this.rearmRepeating(now);
   }
@@ -132,13 +139,19 @@ export class AlertWatch {
     }
     for (const b of [...this.prev.keys()]) if (!this.items.has(b)) this.prev.delete(b);
     if (this.mem.size) { const ids = new Set(); for (const l of this.items.values()) for (const o of l) ids.add(o.id); for (const id of [...this.mem.keys()]) if (!ids.has(id)) this.mem.delete(id); }
-    // ein Bybit-Ticker-Stream für alle Coins mit Alarm
-    const mk = MARKETS[WATCH_MARKET];
-    const key = crypto.sort().join(',');
+    // Kurs-Strom für alle Coins mit Alarm, je Coin von seinem Markt (Stern an einer anderen Börse: von dort)
+    // (Alarm eines anderen Geräts ohne eigenen Stern hier: die Börse, die das Gerät mitgeschickt hat)
+    const want = (b) => (stars.has(b) && stars.market(b)) || (this.items.get(b) || []).find(o => o.m)?.m || null;
+    const mkOf = new Map(crypto.sort().map(b => [b, alarmMarket(b, want(b))]));
+    const key = crypto.map(b => b + '@' + mkOf.get(b)).join(',');
     if (key !== this.sockKey) {
       this.sock?.stop(); this.sock = null; this.sockKey = key;
-      if (crypto.length && mk) {
-        this.sock = tickerStream({ name: 'alarm-ticker', bases: crypto, onPrice: (b, p) => this.check(b, p) }).start();
+      // Kurs kommt jetzt von einer anderen Börse: den letzten Kurs der alten nicht mit dem ersten der neuen vergleichen
+      // (die Kurse zweier Börsen liegen ein Stück auseinander – eine Linie dazwischen würde sonst fälschlich auslösen)
+      for (const b of crypto) if (this.src.has(b) && this.src.get(b) !== mkOf.get(b)) this._forget(b);
+      this.src = mkOf;
+      if (crypto.length) {
+        this.sock = tickerStream({ name: 'alarm-ticker', bases: crypto, marketOf: (b) => mkOf.get(b), onPrice: (b, p) => this.check(b, p) }).start();
       }
     }
     // ATAS-Symbol (lokales Terminal): eigener Trade-Stream – außer der Chart zeigt es gerade selbst live
@@ -147,6 +160,11 @@ export class AlertWatch {
       this.local?.stop(); this.local = null; this.localKey = lk;
       if (lk && loc) this.local = loc.ad.tradeSocket(loc.inst(lk), (tr) => this.check(lk, tr.p), () => {});
     }
+  }
+  /** Letzten Kurs und gemerkte Seite eines Coins verwerfen (seine Kurs-Quelle hat gewechselt). */
+  _forget(base) {
+    this.prev.delete(base);
+    for (const o of this.items.get(base) || []) this.mem.delete(o.id);
   }
   /**
    * Kurs vom offenen Chart (ab 1.9.14). Zeigt der Chart das ATAS-Symbol selbst live, läuft dafür kein eigener Kurs-Strom –
